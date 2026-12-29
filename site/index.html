@@ -29,15 +29,15 @@
   <header class="top">
     <a class="name" href="/"><picture><source media="(forced-colors: active) and (prefers-color-scheme: light)" srcset="/brand/name-on-light.svg"><img src="/brand/name-on-dark.svg" alt="Heldout" width="108" height="27"></picture></a>
     <nav aria-label="Primary">
-      <a href="https://github.com/JayceBordelon/fern/releases/latest/download/Fern-Desktop-arm64.dmg">Download</a>
+      <a href="https://github.com/JayceBordelon/heldout/releases/latest/download/Fern-Desktop-arm64.dmg">Download</a>
       <a href="/docs">Docs</a>
-      <a href="https://github.com/JayceBordelon/fern">GitHub</a>
+      <a href="https://github.com/JayceBordelon/heldout">GitHub</a>
     </nav>
   </header>
   <main id="main" tabindex="-1">
     <div class="hero">
       <h1>Another fucking agent harness</h1>
-      <a class="button primary" href="https://github.com/JayceBordelon/fern/releases/latest/download/Fern-Desktop-arm64.dmg">Fine, download it</a>
+      <a class="button primary" href="https://github.com/JayceBordelon/heldout/releases/latest/download/Fern-Desktop-arm64.dmg">Fine, download it</a>
       <p class="unseen" role="status"></p>
       <section class="finish" aria-labelledby="finish" hidden>
         <h2 id="finish">Finish the install with your agent</h2>
@@ -64,7 +64,7 @@
   <footer class="legal"><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>
   <script type="module">
     // The links fit a Mac with Apple silicon. Linux x64 gets its archive, every other system the list of files.
-    const {userAgent, maxTouchPoints} = navigator, latest = "https://github.com/JayceBordelon/fern/releases/latest"
+    const {userAgent, maxTouchPoints} = navigator, latest = "https://github.com/JayceBordelon/heldout/releases/latest"
     const [button, header, panel, copy, status] = [".primary","nav a",".finish",".copy","[role=status]"].map(name => document.querySelector(name))
     for (const link of [button,header]) {
       if (!/Macintosh/.test(userAgent) || maxTouchPoints > 1) link.href = latest+(/Linux x86_64/.test(userAgent) ? "/download/Fern-Desktop-linux-x64.tar.gz" : "")

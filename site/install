@@ -4,7 +4,7 @@
 # FERN_VERSION=1.0.1 pins this release. Omit it to install the latest release.
 set -eu
 
-REPO=JayceBordelon/fern
+REPO=JayceBordelon/heldout
 ROOT="$HOME/.fern"
 BIN="$HOME/.local/bin"
 

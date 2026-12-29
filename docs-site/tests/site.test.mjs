@@ -8,7 +8,7 @@ import {open, serve} from "../scripts/browser.mjs"
 import {ROOT_PAGES} from "../src/plugins/root-pages.mjs"
 
 const REPO = fileURLToPath(new URL("../../",import.meta.url)), SITE = join(REPO,"site")
-const HOME = "https://fern-agent.com", GITHUB = "https://github.com/JayceBordelon/fern"
+const HOME = "https://fern-agent.com", GITHUB = "https://github.com/JayceBordelon/heldout"
 const LATEST = GITHUB+"/releases/latest", FILES = LATEST+"/download/Fern-Desktop-"
 const INSTALL = ["# Heldout\n","Fern-Desktop-linux-x64.tar.gz","Fern-Desktop-arm64.dmg","Fern-Desktop-x64.dmg","SHA256SUMS"]
 const MARKDOWN = "text/markdown, text/html, */*", ICON = 'href="/brand/tab-icon.svg"'

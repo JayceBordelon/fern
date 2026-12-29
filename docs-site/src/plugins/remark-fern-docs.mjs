@@ -2,7 +2,7 @@
 import { diagrams } from '../diagrams/index.mjs'
 import { ROOT_PAGES } from './root-pages.mjs'
 
-const REPO_BLOB = 'https://github.com/JayceBordelon/fern/blob/main/'
+const REPO_BLOB = 'https://github.com/JayceBordelon/heldout/blob/main/'
 
 // Diagrams use <picture> so GitHub can follow the color scheme.
 const PICTURE =

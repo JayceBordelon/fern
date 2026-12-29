@@ -32,7 +32,7 @@ test("every computer gets its own program with the checksum of the release",t =>
     const sha = line.match(/^ {6}sha256 "(.*)"/)?.[1]
     if (sha) found[system+" "+chip] = [url,sha]
   }
-  const file = target => `https://github.com/JayceBordelon/fern/releases/download/v1.2.3/fern-${target}.tar.gz`
+  const file = target => `https://github.com/JayceBordelon/heldout/releases/download/v1.2.3/fern-${target}.tar.gz`
   assert.deepEqual(found,{
     "macos arm":[file("darwin-arm64"),sum(1)],
     "macos intel":[file("darwin-x64"),sum(2)],

@@ -11,7 +11,7 @@ Heldout is a desktop app for Claude Code, Codex and Antigravity. You talk to one
 
 ## Get started
 
-- Download the app for Mac or Linux from the [latest release](https://github.com/JayceBordelon/fern/releases/latest).
+- Download the app for Mac or Linux from the [latest release](https://github.com/JayceBordelon/heldout/releases/latest).
 - Follow the [install steps](docs/index.md#get-the-app) to check the download and set it up.
 - Or [build it from source](desktop/README.md#local-builds).
 
