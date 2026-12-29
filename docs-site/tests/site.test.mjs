@@ -5,13 +5,18 @@ import {join} from "node:path"
 import {after, before, test} from "node:test"
 import {fileURLToPath} from "node:url"
 import {open, serve} from "../scripts/browser.mjs"
+import {ROOT_PAGES} from "../src/plugins/root-pages.mjs"
 
 const REPO = fileURLToPath(new URL("../../",import.meta.url)), SITE = join(REPO,"site")
 const HOME = "https://fern-agent.com", GITHUB = "https://github.com/JayceBordelon/fern"
 const LATEST = GITHUB+"/releases/latest", FILES = LATEST+"/download/Fern-Desktop-"
-const INSTALL = ["# Fern\n","Fern-Desktop-linux-x64.tar.gz","Fern-Desktop-arm64.dmg","Fern-Desktop-x64.dmg","SHA256SUMS"]
-const MARKDOWN = "text/markdown, text/html, */*"
-const PAGES = ["/","/missing","/docs/","/docs/multi-model/"]
+const INSTALL = ["# Heldout\n","Fern-Desktop-linux-x64.tar.gz","Fern-Desktop-arm64.dmg","Fern-Desktop-x64.dmg","SHA256SUMS"]
+const MARKDOWN = "text/markdown, text/html, */*", ICON = 'href="/brand/tab-icon.svg"'
+const LOGO = ['src="/brand/name-on-dark.svg" alt="Heldout"',ICON,HOME+"/og.png"]
+const read = (...path) => readFileSync(join(REPO,...path),"utf8")
+// Every page that people see.
+const DOCS = readdirSync(join(REPO,"docs")).filter(name => name.endsWith(".md")).map(name => name.slice(0,-3))
+const PAGES = ["/","/missing","/docs/architecture/",...DOCS.map(name => ROOT_PAGES.includes(name) ? "/"+name : name === "index" ? "/docs/" : "/docs/"+name+"/")]
 
 let site
 before(async () => {
@@ -23,7 +28,7 @@ after(() => site?.close())
 test("every route answers people and agents as expected",async () => {
   // Path, Accept header, status, then the content type and what the text holds, or where a redirect goes.
   const routes = [
-    ["/","text/html",200,"text/html",['<a class="skip" href="/llms.txt"','type="text/markdown" href="/index.md"','<a href="/privacy"','<a href="/terms"','class="button primary" href="'+FILES+'arm64.dmg"']],
+    ["/","text/html",200,"text/html",['<a class="skip" href="/llms.txt"','type="text/markdown" href="/index.md"','<a href="/docs"','<a href="/privacy"','<a href="/terms"','class="button primary" href="'+FILES+'arm64.dmg"',...LOGO]],
     ["/",MARKDOWN,307,"/index.md"],
     ["/index.md","*/*",200,"text/markdown",INSTALL],
     ["/llms.txt","*/*",200,"text/plain",INSTALL],
@@ -34,7 +39,7 @@ test("every route answers people and agents as expected",async () => {
     ["/install","*/*",200,"text/plain",["#!/bin/sh\n",HOME+"/llms.txt"]],
     ["/download","text/html",307,LATEST],
     ["/download.html","text/html",308,"/download"],
-    ["/docs","text/html",200,"text/html",['type="text/markdown" href="/docs/index.md"',HOME+"/og.png"]],
+    ["/docs","text/html",200,"text/html",["<title>Heldout docs</title>",'type="text/markdown" href="/docs/index.md"',ICON,HOME+"/og.png"]],
     ["/docs",MARKDOWN,307,"/docs/index.md"],
     ["/docs/config/","text/html",200,"text/html",['type="text/markdown" href="/docs/config.md"']],
     ["/docs/config/",MARKDOWN,307,"/docs/config.md"],
@@ -45,8 +50,8 @@ test("every route answers people and agents as expected",async () => {
     ["/docs/privacy/","text/html",307,"/privacy"],
     ["/terms","text/html",200,"text/html",['rel="canonical" href="'+HOME+'/terms"','href="/privacy"']],
     ["/terms.md","*/*",200,"text/markdown",["# Terms\n",GITHUB+"/blob/main/LICENSE",HOME+"/privacy.md"]],
-    ["/docs/architecture/",MARKDOWN,200,"text/html",[]],
-    ["/missing","text/html",404,"text/html",['<a class="button primary" href="/"']],
+    ["/docs/architecture/",MARKDOWN,200,"text/html",[ICON]],
+    ["/missing","text/html",404,"text/html",['<a class="button primary" href="/"','<a class="button" href="/docs"',...LOGO]],
   ]
   for (const [path,accept,status,answer,holds] of routes) {
     const response = await fetch(site.origin+path,{headers:{accept},redirect:"manual"})
@@ -234,8 +239,59 @@ test("the site is dark on every system, and the docs turn light only when asked"
 
 test("every color comes from the theme of the app",() => {
   const files = ["site/site.css","site/index.html","site/404.html","docs-site/demo/demo.css","docs-site/demo/index.html","docs-site/src/styles/heldout.css",
-    ...readdirSync(join(REPO,"docs-site/src/components")).map(name => "docs-site/src/components/"+name)]
-  for (const file of files) assert.doesNotMatch(readFileSync(join(REPO,file),"utf8"),/#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(rgb|hsl|hwb|lab|lch|oklab|oklch)a?\(/i,file)
+    "docs-site/src/architecture/page.css","docs-site/src/diagrams/tree.mjs",...readdirSync(join(REPO,"docs-site/src/components")).map(name => "docs-site/src/components/"+name)]
+  for (const file of files) assert.doesNotMatch(read(file),/#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(rgb|hsl|hwb|lab|lch|oklab|oklch)a?\(/i,file)
+  // The pictures for GitHub hold the values themselves.
+  const [dark,light] = read("site/tokens.css").split(":root[data-appearance")
+  for (const name of readdirSync(join(REPO,"docs/diagrams"))) {
+    for (const [color] of read("docs/diagrams",name).matchAll(/#[\da-f]{6}\b/g)) assert((name.endsWith("-light.svg") ? light : dark).includes(color),name+" has "+color)
+  }
+})
+
+test("the animation shows every step whole on every screen, and plays a flow to its end",async () => {
+  const page = await open({reduce:true}), wrong = []
+  try {
+    for (const width of [320,390,660,1000]) for (const place of ["","ask/claude/you/1","ask/queue/orch/1","ask/queue/you/1"]) {
+      await page.resize(width,800)
+      await page.go(site.origin+"/docs/architecture/?embed&"+width+place+"#"+place)
+      const {steps,cut} = await page.evaluate(`(async () => {
+        const next = document.querySelector("#next"), cut = []
+        for (let steps = 1;; steps++) {
+          await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+          for (const part of document.querySelectorAll("html,.first,.second,.steps button,.choices > div,.tabs,.nav"))
+            if (part.checkVisibility({visibilityProperty:true}) && part.scrollWidth > part.clientWidth) cut.push(location.hash+" "+part.innerText.trim().slice(0,60))
+          if (next.ariaDisabled === "true") return {steps,cut}
+          next.click()
+        }
+      })()`)
+      assert(steps > 6,place)
+      wrong.push(...cut.map(part => width+" "+part))
+    }
+    assert.deepEqual(wrong,[])
+
+    // Everything runs twenty times as fast.
+    await page.media([])
+    await page.send("Animation.enable")
+    await page.send("Animation.setPlaybackRate",{playbackRate:20})
+    await page.send("Page.enable")
+    await page.send("Page.addScriptToEvaluateOnNewDocument",{source:`{
+      const start = performance.now(), frame = requestAnimationFrame, fast = now => start+(now-start)*20, clock = performance.now.bind(performance)
+      performance.now = () => fast(clock())
+      requestAnimationFrame = act => frame(now => act(fast(now)))
+    }`})
+    await page.go(site.origin+"/docs/architecture/")
+    assert.deepEqual(await page.evaluate(`(async () => {
+      const play = document.querySelector("#play"), seen = []
+      play.click()
+      while (play.textContent.trim() !== "Replay") {
+        if (location.hash !== seen.at(-1)) seen.push(location.hash)
+        await new Promise(done => setTimeout(done))
+      }
+      return seen
+    })()`),[1,2,3,4,5,6,7].map(step => "#start/"+step))
+  } finally {
+    await page.close()
+  }
 })
 
 // Runs in the page. Returns the lowest contrast of the text in an element and that of its focus ring.

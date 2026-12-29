@@ -159,7 +159,7 @@ td:first-child { font-weight: var(--medium); white-space: nowrap }
 td code:not(:last-child) { margin-right: 0.6em }
 td small { display: block; color: var(--quiet); font: var(--small) / var(--small-line) var(--mono) }
 
-main { container-type: inline-size }
+.flows { container-type: inline-size }
 @container (width < 660px) {
   .tabs { gap: 0; justify-content: space-between }
   .long { display: none }

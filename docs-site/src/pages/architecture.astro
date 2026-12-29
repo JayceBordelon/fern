@@ -68,9 +68,9 @@ const states = { done: 'done', working: 'in progress', queued: 'queued' }
 			<a href="/docs/how-it-works/">Docs</a>
 			<button id="theme" type="button">Light</button>
 		</header>
-		<div class="wrap">
+		<main class="wrap">
 			<h1>Message flow in Heldout</h1>
-			<main>
+			<div class="flows">
 				<div class="tabs" role="tablist" aria-label="Flows">
 					{tabs.map(({ id, name, short }, i) => (
 						<button type="button" role="tab" id={`t-${id}`} aria-controls={`p-${id}`} aria-selected={i ? 'false' : 'true'} tabindex={i ? -1 : undefined}>
@@ -161,7 +161,7 @@ const states = { done: 'done', working: 'in progress', queued: 'queued' }
 						))}
 					</ol>
 				</section>
-			</main>
+			</div>
 
 			<div class="ref">
 				{tables.map(({ title, columns, parts, below = [] }) => (
@@ -180,7 +180,7 @@ const states = { done: 'done', working: 'in progress', queued: 'queued' }
 					</section>
 				))}
 			</div>
-		</div>
+		</main>
 		<script>
 			import '../architecture/play.mjs'
 		</script>
