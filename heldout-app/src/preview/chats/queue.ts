@@ -106,7 +106,7 @@ export function queue(playback: Playback) {
     yield 2200
     yield* job.work(all.backfill, backfill.steps, 0, 0.55)
     yield* job.ask(all.backfill, question, (text) => {
-      answer = text === question.options[0] ? "run" : text === question.options[1] ? "skip" : "own"
+      answer = text === question.options[0] ? "run" : "skip"
       return { says: answers[answer].said }
     })
     yield 1700
@@ -123,10 +123,11 @@ export function queue(playback: Playback) {
     job.handIn(all.flag, review(all.flag, switchOver.checks, done(answers[answer].end)))
   }
 
+  const { heard } = job
   job.heard = (text) => function* () {
     yield 500
     const named = Object.values(all).find((agent) => text.toLowerCase().includes(agent.title.toLowerCase()))
-    if (!named) return yield* job.say("Noted. I check the open tasks against it.")
+    if (!named) return yield* heard(text)()
     const { title, row } = named, { state } = row.get()
     if (state === "finished") return yield* job.say(`${title} is finished and accepted. Should I send it back with this?`)
     if (state === "queued") return yield* job.say(`Noted. ${title} gets it together with its task.`)

@@ -36,10 +36,12 @@ export interface Choice {
   effort: string
 }
 
-// What the user has not sent yet: the text, and the names of the files that go with it.
+// What the user has not sent yet: the text, the names of the files that go with it, and in a new chat whether they chose the
+// project.
 interface Draft {
   text: string
   files: readonly string[]
+  chosen?: boolean
 }
 
 // A question that the user has answered. It stays in the conversation, above the answer.
@@ -57,6 +59,8 @@ export class Answered extends Message {
 interface Reactions {
   send: (text: string) => void
   stop: () => void
+  // Goes on with what was stopped.
+  resume: () => void
 }
 
 export class Chat {
@@ -71,7 +75,7 @@ export class Chat {
   readonly choice = new Store<Choice>({ model: "Astra 6.3", effort: "High" })
   // Whether the window shows this chat.
   readonly shown = new Store(false)
-  react: Reactions = { send: () => {}, stop: () => {} }
+  react: Reactions = { send: () => {}, stop: () => {}, resume: () => {} }
 
   constructor(readonly id: string, head: Pick<Head, "title" | "project">, readonly time: Time) {
     this.head = new Store<Head>({ state: "", ended: "", ...head })
@@ -85,16 +89,17 @@ export class Chat {
     })
   }
 
-  // What the user writes answers the oldest open question.
+  // What the user writes goes to whoever asked the oldest open question.
   send(text: string) {
-    const { conversation } = this, [question, ...others] = this.questions.get()
-    if (!question) {
-      this.react.send(text)
-      return
-    }
-    conversation.add(new Answered(conversation.nextKey("message"), question.text))
-    this.questions.set(others)
-    question.answer(text)
+    const [question] = this.questions.get()
+    if (question) question.answer(text)
+    else this.react.send(text)
+  }
+
+  // Whoever asked has got the answer.
+  close(question: Question) {
+    this.conversation.add(new Answered(this.conversation.nextKey("message"), question.text))
+    this.questions.set(this.questions.get().filter((other) => other !== question))
   }
 
   // The window opens this chat or leaves it.

@@ -20,7 +20,7 @@ What the code of this page keeps to, with the source of each rule. `npm run chec
 |---|---|
 | Native elements come first, because a role [promises its whole behavior](https://www.w3.org/WAI/ARIA/apg/practices/read-me-first/) | Linter |
 | Dialogs, menus and lists to choose from come from [Base UI](https://base-ui.com/react/overview/accessibility), with their keys and roles | Reader |
-| The [keyboard](https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html) reaches everything, also what scrolls, and the focus returns when something closes | Linter, tests |
+| The [keyboard](https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html) reaches everything, also what scrolls, and the focus is not lost when something closes or goes away | Linter, tests |
 | A letter without Cmd or Ctrl is [no shortcut](https://www.w3.org/WAI/WCAG22/Understanding/character-key-shortcuts.html) | Reader |
 | Enter that ends a word of an [input method](https://developer.mozilla.org/en-US/docs/Web/API/Element/keydown_event) does nothing else | Test |
 | A state has a word, [not only a color](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html) | Test |

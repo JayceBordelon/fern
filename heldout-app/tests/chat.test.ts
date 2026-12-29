@@ -1,8 +1,9 @@
 import { expect, test } from "vitest"
 import { Agent } from "../src/state/agents"
+import type { Chat } from "../src/state/chat"
 import { open } from "./page"
 
-test("The oldest question stands above the message box, and what the user picks or writes answers it", () => {
+test("The oldest question stands above the message box until the user gives one of its answers", () => {
   const { job, act, texts, one, all, click, write, press, pass } = open(), agents = [new Agent("a", "Alpha"), new Agent("b", "Beta")], heard: string[] = []
   act(() => {
     job.add(...agents)
@@ -16,16 +17,22 @@ test("The oldest question stands above the message box, and what the user picks 
   expect(texts(".agent")).toEqual(["AlphaNeeds you", "BetaNeeds you"])
   expect(one("[role=group]").getAttribute("aria-labelledby")).toBe(one(".ask [id]").id)
   click("No")
-  expect(texts(".ask")).toEqual(["Should Beta go on?"])
   expect(document.activeElement).toBe(one("textarea"))
-  write("Only on Monday")
-  press("Enter")
+  // Other words decide nothing, whatever they seem to mean.
+  for (const text of ["No, do not go on", "Yes"]) {
+    expect(texts(".ask")).toEqual(["Should Beta go on?"])
+    write(text)
+    press("Enter")
+  }
   expect(all(".ask, .answers")).toEqual([])
-  expect(heard).toEqual(["Alpha: No", "Beta: Only on Monday"])
-  // Each question stays above its answer.
-  expect(texts("[role=log] > :is(.bubble, .reply)")).toEqual(["It matters.", "It matters.", "Should Alpha go on?", "No", "Should Beta go on?", "Only on Monday"])
+  expect(heard).toEqual(["Alpha: No", "Beta: Yes"])
   pass(5000)
   expect(texts(".agent")).toEqual(["AlphaWorkingReading your answer", "BetaWorkingReading your answer"])
+  // Each question stays above its answer.
+  expect(texts("[role=log] > :is(.bubble, .reply)")).toEqual([
+    "It matters.", "It matters.", "Should Alpha go on?", "No", "No, do not go on", "Should Beta go on?", "Yes",
+    "Passed on.", "This preview only knows the offered answers.", "Passed on.",
+  ])
 })
 
 test("Enter sends, unless it makes a new line or ends a word of an input method", () => {
@@ -66,34 +73,73 @@ test("New chat comes back to the one that was not sent, and only a sent one make
   press("Enter")
   click("New chat")
   expect(shows()).toEqual(["", "payments-api"])
-  // Nothing is written here yet, so it goes with the project of the chat before.
-  leave()
-  click("New chat")
-  expect(shows()).toEqual(["", "web-dashboard"])
 })
 
-test("Messages sent during a reply are answered in their order, also after a stop, and before the results that wait", () => {
-  const { job, act, texts, write, press, pass, click } = open()
+test("A new chat takes the project of the chat before until the user chooses one, also the same", async () => {
+  const { app, job, other, act, one, texts, click, wait } = open()
+  const from = (chat: Chat) => {
+    act(() => app.open(chat))
+    click("New chat")
+    return texts(".project")
+  }
+  expect(from(job.chat)).toEqual(["payments-api"])
+  expect(from(other.chat)).toEqual(["web-dashboard"])
+  click("web-dashboard, project of the job")
+  await wait()
+  act(() => one("[role=menuitemradio][aria-checked=true]").click())
+  expect(from(job.chat)).toEqual(["web-dashboard"])
+})
+
+test("An example goes below what the user wrote, and takes the place of another example", () => {
+  const { one, texts, click, write } = open(), written = () => one("textarea").textContent
+  click("New chat")
+  const [first = "", second = ""] = texts(".start li")
+  click(first)
+  click(second)
+  expect(written()).toBe(second)
+  write("My own words")
+  click(first)
+  expect(written()).toBe("My own words\n\n" + first)
+  click(second)
+  expect(written()).toBe("My own words\n\n" + second)
+  expect(document.activeElement).toBe(one("textarea"))
+})
+
+test("The buttons of the message box leave the focus to its field", () => {
+  const { job, act, one, click } = open()
+  act(() => job.chat.draft.patch({ text: "Hello", files: ["plan.md"] }))
+  for (const name of ["Remove plan.md", "Send", "Stop"]) {
+    click(name)
+    expect(document.activeElement).toBe(one("textarea"))
+  }
+})
+
+test("Messages are answered in their order, after a turn that was stopped and before the results that wait", () => {
+  const { job, act, texts, write, press, pass } = open()
   job.heard = (text) => () => job.say(`About ${text}.`)
   act(() => {
-    job.hear("Tell me", () => job.say("A long story. ".repeat(40)))
-    job.think({ from: "agent", cause: [{ from: "a", kind: "done" }] }, () => job.say("A result."))
+    for (const result of ["A long result. ".repeat(40), "A result."]) job.think({ from: "agent", cause: [{ from: "a", kind: "done" }] }, () => job.say(result))
   })
   pass(500)
   for (const text of ["this", "that"]) {
     write(text)
     press("Enter")
+    press("Escape")
   }
-  press("Escape")
-  click("Continue")
+  write("more")
+  press("Enter")
   pass(20_000)
-  expect(texts(".reply").map((text) => text.slice(0, 11))).toEqual(["A long stor", "A long stor", "About this.", "About that.", "About Go on", "A result."])
+  expect(texts(".reply").map((text) => text.slice(0, 11))).toEqual(["A long resu", "A long resu", "A long resu", "About this.", "About that.", "About more.", "A result."])
 })
 
 test("A reply is busy until it is complete, also while the user answers and writes below it", () => {
   const { job, act, all, texts, write, press, pass } = open(), busy = () => all(".reply").map((reply) => reply.getAttribute("aria-busy"))
   act(() => {
-    job.chat.questions.set([{ text: "Go on?", options: [], answer: (text) => job.hear(text) }])
+    const question = { text: "Go on?", options: [], answer: (text: string) => {
+      job.chat.close(question)
+      job.hear(text)
+    } }
+    job.chat.questions.set([question])
     job.hear("Tell me", () => job.say("A long story. ".repeat(40)))
   })
   pass(500)
@@ -107,17 +153,20 @@ test("A reply is busy until it is complete, also while the user answers and writ
   expect(busy()).toEqual(["false", "false", "false", "false"])
 })
 
-test("Escape stops a reply, and it goes on when the user says so", () => {
-  const { job, act, texts, one, pass, press, click } = open()
-  act(() => job.hear("Tell me", () => job.say("A long story. ".repeat(80))))
-  pass(500)
+test("Escape stops a reply, and Continue brings back that one and nothing else", () => {
+  const { texts, one, pass, press, write, click } = open()
+  click("New chat")
+  write("Hello")
+  press("Enter")
+  pass(900)
   expect(one(".reply").getAttribute("aria-busy")).toBe("true")
   press("Escape")
   expect(texts(".ending")).toEqual(["Stopped after <1sContinue"])
   expect(one(".reply").getAttribute("aria-busy")).toBe("false")
   click("Continue")
-  expect(texts(".ending")).toEqual(["Stopped after <1s"])
   expect(document.activeElement).toBe(one("textarea"))
+  pass(20_000)
+  expect(texts(".bubble, .ending")).toEqual(["Hello", "Stopped after <1s", "Worked for 2s"])
 })
 
 test("Tool calls stay folded until one fails, and from then on the reader decides", () => {

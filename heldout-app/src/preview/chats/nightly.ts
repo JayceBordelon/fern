@@ -20,8 +20,7 @@ All 5 checks and all 141 tests pass.`
 const left = `The nightly export still does not finish, because **Stream export** stays as it is.
 
 - **Cause:** it loads every invoice at once, and they no longer fit into its 2 GB.
-- **Missing days:** there has been no file since Tuesday.
-- **Another attempt:** it can start at any time. **Load script** fills the database for it.`
+- **Missing days:** there has been no file since Tuesday.`
 
 export function nightly(playback: Playback) {
   const job = new Job("failed", { title: "Fix the nightly export", project: "web-dashboard" }, playback, 30)

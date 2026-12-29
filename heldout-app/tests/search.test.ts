@@ -2,7 +2,7 @@ import { expect, test } from "vitest"
 import { open } from "./page"
 
 test("Search finds chats by title, project and state, and the best entry is chosen", async () => {
-  const { app, other, act, texts, one, press, write, wait } = open()
+  const { app, job, other, act, texts, one, press, write, wait } = open()
   act(() => other.chat.head.patch({ state: "asks" }))
   press("k", { ctrlKey: true })
   await wait()
@@ -17,23 +17,42 @@ test("Search finds chats by title, project and state, and the best entry is chos
   write("export")
   const field = one(".palette input"), chosen = document.getElementById(field.getAttribute("aria-activedescendant") ?? "")
   expect(chosen?.textContent).toContain("Fix the export")
+  // These end a word of an input method.
+  for (const more of [{ isComposing: true }, { keyCode: 229 }]) press("Enter", more)
+  expect(app.current.get()).toBe(job.chat)
   press("Enter")
-  await wait()
   expect(app.current.get()).toBe(other.chat)
-  expect(document.activeElement).toBe(one("textarea"))
 })
 
-test("Search says that it found nothing, and Escape brings the focus back", async () => {
-  const { all, one, texts, press, write, act, wait } = open(), button = one(".bar-button")
-  act(() => button.focus())
+test("Search says that it found nothing", async () => {
+  const { all, texts, press, write, wait } = open()
   press("k", { ctrlKey: true })
   await wait()
-  expect(document.activeElement).toBe(one("[role=dialog] [role=combobox]"))
   write("xyz")
   expect(texts("[role=dialog] [role=status]")).toEqual(["Nothing found for “xyz”."])
   expect(all("[role=option]")).toEqual([])
-  press("Escape")
-  await wait()
-  expect(all("[role=dialog]")).toEqual([])
-  expect(document.activeElement).toBe(button)
+})
+
+test("When Search closes, the focus is back where it was, or in the chat that Search leads to", async () => {
+  const { all, one, texts, act, click, press, write, wait } = open(), button = () => one(".bar-button:last-child")
+  const search = async (close: () => void, start = () => press("k", { ctrlKey: true })) => {
+    start()
+    await wait()
+    expect(document.activeElement).toBe(one("[role=dialog] [role=combobox]"))
+    close()
+    await wait()
+    expect(all("[role=dialog]")).toEqual([])
+    return document.activeElement
+  }
+  expect(await search(() => press("Escape"), () => click("Search"))).toBe(button())
+  expect(await search(() => {
+    write("export")
+    press("Enter")
+  })).toBe(one("textarea"))
+  expect(texts("h1")).toEqual(["Fix the export"])
+  expect(await search(() => press("k", { ctrlKey: true }))).toBe(one("textarea"))
+  // The new chat is open already, and still the keys lead to it.
+  click("New chat")
+  act(() => button().focus())
+  expect(await search(() => press("n", { ctrlKey: true }))).toBe(one("textarea"))
 })

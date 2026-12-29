@@ -51,12 +51,13 @@ export function open({ tall = 900 } = {}) {
     // What opens gets the focus a moment later.
     wait: () => act(() => new Promise((done) => setTimeout(done, 30))),
     press: (key: string, more: KeyboardEventInit = {}) => send(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more })),
-    // In a browser, a click takes the focus along.
+    // As in WebKit, where only a button with a `tabindex` takes the focus.
     click: (name: string) => {
       const button = all("button").find((node) => (node.getAttribute("aria-label") ?? node.textContent) === name)
       if (!button) throw new Error("No button is called " + name)
       act(() => {
-        button.focus()
+        if (button.hasAttribute("tabindex")) button.focus()
+        else if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
         button.click()
       })
     },

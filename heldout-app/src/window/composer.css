@@ -24,7 +24,8 @@
 .send[data-ready]:hover { background: var(--fill-hover); color: var(--on-fill) }
 .send[data-ready]:active { background: var(--fill-pressed); color: var(--on-fill) }
 .send[data-ready]:focus-visible { outline-offset: 2px }
-.files { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 8px 0 }
+/* A long list scrolls, so the message field stays in the window. Half a row shows that more follow. */
+.files { display: flex; flex-wrap: wrap; gap: 6px; max-height: 82px; margin: 8px 8px 0; overflow-y: auto }
 .files li { display: flex; align-items: center; max-width: 240px; padding-left: 10px; border-radius: var(--round); background: var(--chosen) }
 .files button { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--round) }
 .files button:hover { background: var(--hover) }

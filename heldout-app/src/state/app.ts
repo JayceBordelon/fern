@@ -8,12 +8,12 @@ export class App {
   // The newest one first.
   readonly chats: Store<readonly Chat[]>
   readonly current: Store<Chat>
-  readonly palette = new Store(false)
+  // Search. Once it is closed, the focus is back where it was. Once it is left, the focus belongs to what opens instead.
+  readonly palette = new Store<"closed" | "open" | "left">("closed")
   // The message field on screen.
   readonly field: RefObject<HTMLTextAreaElement | null> = { current: null }
-  // The new chat until its first message, and the project that it was given.
+  // The new chat until its first message.
   private unsent: Chat | null = null
-  private given = ""
 
   // `empty` makes a new chat in a project.
   constructor(chats: readonly Chat[], first: Chat, private readonly empty: (project: string) => Chat, readonly appearance: Store<Appearance>) {
@@ -22,6 +22,7 @@ export class App {
     first.setShown(true)
   }
 
+  // A control that goes away with its click leaves the focus to the message field.
   focusField() {
     this.field.current?.focus()
   }
@@ -38,9 +39,9 @@ export class App {
   // project, it takes the project of the chat before.
   readonly newChat = () => {
     const { project } = this.current.get().head.get()
-    this.unsent ??= this.empty(this.given = project)
-    const { head, draft } = this.unsent, { text, files } = draft.get()
-    if (!text && !files.length && head.get().project === this.given) head.patch({ project: this.given = project })
+    this.unsent ??= this.empty(project)
+    const { head, draft } = this.unsent, { text, files, chosen } = draft.get()
+    if (!text && !files.length && !chosen) head.patch({ project })
     this.open(this.unsent)
     this.focusField()
   }

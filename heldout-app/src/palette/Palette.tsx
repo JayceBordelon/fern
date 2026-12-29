@@ -1,9 +1,9 @@
 import { MagnifyingGlassIcon } from "@phosphor-icons/react"
 import { Autocomplete } from "@base-ui/react/autocomplete"
 import { Dialog } from "@base-ui/react/dialog"
-import { useMemo, useRef, useState } from "react"
-import { flushSync } from "react-dom"
+import { useMemo, useState } from "react"
 import { useStore } from "@app/state/use"
+import { composes } from "../lib/keys"
 import { chatWords, span } from "../lib/words"
 import { useValue } from "../parts/hooks"
 import { all } from "../state/all"
@@ -14,21 +14,16 @@ import "./palette.css"
 
 // Finds chats and actions.
 export function Palette() {
-  const { palette } = useApp(), shown = useStore(palette), moved = useRef(false)
-  // First the palette goes, then its choice happens. So the focus can go where the choice leads.
+  const { palette } = useApp(), open = useStore(palette) === "open"
   function choose({ moves, run }: Entry) {
-    moved.current = moves
-    flushSync(() => palette.set(false))
+    palette.set(moves ? "left" : "closed")
     run()
   }
   return (
-    <Dialog.Root open={shown} onOpenChange={(open) => {
-      moved.current = false
-      palette.set(open)
-    }}>
+    <Dialog.Root open={open} onOpenChange={() => palette.set("closed")}>
       <Dialog.Portal>
         <Dialog.Backdrop className="veil" />
-        <Dialog.Popup className="popup palette" aria-label="Search" finalFocus={() => !moved.current}><Find onChoose={choose} /></Dialog.Popup>
+        <Dialog.Popup className="popup palette" aria-label="Search" finalFocus={() => palette.get() !== "left"}><Find onChoose={choose} /></Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   )
@@ -43,7 +38,9 @@ function Find({ onChoose }: { onChoose: (entry: Entry) => void }) {
     <Autocomplete.Root inline open items={groups} filter={null} value={text} onValueChange={setText} autoHighlight="always" keepHighlight>
       <label className="palette-field">
         <MagnifyingGlassIcon />
-        <Autocomplete.Input aria-label="Search" placeholder="Find a chat or an action" spellCheck={false} />
+        <Autocomplete.Input aria-label="Search" placeholder="Find a chat or an action" spellCheck={false} onKeyDown={(event) => {
+          if (composes(event.nativeEvent)) event.preventBaseUIHandler()
+        }} />
         <kbd>esc</kbd>
       </label>
       <Autocomplete.Empty><p className="quiet palette-none">Nothing found for “{text}”.</p></Autocomplete.Empty>

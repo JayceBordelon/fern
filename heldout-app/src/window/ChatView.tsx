@@ -25,7 +25,7 @@ export function ChatView({ chat }: { chat: Chat }) {
         <h1 className="strong cut">{title}</h1>{kept && <span className="quiet cut">{project}</span>}
         <span className="bar-end">
           <BarButton label="New chat" keys={chord("N")} icon={NotePencilIcon} onClick={app.newChat} />
-          <BarButton label="Search" keys={chord("K")} icon={MagnifyingGlassIcon} onClick={() => app.palette.set(true)} />
+          <BarButton label="Search" keys={chord("K")} icon={MagnifyingGlassIcon} onClick={() => app.palette.set("open")} />
         </span>
       </header>
       {kept ? <Talk chat={chat} height={height} /> : <Start chat={chat} />}

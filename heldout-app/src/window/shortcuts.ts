@@ -17,8 +17,11 @@ function press(app: App, event: KeyboardEvent) {
   if (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey) {
     if (event.altKey || event.shiftKey || (key !== "k" && key !== "n")) return
     event.preventDefault()
-    app.palette.set(key === "k" && !app.palette.get())
-    if (key === "n") app.newChat()
+    if (key === "k") app.palette.set(app.palette.get() === "open" ? "closed" : "open")
+    else {
+      app.palette.set("left")
+      app.newChat()
+    }
   } else if (key === "escape" && !document.querySelector(".menu, .palette")) {
     event.preventDefault()
     const { conversation, react } = app.current.get()

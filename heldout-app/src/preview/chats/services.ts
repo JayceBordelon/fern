@@ -52,7 +52,7 @@ const list: Service[] = [
     },
   },
   { key: "fraud", title: "Fraud checks", tests: 301, start: 2.4, slow: 3.4 },
-  { key: "gateway", title: "Gateway", tests: 187, start: 0.8, slow: 1.5, starts: { key: "tokens", steps: [{ says: "Running 188 tests", takes: 3 }] } },
+  { key: "gateway", title: "Gateway", tests: 188, start: 0.8, slow: 1.5, starts: { key: "tokens", steps: [{ says: "Running 188 tests", takes: 3 }] } },
   { key: "health", title: "Health", tests: 41, start: 0.4, after: ["gateway"] },
   { key: "images", title: "Image resizer", tests: 63, start: 1.9, slow: 1.3, starts: { key: "native", steps: [{ says: "Running 63 tests", takes: 3 }] } },
 ]
@@ -80,7 +80,7 @@ export function services(playback: Playback) {
         times = text
         return {
           says: "I passed your answer to **Delivery** and added it to its checks.", steps: [{ says: "Editing times.ts", takes: 2 }, { says: "Running 152 tests", takes: 3 }],
-          check: { run: "node checks/times.mjs", evidence: text === fresh ? "14 of 14 customers get the new time." : text === old ? "14 of 14 customers see the time they were told." : "14 of 14 deliveries follow it." },
+          check: { run: "node checks/times.mjs", evidence: text === fresh ? "14 of 14 customers get the new time." : "14 of 14 customers see the time they were told." },
         }
       },
     },
@@ -99,12 +99,12 @@ export function services(playback: Playback) {
       },
     },
   })
-  const crew = new Crew(job, [...list.map(task), ledger, delivery, ...helpers], () => `${answer === now ? "All ten" : answer === later ? "Nine of ten" : "The"} services run on Node 24, and none of them went down.
+  const crew = new Crew(job, [...list.map(task), ledger, delivery, ...helpers], () => `${answer === now ? "All ten" : "Nine of ten"} services run on Node 24, and none of them went down.
 
 - **Exports:** large downloads were cut off on Node 24. That is fixed.
 - **Image resizer:** needs sharp 0.34.2. All pictures are the same as before.
-- **Delivery:** ${times === old ? "14 deliveries in Paraguay keep the announced time." : times === fresh ? "14 customers in Paraguay get the new time." : "14 deliveries in Paraguay follow your answer."}
-- **Ledger reconciliation worker:** ${answer === later ? "stays on Node 20 until both banks confirm. Its change is ready." : answer === now ? "signs with OpenSSL 3, and all five banks accept it." : "follows your answer."}
+- **Delivery:** ${times === fresh ? "14 customers in Paraguay get the new time." : "14 deliveries in Paraguay keep the announced time."}
+- **Ledger reconciliation worker:** ${answer === later ? "stays on Node 20 until both banks confirm. Its change is ready." : "signs with OpenSSL 3, and all five banks accept it."}
 
 All 32 checks and all 1,646 tests pass.`)
   job.hear(request, function* () {

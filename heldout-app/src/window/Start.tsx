@@ -18,6 +18,12 @@ const examples = [
 // A new chat: where the job happens, what to write, and what comes of it.
 export function Start({ chat }: { chat: Chat }) {
   const app = useApp()
+  // An example goes below what the user wrote, and takes the place of another example.
+  function take(example: string) {
+    const own = chat.draft.get().text.split("\n\n").filter((part) => !examples.includes(part))
+    chat.draft.patch({ text: [...own, example].join("\n\n").trimStart() })
+    app.focusField()
+  }
   return (
     <div className="start">
       <div className="column">
@@ -26,10 +32,7 @@ export function Start({ chat }: { chat: Chat }) {
         <p className="quiet">The Orchestrator splits the job into tasks, starts an agent for each one and checks the work before it accepts it. It asks you when only you can decide.</p>
         <h3 className="small strong quiet">Examples</h3>
         <ul role="list">{examples.map((example) => (
-          <li key={example}><button type="button" className="fold" onClick={() => {
-            chat.draft.patch({ text: example })
-            app.focusField()
-          }}><ArrowUpLeftIcon />{example}</button></li>
+          <li key={example}><button type="button" className="fold" onClick={() => take(example)}><ArrowUpLeftIcon />{example}</button></li>
         ))}</ul>
       </div>
     </div>
@@ -39,12 +42,16 @@ export function Start({ chat }: { chat: Chat }) {
 function Project({ chat }: { chat: Chat }) {
   const chats = useStore(useApp().chats), heads = useStore(useMemo(() => all(chats.map(({ head }) => head)), [chats])), { project } = useStore(chat.head)
   const projects = [...new Set(heads.map((head) => head.project))]
+  function choose(value: string) {
+    chat.head.patch({ project: value })
+    chat.draft.patch({ chosen: true })
+  }
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger className="project" aria-label={project + ", project of the job"}>{project}<CaretDownIcon size={14} /></Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner align="start" sideOffset={6} className="above">
-          <Menu.Popup className="popup menu"><Choices label="Project" value={project} options={projects} onChange={(value) => chat.head.patch({ project: value })} /></Menu.Popup>
+          <Menu.Popup className="popup menu"><Choices label="Project" value={project} options={projects} onChange={choose} /></Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>

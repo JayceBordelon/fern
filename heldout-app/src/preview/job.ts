@@ -1,7 +1,7 @@
 // What the Orchestrator and the agents of a scripted chat can do. The scripts in `chats/` say what and when.
 import type { Item, Step as PlanStep, TurnRow } from "@app/bridge/data"
 import { lead, type Agent, type AgentRow } from "../state/agents"
-import { Chat, type Head } from "../state/chat"
+import { Chat, type Head, type Question } from "../state/chat"
 import type { Playback } from "./playback"
 import { Stage, type Script } from "./stage"
 
@@ -59,8 +59,8 @@ export class Job {
   readonly chat: Chat
   // What the Orchestrator says to a message that the script does not expect.
   heard: (text: string) => () => Script = () => () => this.say(this.open ? "Noted. I check the open tasks against it." : ending)
-  // What the user wrote and still waits for its answer. That comes before everything else, in the order of the messages.
-  private readonly messages: Turn[] = []
+  // What comes next: a turn that was interrupted, then the answers to the user in the order of the messages, then the results
+  // of the agents.
   private readonly turns: Turn[] = []
   private running: Running | null = null
   private halted = false
@@ -70,7 +70,7 @@ export class Job {
     const { clock, beat } = playback, from = playback.now(), past = (time: number) => (time - from) * pace
     this.stage = new Stage(playback)
     this.chat = new Chat(id, head, { clock, timers: playback, now: () => past(playback.now()), beat: { get: () => past(beat.get()), subscribe: beat.subscribe } })
-    this.chat.react = { send: (text) => this.hear(text), stop: () => this.stop() }
+    this.chat.react = { send: (text) => this.hear(text), stop: () => this.stop(), resume: () => this.resume() }
   }
 
   private get rows() {
@@ -90,17 +90,20 @@ export class Job {
   // The user wrote something. A turn that still runs goes on, and the answer comes after it. Until then, the message stands
   // in the conversation without one.
   hear(text: string, body = this.heard(text)) {
-    const waits = !!this.running || this.messages.length > 0
-    this.halted = false
+    const place = this.turns.findLastIndex(({ start }) => start.from !== "agent") + 1, waits = !!this.running || place > 0
     if (waits) this.chat.conversation.draw({ type: "said", id: this.id("said"), text, images: 0 })
-    this.messages.push({ start: waits ? { from: "fern", text: "" } : { from: "user", text }, body })
+    this.turns.splice(place, 0, { start: waits ? { from: "fern", text: "" } : { from: "user", text }, body })
+    this.resume()
+  }
+
+  private resume() {
+    this.halted = false
     this.next()
-    this.stage.look()
   }
 
   private next() {
     if (this.running || this.halted) return
-    const turn = this.messages.shift() ?? this.turns.shift()
+    const turn = this.turns.shift()
     if (!turn) {
       this.update()
       return
@@ -128,14 +131,14 @@ export class Job {
     this.next()
   }
 
-  // What was interrupted comes again once the user writes something, and before what came after it.
+  // What was interrupted comes again once the user continues or writes something.
   private stop() {
     const { running } = this
     if (!running) return
-    const { start, body } = running.turn, line = start.cause ? this.turns : this.messages
+    const { start, body } = running.turn
     running.stop()
     this.halted = true
-    line.unshift({ start: { ...start, from: "fern", text: "" }, body })
+    this.turns.unshift({ start: { ...start, from: "fern", text: "" }, body })
     this.finish(running, "interrupted")
     this.update()
   }
@@ -230,12 +233,18 @@ export class Job {
   }
 
   // The agent cannot go on alone, so the Orchestrator asks the user. It passes the answer on, with what `reply` says to it.
-  // Returns whether the agent goes on.
+  // The script goes on only from the offered answers, so any other text leaves the question open. Returns whether the agent
+  // goes on.
   *ask(agent: Agent, { why, text, options, failed = false }: Asked, reply: (text: string) => Reply): Script<boolean> {
-    const { agents, questions } = this.chat, job = this
+    const { chat } = this, { agents, questions } = chat, job = this
     let told = false, left = false
-    const answer = (said: string) => {
+    const question: Question = { text, options, answer: (said) => {
+      if (!options.includes(said)) {
+        this.hear(said, () => this.say("This preview only knows the offered answers."))
+        return
+      }
       const { says, leaves = false } = reply(said)
+      chat.close(question)
       if (!leaves) this.change(agent, { state: failed ? "queued" : "working" })
       this.hear(said, function* () {
         yield 400
@@ -249,13 +258,13 @@ export class Job {
         agents.send(lead, agent.key, failed ? "note" : "answer")
         job.change(agent, { state: "working", now: "Reading your answer" })
       })
-    }
+    } }
     agents.send(agent.key, lead, "question")
     this.change(agent, failed ? { state: "failed" } : { now: "Waiting for an answer" })
     this.think({ from: "agent", cause: [{ from: agent.key, kind: failed ? "failed" : "question" }] }, function* () {
       yield 500
       yield* job.say(why)
-      questions.set([...questions.get(), { text, options, answer }])
+      questions.set([...questions.get(), question])
       job.change(agent, failed ? {} : { state: "asks" })
     })
     yield () => told

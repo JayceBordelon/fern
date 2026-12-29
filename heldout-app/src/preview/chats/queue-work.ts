@@ -101,10 +101,6 @@ export const answers = {
     says: "Skipping the jobs", evidence: "1,204 IDs in the log, none missing.",
     said: "Backfill skips them and logs their IDs. I added that to its checks.", end: "1,204 jobs were skipped, their IDs are in the log.",
   },
-  own: {
-    says: "Changing backfill.ts", evidence: "1,204 jobs follow it, none is lost.",
-    said: "I passed your answer to Backfill and added it to its checks.", end: "1,204 jobs follow your answer.",
-  },
 }
 
 export type Pick = keyof typeof answers

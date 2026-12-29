@@ -96,7 +96,7 @@ function End({ chat, ending: { status, text, copy }, took, last }: Pick<EntryPro
       <span>{took === undefined ? text : "Worked for " + duration(took)}</span>
       {copy && <Copy text={copy} />}
       {!complete && last && <button type="button" className="button" onClick={() => {
-        chat.react.send("Go on.")
+        chat.react.resume()
         app.focusField()
       }}>Continue</button>}
     </footer>

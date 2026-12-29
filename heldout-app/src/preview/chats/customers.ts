@@ -7,28 +7,24 @@ const request = "Some customers exist twice because they signed up again with th
 
 const split = `2,140 customers exist twice. Invoices, cards and API keys all point to a customer, so a merge has to move them together. I split the job into three tasks. One of them changes the sign-up, so that no new pairs appear.`
 
+const leave = "Leave them alone", merge = "Merge and keep both tax IDs"
 // What the Orchestrator says to an answer, what Merge does then, and what comes of it.
-const answers = new Map([
-  ["Leave them alone", {
+const answers = {
+  [leave]: {
     says: "**Merge** leaves these 38 pairs alone and writes them to the log. I added that to its checks.",
     step: "Merging 2,102 pairs", result: "2,102 of 2,140 pairs are merged",
     end: "38 pairs stay as they are. Their IDs are in the log for support.", evidence: "38 of 38 pairs are unchanged and in the log.",
-  }],
-  ["Merge and keep both tax IDs", {
+  },
+  [merge]: {
     says: "**Merge** includes them, and each invoice keeps the tax ID it was sent with. I added that to its checks.",
     step: "Merging 2,140 pairs", result: "Every customer exists once now",
     end: "38 pairs are merged. Each invoice keeps the tax ID it was sent with.", evidence: "412 of 412 invoices of these pairs kept it.",
-  }],
-])
-const own = {
-  says: "I passed your answer to **Merge** and added it to its checks.",
-  step: "Merging the pairs", result: "The pairs are merged",
-  end: "38 pairs follow your answer.", evidence: "38 of 38 pairs follow it.",
+  },
 }
 
 export function customers(playback: Playback) {
   const job = new Job("question", { title: "Merge duplicate customers", project: "payments-api" }, playback, 30)
-  let answer = own
+  let answer = answers[leave]
   const crew = new Crew(job, [
     {
       key: "pairs", title: "Pair search",
@@ -53,9 +49,9 @@ export function customers(playback: Playback) {
       steps: [{ says: "Searching customer_id", takes: 0.9 }, { says: "Writing merge.ts", takes: 2 }, { says: "Trying a dry run", takes: 1.2 }],
       question: {
         why: "38 of the pairs have different tax IDs. Some of them may be two companies that share an email. A merge cannot be taken back once the next invoice is sent.",
-        text: "Should Merge include 38 pairs with different tax IDs?", options: [...answers.keys()],
+        text: "Should Merge include 38 pairs with different tax IDs?", options: [leave, merge],
         answered(text) {
-          answer = answers.get(text) ?? own
+          answer = answers[text === leave ? leave : merge]
           return {
             says: answer.says, check: { run: "node checks/tax-ids.mjs", evidence: answer.evidence },
             steps: [{ says: "Editing merge.ts", takes: 2.4 }, { says: "Running 7 tests", takes: 1.6 }, { says: answer.step, takes: 2.6 }],

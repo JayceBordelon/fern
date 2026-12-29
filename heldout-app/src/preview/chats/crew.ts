@@ -29,9 +29,6 @@ export interface Task {
   accepted: string
 }
 
-// An answer in the user's own words that wants no other attempt.
-const refusal = /^\W*(no|nope|not|don.?t|stop|leave)\b/i
-
 export class Crew {
   readonly agents: ReadonlyMap<string, Agent>
 
@@ -101,7 +98,7 @@ export class Crew {
 
     if (failure) {
       const { options: [, leave], left } = failure
-      const again = yield* job.ask(agent, { ...failure, failed: true }, (text) => (text === leave || refusal.test(text) ? { says: left, leaves: true } : failure))
+      const again = yield* job.ask(agent, { ...failure, failed: true }, (text) => (text === leave ? { says: left, leaves: true } : failure))
       if (!again) return
       yield 1200
       yield* job.work(agent, failure.steps, half, 1)

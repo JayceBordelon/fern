@@ -24,6 +24,7 @@ export function Composer({ chat, onSend, placeholder }: { chat: Chat; onSend: ()
     chat.draft.set({ text: "", files: [] })
     chat.send([text.trim(), files.length && "Attached: " + files.join(", ")].filter(Boolean).join("\n\n"))
     onSend()
+    app.focusField()
   }
   const press = (event: KeyboardEvent) => {
     if (event.key !== "Enter" || event.shiftKey || composes(event.nativeEvent)) return
@@ -36,7 +37,10 @@ export function Composer({ chat, onSend, placeholder }: { chat: Chat; onSend: ()
         <ul role="list" className="files">
           {files.map((file) => (
             <li key={file} className="small"><span className="cut">{file}</span>
-              <button type="button" aria-label={"Remove " + file} onClick={() => chat.draft.patch({ files: files.filter((other) => other !== file) })}><XIcon size={12} /></button>
+              <button type="button" aria-label={"Remove " + file} onClick={() => {
+                chat.draft.patch({ files: files.filter((other) => other !== file) })
+                app.focusField()
+              }}><XIcon size={12} /></button>
             </li>
           ))}
         </ul>
@@ -51,7 +55,10 @@ export function Composer({ chat, onSend, placeholder }: { chat: Chat; onSend: ()
           <textarea ref={app.field} rows={1} value={text} placeholder={placeholder} aria-label={placeholder} onChange={(event) => chat.draft.patch({ text: event.target.value })} onKeyDown={press} />
         </div>
         <ModelMenu choice={chat.choice} />
-        {canStop && <IconButton label="Stop" keys="esc" side="top" icon={StopIcon} className="send" onClick={() => chat.react.stop()} />}
+        {canStop && <IconButton label="Stop" keys="esc" side="top" icon={StopIcon} className="send" onClick={() => {
+          chat.react.stop()
+          app.focusField()
+        }} />}
         {(!canStop || !empty) && <IconButton label="Send" keys="↩" side="top" icon={ArrowUpIcon} className="send" data-ready={!empty || undefined} aria-disabled={empty} onClick={send} />}
       </div>
     </div>
