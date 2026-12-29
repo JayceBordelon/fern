@@ -7,10 +7,6 @@ const request = "Some customers exist twice because they signed up again with th
 
 const split = `2,140 customers exist twice. Invoices, cards and API keys all point to a customer, so a merge has to move them together. I split the job into three tasks. One of them changes the sign-up, so that no new pairs appear.`
 
-const question = `**38 pairs have different tax IDs. Should Merge include them?**
-
-Some of them may be two companies that share an email. A merge cannot be taken back once the next invoice is sent.`
-
 const answers = {
   "Leave them alone": {
     says: "**Merge** leaves these 38 pairs alone and writes them to the log. I added that to its checks.",
@@ -49,7 +45,8 @@ export function customers(playback: Playback) {
       key: "merge", title: "Merge", after: ["pairs"],
       steps: [{ says: "Searching customer_id", takes: 0.9 }, { says: "Writing merge.ts", takes: 2 }, { says: "Trying a dry run", takes: 1.2 }],
       question: {
-        text: question, options: Object.keys(answers),
+        why: "38 of the pairs have different tax IDs. Some of them may be two companies that share an email. A merge cannot be taken back once the next invoice is sent.",
+        text: "Should Merge include 38 pairs with different tax IDs?", options: Object.keys(answers),
         answered(text) {
           answer = answers[text as keyof typeof answers] ?? own
           return {
@@ -79,7 +76,7 @@ All 8 checks and all 270 tests pass.`)
     yield* job.say(split)
     crew.start()
   })
-  playback.seek(() => !!job.chat.question.get() && crew.accepted("pairs", "signup"))
+  playback.seek(() => job.chat.questions.get().length > 0 && crew.accepted("pairs", "signup"))
   playback.jump(9000)
   return job.chat
 }

@@ -1,13 +1,11 @@
-// The agents of one chat: which message started them, what each one does at this moment, and the messages between them.
-// A change reaches only the row it is about.
+// The agents of one chat: who takes part in the work right now, where in the conversation the others were done, and the
+// messages between them. A change of what an agent does reaches only its row.
 import type { Timers } from "@app/lib/clock"
 import { Flights, type Flight } from "@app/lib/flights"
 import type { Clock } from "@app/lib/stream"
 import { Store } from "@app/state/store"
 import { grow } from "../lib/tree"
-import { agentWords } from "../lib/words"
-
-export type AgentState = "queued" | "working" | "asks" | "returned" | "failed" | "finished"
+import { agentWords, type AgentState } from "../lib/words"
 
 export interface AgentRow {
   title: string
@@ -32,12 +30,25 @@ export class Agent {
   }
 }
 
+// An agent and its state, for everything that depends on more than one of them.
+export interface Member {
+  key: string
+  parent: string
+  state: AgentState
+  agent: Agent
+}
+
+const member = (agent: Agent): Member => ({ key: agent.key, parent: agent.parent, state: agent.row.get().state, agent })
+
 export class Agents {
-  // By the message that started them. An agent that was started by another one is where that one is.
-  readonly crews = new Store<ReadonlyMap<string, readonly Agent[]>>(new Map())
+  // Everybody until the last one is done. They stand above the message box.
+  readonly running = new Store<readonly Member[]>([])
+  // The names of those who were done together, by the entry of the conversation after which that was.
+  readonly settled = new Store<ReadonlyMap<string, readonly string[]>>(new Map())
   readonly flights = new Store<readonly Flight[]>([])
   // The latest changes of state in words, for a screen reader.
   readonly news = new Store("")
+  private readonly known = new Map<string, Agent>()
   private readonly schedule: Flights
   private readonly changed = new Set<Agent>()
   private shown = false
@@ -47,22 +58,33 @@ export class Agents {
   }
 
   get all() {
-    return [...this.crews.get().values()].flat()
+    return [...this.known.values()]
   }
 
   name(key: string) {
-    return this.all.find((agent) => agent.key === key)?.row.get().title ?? key
+    return this.known.get(key)?.row.get().title ?? key
   }
 
-  // `message` is the key of the message that starts them.
-  add(message: string, ...agents: readonly Agent[]) {
-    const crews = new Map(this.crews.get())
+  add(...agents: readonly Agent[]) {
+    this.running.set([...this.running.get(), ...agents.map(member)])
     for (const agent of agents) {
-      const [home = message] = [...crews].find(([, crew]) => crew.some(({ key }) => key === agent.parent)) ?? []
-      crews.set(home, [...(crews.get(home) ?? []), agent])
-      this.watch(agent)
+      this.known.set(agent.key, agent)
+      this.tell(agent)
+      let { state } = agent.row.get()
+      agent.row.subscribe(() => {
+        const now = agent.row.get().state
+        if (now === state) return
+        state = now
+        this.tell(agent)
+        this.running.set(this.running.get().map((other) => (other.agent === agent ? member(agent) : other)))
+      })
     }
-    this.crews.set(crews)
+    this.place()
+  }
+
+  settle(entry: string) {
+    this.settled.set(new Map([...this.settled.get(), [entry, this.running.get().map(({ key }) => this.name(key))]]))
+    this.running.set([])
     this.place()
   }
 
@@ -79,30 +101,20 @@ export class Agents {
 
   private place() {
     if (!this.shown) return
-    const { spots } = grow(lead, this.all)
+    const { spots } = grow(lead, this.running.get())
     this.schedule.place(spots as Parameters<Flights["place"]>[0], spots)
   }
 
-  private watch(agent: Agent) {
-    let state: AgentState | undefined
-    const look = () => {
-      const now = agent.row.get().state
-      if (now === state) return
-      state = now
-      if (!this.changed.size) this.timers.later(together, this.tell)
-      this.changed.add(agent)
-    }
-    agent.row.subscribe(look)
-    look()
-  }
-
-  private readonly tell = () => {
-    const names = new Map<AgentState, string[]>()
-    for (const { row } of this.changed) {
-      const { title, state } = row.get()
-      names.set(state, [...(names.get(state) ?? []), title])
-    }
-    this.changed.clear()
-    this.news.set([...names].map(([state, titles]) => `${titles.join(", ")}: ${agentWords[state]}.`).join(" "))
+  private tell(agent: Agent) {
+    if (!this.changed.size) this.timers.later(together, () => {
+      const names = new Map<AgentState, string[]>()
+      for (const { row } of this.changed) {
+        const { title, state } = row.get()
+        names.set(state, [...(names.get(state) ?? []), title])
+      }
+      this.changed.clear()
+      this.news.set([...names].map(([state, titles]) => `${titles.join(", ")}: ${agentWords[state]}.`).join(" "))
+    })
+    this.changed.add(agent)
   }
 }

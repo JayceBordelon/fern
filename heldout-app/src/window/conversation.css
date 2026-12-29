@@ -1,4 +1,4 @@
-.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px var(--margin) 0 }
+.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px var(--margin) 20px }
 
 /* Reading. */
 .bubble {
@@ -24,13 +24,11 @@
 .turn { display: flex; align-items: center; gap: 6px; margin: 28px 0 4px; font-size: var(--ui); line-height: 20px; font-weight: 600 }
 .turn .quiet { font-weight: 400 }
 .bubble + .turn { margin-top: 24px }
-/* It waits for the user. */
-.turn[data-open] { color: var(--accent) }
-/* A long answer gets a second line. */
-.answers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px }
-.answers .button { flex-shrink: 1; padding-block: 5px; text-align: left; white-space: normal }
 .note { margin: 12px 0 }
-.status { display: flex; align-items: center; gap: 8px; height: 32px; margin: 8px 0 }
+/* Two rows high, as what it replaces above the message box. So the text keeps its place. */
+.settled { display: flex; gap: 8px; margin: 14px 0 18px; padding: 2px 0; line-height: 20px }
+.settled svg { flex: none; margin-top: 2.5px; color: var(--quiet) }
+.settled .strong { margin-right: 4px }
 .ending { display: flex; align-items: center; gap: 6px; margin-top: 8px; min-height: 32px }
 
 /* What the Orchestrator did, in one line each. */

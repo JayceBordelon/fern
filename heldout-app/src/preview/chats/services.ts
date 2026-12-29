@@ -35,18 +35,14 @@ const task = ({ key, title, tests, start, slow = 1, ...more }: Service): Task =>
   accepted: `**${title}** is accepted, all 3 checks pass.`, ...more,
 })
 
-const question = `**Two of our five banks have not confirmed the new signature. Should Ledger reconciliation worker move to Node 24 now, or wait for them?**
-
-The worker signs payment files with OpenSSL 1.1, and Node 24 only comes with OpenSSL 3. All five banks announced in October that they accept both. Two of them have not confirmed our test files yet, so a transfer to them could be refused.`
-
-const now = "Move it now", later = "Keep it on Node 20 until both banks confirm"
+const now = "Move it now", later = "Wait for both banks"
 const kept = "Signed with OpenSSL 1.1, and 5 of 5 test servers accept it."
+const old = "Keep the announced times", fresh = "Announce the new times"
 
 const list: Service[] = [
   { key: "accounts", title: "Accounts", tests: 214, start: 1.4, slow: 0.6 },
   { key: "billing", title: "Billing", tests: 388, start: 2.1, slow: 0.7 },
   { key: "catalog", title: "Catalog", tests: 96, start: 0.9, slow: 0.8 },
-  { key: "delivery", title: "Delivery", tests: 152, start: 1.6, slow: 2.2 },
   {
     key: "exports", title: "Exports", tests: 74, start: 1.1, slow: 0.9,
     returned: {
@@ -73,11 +69,26 @@ const helpers: Task[] = [
 
 export function services(playback: Playback) {
   const job = new Job("many", { title: "Move every service to Node 24", project: "platform" }, playback, 30)
-  let answer = ""
+  let answer = "", times = ""
+  const delivery = task({
+    key: "delivery", title: "Delivery", tests: 152, start: 1.6, slow: 2.2,
+    question: {
+      why: "Node 24 knows that Paraguay no longer changes its clocks. For 14 planned deliveries there, the time that customers were told is an hour off now.",
+      text: "Should Delivery keep the announced time of 14 deliveries in Paraguay?", options: [old, fresh],
+      answered(text) {
+        times = text
+        return {
+          says: "I passed your answer to **Delivery** and added it to its checks.", steps: [{ says: "Editing times.ts", takes: 2 }, { says: "Running 152 tests", takes: 3 }],
+          check: { run: "node checks/times.mjs", evidence: text === fresh ? "14 of 14 customers get the new time." : "14 of 14 customers see the time they were told." },
+        }
+      },
+    },
+  })
   const ledger = task({
     key: "ledger", title: "Ledger reconciliation worker", tests: 129, start: 2.8, slow: 1.1,
     question: {
-      text: question, options: [now, later],
+      why: "It signs payment files with OpenSSL 1.1, and Node 24 only comes with OpenSSL 3. All five banks announced that they accept both, but two have not confirmed our test files yet. They could refuse a transfer.",
+      text: "Should Ledger reconciliation worker move to Node 24 before two banks confirm its signature?", options: [now, later],
       answered(text) {
         answer = text
         return {
@@ -87,13 +98,14 @@ export function services(playback: Playback) {
       },
     },
   })
-  const crew = new Crew(job, [...list.map(task), ledger, ...helpers], () => `${answer === later ? "Nine of ten" : "All ten"} services run on Node 24, and none of them went down.
+  const crew = new Crew(job, [...list.map(task), delivery, ledger, ...helpers], () => `${answer === later ? "Nine of ten" : "All ten"} services run on Node 24, and none of them went down.
 
 - **Exports:** large downloads were cut off on Node 24. That is fixed.
 - **Image resizer:** needs sharp 0.34.2. All pictures are the same as before.
+- **Delivery:** ${times === old ? "14 deliveries in Paraguay keep the announced time." : times === fresh ? "14 customers in Paraguay get the new time." : "14 deliveries in Paraguay follow your answer."}
 - **Ledger reconciliation worker:** ${answer === later ? "stays on Node 20 until both banks confirm. Its change is ready." : answer === now ? "signs with OpenSSL 3, and all five banks accept it." : "follows your answer."}
 
-All 31 checks and all 1,646 tests pass.`)
+All 32 checks and all 1,646 tests pass.`)
   job.hear(request, function* () {
     yield 300
     yield* job.call({ kind: "grep", target: "\"node\": \"20" }, 0.4, "10 services use Node 20.")

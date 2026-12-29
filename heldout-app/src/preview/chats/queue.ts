@@ -1,7 +1,7 @@
 // The running session: a job queue moves from Redis to Postgres. It goes on until an agent needs an answer, and to its
 // end once the user gave one.
 import { Agent } from "../../state/agents"
-import { Job, type Check } from "../job"
+import { arrival, Job, type Asked, type Check } from "../job"
 import type { Playback } from "../playback"
 import type { Script } from "../stage"
 import { afterAnswer, answers, backfill, claimLoop, loadTest, retries, schema, switchOver, type Pick } from "./queue-work"
@@ -12,9 +12,11 @@ const split = `Workers only know the interface \`Queue\`, so Postgres can stand 
 
 Each task has its own checks, and the agents never see them.`
 
-const question = `**Should Backfill run 1,204 past due jobs now, or skip them?**
-
-They came due while the workers were down last night. All at once they would be 40 times the usual load. The other agents go on.`
+const question: Asked = {
+  why: "While the workers were down last night, 1,204 jobs came due. All at once they would be 40 times the usual load. The other agents go on.",
+  text: "Should Backfill run 1,204 past due jobs or skip them?",
+  options: ["Run them over 10 minutes", "Skip them and log their IDs"],
+}
 
 const done = (past: string) => `The queue runs on Postgres behind a flag, and no job was lost.
 
@@ -24,8 +26,6 @@ const done = (past: string) => `The queue runs on Postgres behind a flag, and no
 - **Past due jobs:** ${past}
 
 All 21 checks and all 258 tests pass.`
-
-const options = ["Run them over 10 minutes", "Skip them and log their IDs"]
 
 // One second of the replay is half a minute of the job.
 const pace = 30
@@ -79,6 +79,7 @@ export function queue(playback: Playback) {
     yield 900
     yield* job.work(load, loadTest)
     agents.send("load", "claim", "done")
+    yield arrival
     job.accept(load)
   }
 
@@ -101,12 +102,10 @@ export function queue(playback: Playback) {
     yield () => is("working", all.backfill)
     yield 2200
     yield* job.work(all.backfill, backfill.steps, 0, 0.55)
-    agents.send("backfill", "lead", "question")
-    job.change(all.backfill, { now: "Waiting for an answer" })
-    yield 1200
-    yield () => !job.thinks
-    job.ask(all.backfill, question, options)
-    yield () => is("working", all.backfill)
+    yield* job.ask(all.backfill, question, (text) => {
+      answer = text === question.options[0] ? "run" : text === question.options[1] ? "skip" : "own"
+      return answers[answer].said
+    })
     yield 1700
     const pick = answer!, check = { run: "node checks/past-due.mjs", evidence: answers[pick].evidence }
     yield* job.work(all.backfill, afterAnswer(pick), 0.55)
@@ -114,21 +113,11 @@ export function queue(playback: Playback) {
   }
 
   function* writeFlag(): Script {
-    yield () => is("finished", all.claim, all.retries, all.backfill) && !job.thinks
+    yield () => is("finished", all.claim, all.retries, all.backfill)
     job.start(all.flag)
     yield 1100
     yield* job.work(all.flag, switchOver.steps)
     job.handIn(all.flag, review(all.flag, switchOver.checks, done(answers[answer!].end)))
-  }
-
-  job.answered = (text) => {
-    const pick = answer = text === options[0] ? "run" : text === options[1] ? "skip" : "own"
-    job.hear(text, function* () {
-      yield 400
-      yield* job.say(answers[pick].said)
-      agents.send("lead", "backfill", "answer")
-      job.change(all.backfill, { state: "working", now: "Reading your answer" })
-    })
   }
 
   job.heard = (text) => function* () {

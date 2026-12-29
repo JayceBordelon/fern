@@ -1,8 +1,5 @@
 // What the Orchestrator and the agents of a scripted chat can do. The scripts in `chats/` say what and when.
 import type { Item, Step as PlanStep, TurnRow } from "@app/bridge/data"
-import { family } from "@app/lib/models"
-import { Message, type Heading } from "@app/state/conversation"
-import { Store } from "@app/state/store"
 import { lead, type Agent, type AgentRow } from "../state/agents"
 import { Chat, type Head } from "../state/chat"
 import type { Playback } from "./playback"
@@ -21,6 +18,18 @@ export interface Check {
   failed?: string
 }
 
+// What only the user can decide: why, for the conversation, and in one sentence with answers to choose from.
+export interface Asked {
+  why: string
+  text: string
+  options: readonly string[]
+  // The agent has failed, and the answer starts it again.
+  failed?: boolean
+}
+
+// How long a message is on its way to whoever gets it.
+export const arrival = 700
+
 // Characters per second of a reply.
 const speed = 190
 const ending = "This is where the scripted preview ends, because no model stands behind it. In the app, I would start on this now."
@@ -35,8 +44,6 @@ export class Job {
   readonly chat: Chat
   // What the Orchestrator says to a message that the script does not expect.
   heard: (text: string) => () => Script = () => () => this.say(this.open ? "Noted. I check the open tasks against it." : ending)
-  // The script of the chat decides what an answer means.
-  answered: (text: string) => void = () => {}
   private turns: Turn[] = []
   private running: { turn: Turn; stop: () => void; since: number } | null = null
   private halted = false
@@ -46,7 +53,7 @@ export class Job {
     const from = playback.now()
     this.stage = new Stage(playback)
     this.chat = new Chat(id, head, { clock: playback.clock, timers: playback, beat: playback.beat, now: () => (playback.now() - from) * pace })
-    this.chat.react = { send: (text) => this.hear(text), answer: (text) => this.answered(text), stop: () => this.stop() }
+    this.chat.react = { send: (text) => this.hear(text), stop: () => this.stop() }
   }
 
   private get rows() {
@@ -55,10 +62,6 @@ export class Job {
 
   private get open() {
     return this.rows.some(({ state }) => state !== "finished")
-  }
-
-  get thinks() {
-    return !!this.running
   }
 
   // The Orchestrator does one thing at a time.
@@ -97,10 +100,12 @@ export class Job {
   }
 
   private finish(status: "completed" | "interrupted") {
-    const { conversation, time } = this.chat
-    conversation.draw({ type: "done", status, ms: time.now() - this.running!.since })
+    const { conversation, time, finished } = this.chat, { turn, since } = this.running!, now = time.now()
+    conversation.draw({ type: "done", status, ms: now - since })
     conversation.setPhase("")
     this.running = null
+    // The last result of an agent ends the whole job, and not only this turn.
+    if (status === "completed" && !this.open) finished.set(new Map([...finished.get(), [conversation.live.get().at(-1)!.key, turn.start.from === "agent" ? now : now - since]]))
     this.next()
   }
 
@@ -117,9 +122,8 @@ export class Job {
 
   // The state of the whole chat follows from everybody in it.
   private update() {
-    const { question, head, busy } = this.chat, { rows, open, running } = this
-    const state = rows.some(({ state }) => state === "failed") ? "failed" : question.get() ? "asks" : running || open ? "working" : rows.length ? "finished" : ""
-    busy.set(rows.some(({ state }) => state === "working" || state === "returned"))
+    const { questions, head } = this.chat, { rows, open, running } = this
+    const state = rows.some(({ state }) => state === "failed") ? "failed" : questions.get().length ? "asks" : running || open ? "working" : rows.length ? "finished" : ""
     head.patch({ state, ended: state === "finished" ? head.get().ended || "Just now" : "" })
   }
 
@@ -151,10 +155,8 @@ export class Job {
     yield 160
   }
 
-  // The last thing that the Orchestrator said starts these agents.
   add(...agents: readonly Agent[]) {
-    const message = this.chat.conversation.live.get().findLast((entry) => entry.type === "message" && entry.role === "assistant")
-    if (message) this.chat.agents.add(message.key, ...agents)
+    this.chat.agents.add(...agents)
     this.update()
   }
 
@@ -169,10 +171,11 @@ export class Job {
     this.change(agent, { state: "working", now: "Reading its task" })
   }
 
-  // An agent works through its steps. `from` and `to` say which part of the whole work that is.
+  // An agent works through its steps. `from` and `to` say which part of the whole work that is. What was sent back stays so
+  // until the next result.
   *work(agent: Agent, steps: readonly Work[], from = 0, to = 1): Script {
     for (const [i, { says, takes }] of steps.entries()) {
-      this.change(agent, { state: "working", now: says })
+      this.change(agent, { now: says })
       yield takes * 1000
       agent.row.patch({ share: from + ((to - from) * (i + 1)) / steps.length })
     }
@@ -181,7 +184,7 @@ export class Job {
   // The agent is done with its work. The Orchestrator checks it next.
   handIn(agent: Agent, body: () => Script) {
     this.chat.agents.send(agent.key, lead, "done")
-    this.change(agent, { now: "Waiting for its check", share: 1 })
+    this.change(agent, { state: "working", now: "Waiting for its check", share: 1 })
     this.think({ from: "agent", cause: [{ from: agent.key, kind: "done" }] }, body)
   }
 
@@ -203,21 +206,33 @@ export class Job {
 
   sendBack(agent: Agent) {
     this.chat.agents.send(lead, agent.key, "returned")
-    this.change(agent, { state: "returned", share: 0 })
+    this.change(agent, { state: "returned", now: "Reading what is missing", share: 0 })
   }
 
-  // The Orchestrator asks the user, because the agent cannot go on alone.
-  ask(agent: Agent, text: string, options: readonly string[], state: "asks" | "failed" = "asks") {
-    const { conversation, choice, question } = this.chat, { model, effort } = choice.get()
-    const heading: Heading = {
-      type: "heading", key: conversation.nextKey("turn"), model, family: family(model), effort, cause: [{ from: agent.key, kind: "question" }], settled: new Store(true),
+  // The agent cannot go on alone, so the Orchestrator asks the user. It passes the answer on, with what `reply` says to it.
+  *ask(agent: Agent, { why, text, options, failed = false }: Asked, reply: (text: string) => string): Script {
+    const { agents, questions } = this.chat, job = this
+    let told = false
+    const answer = (text: string) => {
+      const says = reply(text)
+      this.change(agent, failed ? { state: "queued" } : { state: "working" })
+      this.hear(text, function* () {
+        yield 400
+        yield* job.say(says)
+        agents.send(lead, agent.key, failed ? "note" : "answer")
+        told = true
+        job.change(agent, { state: "working", now: "Reading your answer" })
+      })
     }
-    const message = new Message(conversation.nextKey("message"), "assistant", model)
-    message.document.update(text)
-    message.document.format()
-    message.state.patch({ text, shown: text })
-    question.set({ entries: [heading, message], options })
-    this.change(agent, { state })
+    agents.send(agent.key, lead, "question")
+    this.change(agent, failed ? { state: "failed" } : { now: "Waiting for an answer" })
+    this.think({ from: "agent", cause: [{ from: agent.key, kind: failed ? "failed" : "question" }] }, function* () {
+      yield 500
+      yield* job.say(why)
+      questions.set([...questions.get(), { text, options, answer }])
+      job.change(agent, failed ? {} : { state: "asks" })
+    })
+    yield () => told
   }
 
   private id(kind: string) {

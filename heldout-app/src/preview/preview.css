@@ -1,9 +1,9 @@
 /* Not a part of the app. */
 .desk { --desk: #d6d6d6; --desk-text: #3d3d3d; display: flex; flex-direction: column; height: 100dvh; padding: 0 10px 10px; background: var(--desk); color: var(--desk-text) }
 [data-appearance="dark"] .desk { --desk: #0f0f0f; --desk-text: #b5b5b5 }
-.preview-bar { display: flex; align-items: center; justify-content: center; gap: 4px; flex: none; height: 38px; font-size: var(--small) }
-.preview-bar span { margin-right: 10px }
-.preview-bar button { display: flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 6px }
+.preview-bar { display: flex; align-items: center; justify-content: center; gap: 4px; flex: none; height: 38px; font-size: var(--small); white-space: nowrap }
+.preview-bar span { min-width: 0; margin-right: 10px; overflow: hidden; text-overflow: ellipsis }
+.preview-bar button { display: flex; align-items: center; gap: 5px; flex: none; height: 28px; padding: 0 9px; border-radius: 6px }
 .preview-bar button:hover { background: var(--hover) }
 .preview-bar button:active { background: var(--pressed) }
 .preview-bar button[aria-pressed="true"] { background: var(--desk-text); color: var(--desk) }

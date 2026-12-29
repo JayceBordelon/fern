@@ -1,7 +1,7 @@
 // How a task of a scripted chat goes: the agent works and hands in its result, the Orchestrator checks it, and accepts it
 // or sends it back. A task can also need an answer of the user or fail.
 import { Agent } from "../../state/agents"
-import type { Check, Job, Work } from "../job"
+import { arrival, type Asked, type Check, type Job, type Work } from "../job"
 import type { Script } from "../stage"
 
 export interface Task {
@@ -26,11 +26,6 @@ export interface Task {
   returned?: { says: string; pause?: number; steps: readonly Work[] }
   // What the Orchestrator says when it accepts the result.
   accepted: string
-}
-
-interface Asked {
-  text: string
-  options: readonly string[]
 }
 
 export class Crew {
@@ -71,6 +66,7 @@ export class Crew {
 
     if (parent) {
       agents.send(key, parent, "done")
+      yield arrival
       return job.accept(agent)
     }
 
@@ -83,23 +79,17 @@ export class Crew {
 
     if (question) {
       let answer: ReturnType<typeof question.answered> | undefined
-      job.answered = (text) => {
+      yield* job.ask(agent, question, (text) => {
         answer = question.answered(text)
-        const { says, check } = answer
-        if (check) all.push(check)
-        job.hear(text, this.goOn(agent, says, "answer"))
-      }
-      agents.send(key, "lead", "question")
-      job.ask(agent, question.text, question.options)
-      yield () => agent.row.get().state === "working"
+        if (answer.check) all.push(answer.check)
+        return answer.says
+      })
       yield 1200
       yield* job.work(agent, answer!.steps, half, 1)
     }
 
     if (failure) {
-      job.answered = (text) => job.hear(text, this.goOn(agent, failure.says, "note"))
-      job.ask(agent, failure.text, failure.options, "failed")
-      yield () => agent.row.get().state === "working"
+      yield* job.ask(agent, { ...failure, failed: true }, () => failure.says)
       yield 1200
       yield* job.work(agent, failure.steps, half, 1)
     }
@@ -122,16 +112,5 @@ export class Crew {
       yield* job.say(crew.done ? crew.end() : accepted)
       crew.begin(crew.tasks.filter(({ later, after = [] }) => later && after.includes(key) && crew.accepted(...after)))
     })
-  }
-
-  // The Orchestrator answers the user and passes it on to the agent.
-  private goOn(agent: Agent, says: string, kind: string) {
-    const { job } = this
-    return function* (): Script {
-      yield 400
-      yield* job.say(says)
-      job.chat.agents.send("lead", agent.key, kind)
-      job.change(agent, { state: "working", now: "Reading your answer" })
-    }
   }
 }

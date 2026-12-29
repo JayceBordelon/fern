@@ -1,24 +1,34 @@
-/* The agents that a message started. The columns of all levels line up. */
-.agents { position: relative; max-width: 680px; margin-top: 12px }
-.agents > ul { display: grid; grid-template-columns: minmax(0, max-content) minmax(68px, max-content) minmax(0, 1fr); column-gap: 16px }
+/* The Orchestrator and its agents, each in a row of the same height. The columns of all levels line up. */
+.status { display: flex; align-items: center; gap: 8px; height: 28px; margin-bottom: 12px }
+.status:has(+ .agents) { margin-bottom: 0 }
+.agents { position: relative; margin-bottom: 12px }
+.agents > ul { display: grid; grid-template-columns: minmax(160px, max-content) minmax(68px, max-content) minmax(0, 1fr); column-gap: 16px }
 .agents ul ul, .agents li, .agent { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid }
-.agents li { position: relative }
+.agents li { --depth: 1; position: relative }
 .agent { align-items: center; height: var(--row) }
 .agent-name { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: calc(var(--depth) * var(--step)); font-weight: 500 }
+.agent[data-state="rest"] > .agent-name { grid-column: 1 / -1; font-weight: 400 }
 
 /* What goes as planned is quiet. */
 .agent > :not(.agent-name), .agent svg { color: var(--quiet) }
-.agent[data-state="queued"], .agent[data-state="finished"] { color: var(--quiet) }
+.agent:is([data-state="queued"], [data-state="finished"], [data-state="rest"]) { color: var(--quiet) }
 .agent[data-state="asks"] :is(svg, .agent-state) { color: var(--accent); font-weight: 600 }
 .agent[data-state="returned"] :is(svg, .agent-state) { color: var(--returned); font-weight: 500 }
 .agent[data-state="failed"] :is(svg, .agent-state) { color: var(--failed); font-weight: 500 }
+
+/* A narrow chat has no room for a word and a line. What an agent does says as well that it works. */
+@container chat (width < 480px) {
+  .agents > ul { grid-template-columns: minmax(0, max-content) minmax(68px, 1fr) }
+  .agent[data-state="working"] > .agent-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .agent[data-state="returned"] > .agent-now { display: none }
+}
 
 /* Fills up with the progress, and is as large as the circles of the icons. */
 @property --share { syntax: "<number>"; inherits: false; initial-value: 0 }
 .ring {
   flex: none; width: 13px; height: 13px; margin: 1.5px; border-radius: 50%;
   background: conic-gradient(var(--text) calc(var(--share) * 1turn), var(--track) 0);
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2.25px), #000 calc(100% - 1.75px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
   transition: --share 0.3s ease;
 }
 

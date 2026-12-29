@@ -1,43 +1,43 @@
-import { CaretRightIcon, CheckIcon, CircleIcon, CopyIcon, ListChecksIcon, QuestionIcon, RecordIcon, WrenchIcon } from "@phosphor-icons/react"
-import { memo, useState } from "react"
+import { CaretRightIcon, CheckCircleIcon, CheckIcon, CircleIcon, CopyIcon, ListChecksIcon, RecordIcon, WrenchIcon } from "@phosphor-icons/react"
+import { Fragment, memo, useState } from "react"
+import { duration } from "@app/lib/activity"
 import { Markdown } from "@app/parts/Markdown"
 import type { Ending, Entry, Heading, Message, Plan, ToolGroup } from "@app/state/conversation"
 import { useStore } from "@app/state/use"
 import { count } from "../lib/words"
 import { IconButton } from "../parts/Button"
-import type { Agent } from "../state/agents"
 import type { Chat } from "../state/chat"
-import { AgentTree } from "./AgentTree"
 import { Call } from "./Call"
 
-// The entries of the conversation, and an open question of the Orchestrator below all of them.
 export function Entries({ chat }: { chat: Chat }) {
-  const entries = useStore(chat.conversation.live), question = useStore(chat.question), crews = useStore(chat.agents.crews)
-  let heading: Heading | undefined
-  return [...entries, ...(question?.entries ?? [])].map((entry) => {
-    if (entry.type === "heading") heading = entry
-    return <EntryView key={entry.key} chat={chat} entry={entry} own={!heading?.cause.length} open={!!question?.entries.includes(entry)} crew={crews.get(entry.key)} />
-  })
+  const entries = useStore(chat.conversation.live), settled = useStore(chat.agents.settled), finished = useStore(chat.finished)
+  return entries.map((entry) => (
+    <Fragment key={entry.key}>
+      <EntryView chat={chat} entry={entry} took={finished.get(entry.key)} />
+      {settled.has(entry.key) && <Settled names={settled.get(entry.key)!} />}
+    </Fragment>
+  ))
 }
+
+// The agents that were done at this point.
+const Settled = ({ names }: { names: readonly string[] }) => (
+  <p className="settled"><CheckCircleIcon /><span><span className="strong">{count(names.length, "agent")} finished</span> <span className="quiet">{names.join(", ")}</span></span></p>
+)
 
 interface EntryProps {
   chat: Chat
   entry: Entry
-  // The user started the turn, and not an agent.
-  own: boolean
-  // It belongs to a question that waits for the user.
-  open: boolean
-  // The agents that this message started.
-  crew: readonly Agent[] | undefined
+  // How long the work took that ends here.
+  took: number | undefined
 }
 
-const EntryView = memo(function EntryView({ chat, entry, own, open, crew }: EntryProps) {
+const EntryView = memo(function EntryView({ chat, entry, took }: EntryProps) {
   switch (entry.type) {
-    case "message": return <><MessageView message={entry} />{crew && <AgentTree crew={crew} flights={chat.agents.flights} />}</>
-    case "heading": return <Turn chat={chat} heading={entry} open={open} />
+    case "message": return <MessageView message={entry} />
+    case "heading": return <Turn chat={chat} heading={entry} />
     case "tools": return <Tools chat={chat} group={entry} />
     case "plan": return <PlanView chat={chat} plan={entry} />
-    case "ending": return <End chat={chat} ending={entry} own={own} />
+    case "ending": return <End chat={chat} ending={entry} took={took} />
     case "note": return <p className="quiet note">{entry.text}</p>
     default: return null
   }
@@ -49,21 +49,22 @@ function MessageView({ message: { state, document, role } }: { message: Message 
   return <div className="reply">{plain ? <p>{shown}</p> : <Markdown tree={document} />}</div>
 }
 
-const causes: Record<string, string> = { done: "Result from", question: "Question about", note: "Note from" }
+const causes: Record<string, string> = { done: "Result from", question: "Question about", failed: "Error from", note: "Note from" }
 
 // Who speaks, or which agent the Orchestrator answers to. The message box shows the model, so only another one stands here.
-function Turn({ chat, heading: { model, effort, cause: [cause] }, open }: { chat: Chat; heading: Heading; open: boolean }) {
+function Turn({ chat, heading: { model, effort, cause: [cause] } }: { chat: Chat; heading: Heading }) {
   const next = useStore(chat.choice), other = model !== next.model || effort !== next.effort
-  if (cause) return <h2 className="turn" data-open={open || undefined}>{open && <QuestionIcon />}{causes[cause.kind] ?? "Message from"} {chat.agents.name(cause.from)}</h2>
+  if (cause) return <h2 className="turn">{causes[cause.kind] ?? "Message from"} {chat.agents.name(cause.from)}</h2>
   return <h2 className="turn">Orchestrator{other && <span className="quiet small">{model} · {effort}</span>}</h2>
 }
 
-function End({ chat, ending: { status, text, copy }, own }: { chat: Chat; ending: Ending; own: boolean }) {
+// Below a reply that stopped, or that ends the work. While agents go on, a reply is no end.
+function End({ chat, ending: { status, text, copy }, took }: { chat: Chat; ending: Ending; took: number | undefined }) {
   const [copied, setCopied] = useState(false), stopped = status === "interrupted"
-  if (!own && !stopped) return null
+  if (!stopped && took === undefined) return null
   return (
     <footer className="ending small quiet">
-      <span>{text}</span>
+      <span>{took === undefined ? text : "Worked for " + duration(took)}</span>
       {copy && <IconButton label={copied ? "Copied" : "Copy reply"} icon={copied ? CheckIcon : CopyIcon} onClick={() => {
         void navigator.clipboard.writeText(copy).then(() => {
           setCopied(true)

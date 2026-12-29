@@ -1,7 +1,7 @@
 // One chat: the conversation with the Orchestrator, the agents that work for it, and what waits for the user.
 import type { Timers } from "@app/lib/clock"
 import type { Clock } from "@app/lib/stream"
-import { Conversation, type Entry } from "@app/state/conversation"
+import { Conversation, Message } from "@app/state/conversation"
 import { Store, type Readable } from "@app/state/store"
 import { Agents } from "./agents"
 
@@ -14,12 +14,13 @@ export interface Time {
   beat: Readable<number>
 }
 
-// What only the user can decide. The Orchestrator asks it, also for an agent.
+// What only the user can decide, in one sentence. The Orchestrator asks it, also for an agent, and explains it in the
+// conversation.
 export interface Question {
-  // Its heading and text. They stand below everything else until the answer comes, and then stay in the conversation.
-  entries: readonly Entry[]
+  text: string
   // The first one is what the Orchestrator suggests.
   options: readonly string[]
+  answer: (text: string) => void
 }
 
 export interface Head {
@@ -38,7 +39,6 @@ export interface Choice {
 // What the Orchestrator does when the user does something.
 interface Reactions {
   send: (text: string) => void
-  answer: (text: string) => void
   stop: () => void
 }
 
@@ -46,29 +46,39 @@ export class Chat {
   readonly conversation: Conversation
   readonly agents: Agents
   readonly head: Store<Head>
-  readonly question = new Store<Question | null>(null)
-  // Whether an agent works. The Orchestrator may wait for it meanwhile.
-  readonly busy = new Store(false)
+  // The oldest one first.
+  readonly questions = new Store<readonly Question[]>([])
+  // How long the work took, by each ending after which nothing was left to do.
+  readonly finished = new Store<ReadonlyMap<string, number>>(new Map())
   readonly draft = new Store("")
   readonly choice = new Store<Choice>({ model: "Astra 6.3", effort: "High" })
   // Whether the window shows this chat.
   readonly shown = new Store(false)
-  react: Reactions = { send: () => {}, answer: () => {}, stop: () => {} }
+  react: Reactions = { send: () => {}, stop: () => {} }
 
   constructor(readonly id: string, head: Pick<Head, "title" | "project">, readonly time: Time) {
     this.head = new Store<Head>({ state: "", ended: "", ...head })
     // Durations are those of the job, but nothing waits longer or shorter for that.
     this.conversation = new Conversation({ clock: time.clock, timers: { now: time.now, later: (ms, act) => time.timers.later(ms, act) } })
     this.agents = new Agents(time.clock, time.timers)
+    // Once every agent is done, they take their place in the conversation.
+    this.agents.running.subscribe(() => {
+      const running = this.agents.running.get(), last = this.conversation.live.get().at(-1)
+      if (last && running.length && running.every(({ state }) => state === "finished")) this.agents.settle(last.key)
+    })
   }
 
-  // What the user writes answers an open question.
+  // What the user writes answers the oldest open question, which then stays above the answer.
   send(text: string) {
-    const question = this.question.get()
+    const [question, ...others] = this.questions.get()
     if (!question) return this.react.send(text)
-    for (const entry of question.entries) this.conversation.add(entry)
-    this.question.set(null)
-    this.react.answer(text)
+    const { conversation } = this, message = new Message(conversation.nextKey("message"), "assistant", "Orchestrator"), asked = `**${question.text}**`
+    message.document.update(asked)
+    message.document.format()
+    message.state.patch({ text: asked, shown: asked })
+    conversation.add(message)
+    this.questions.set(others)
+    question.answer(text)
   }
 
   // The window opens this chat or leaves it.

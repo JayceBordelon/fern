@@ -2,7 +2,7 @@ import { ArrowUpIcon, PaperclipIcon, StopIcon, XIcon } from "@phosphor-icons/rea
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react"
 import { useStore } from "@app/state/use"
 import { IconButton } from "../parts/Button"
-import { useWidth } from "../parts/hooks"
+import { useLength } from "../parts/hooks"
 import { useApp } from "../state/app"
 import type { Chat } from "../state/chat"
 import { ModelMenu } from "./ModelMenu"
@@ -10,7 +10,7 @@ import "./composer.css"
 
 export function Composer({ chat, onSend, placeholder }: { chat: Chat; onSend: () => void; placeholder: string }) {
   const app = useApp(), text = useStore(chat.draft), { canStop } = useStore(chat.conversation.status)
-  const field = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null), [files, setFiles] = useState<readonly string[]>([]), width = useWidth(field)
+  const field = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null), [files, setFiles] = useState<readonly string[]>([]), width = useLength(field, "clientWidth")
   useEffect(() => {
     app.focusField = () => field.current?.focus()
     app.focusField()

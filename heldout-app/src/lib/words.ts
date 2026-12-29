@@ -1,12 +1,21 @@
 // What the window says about an agent, a chat and their time. Every state has one name.
-import type { AgentState } from "../state/agents"
 import type { Head } from "../state/chat"
 
+export type AgentState = "asks" | "failed" | "returned" | "working" | "queued" | "finished"
+
 export const agentWords: Record<AgentState, string> = {
-  queued: "Queued", working: "Working", asks: "Needs you", returned: "Sent back", failed: "Failed", finished: "Finished",
+  asks: "Needs you", failed: "Failed", returned: "Sent back", working: "Working", queued: "Queued", finished: "Finished",
 }
 
 export const chatWords: Record<Head["state"], string> = { asks: "Needs you", failed: "Failed", working: "Working", finished: "Finished", "": "" }
+
+// Many agents in a few words, as in "2 working, 1 queued, 7 finished".
+export function tally(states: readonly AgentState[]) {
+  return (Object.keys(agentWords) as AgentState[]).flatMap((state) => {
+    const n = states.filter((other) => other === state).length
+    return n ? [n + " " + (state === "asks" && n > 1 ? "need you" : agentWords[state].toLowerCase())] : []
+  }).join(", ")
+}
 
 // Short enough for a glance, and it changes once a minute.
 export function span(ms: number) {

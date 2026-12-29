@@ -2,17 +2,17 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { RefObject } from "react"
 import type { Readable } from "@app/state/store"
 
-// The width of an element, also while the window is resized.
-export function useWidth(ref: RefObject<HTMLElement | null>) {
-  const [width, setWidth] = useState(0)
+// The width or height of an element, also while it changes.
+export function useLength(ref: RefObject<HTMLElement | null>, side: "clientWidth" | "clientHeight") {
+  const [length, setLength] = useState(0)
   useLayoutEffect(() => {
-    const node = ref.current!, measure = () => setWidth(node.clientWidth)
+    const node = ref.current!, measure = () => setLength(node[side])
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [ref])
-  return width
+  }, [ref, side])
+  return length
 }
 
 // A text about the time. The component renders again only when the text is another one.

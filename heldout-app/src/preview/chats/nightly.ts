@@ -9,10 +9,6 @@ const split = `The export reads all invoices at once, and since Tuesday there ar
 
 To prove that this works, the first of two tasks fills a database with as many invoices as production has.`
 
-const failure = `**Stream export failed. Should it try again?**
-
-Its test was killed twice at 8 GB of memory, because it loads 2.3 million invoices into one array. A new attempt starts with the log of both runs, so it does not repeat them.`
-
 const done = `The nightly export finishes again.
 
 - **Cause:** it loaded every invoice at once. On Tuesday they no longer fit into the 2 GB of its server.
@@ -37,7 +33,8 @@ export function nightly(playback: Playback) {
       key: "stream", title: "Stream export", after: ["load"],
       steps: [{ says: "Reading export.ts", takes: 0.7 }, { says: "Writing a test", takes: 1.6 }, { says: "Running the test", takes: 1.6 }, { says: "Running the test again", takes: 1.8 }],
       failure: {
-        text: failure, options: ["Try again"], says: "**Stream export** starts again with the log of both runs.",
+        why: "Its test was killed twice at 8 GB of memory, because it loads 2.3 million invoices into one array. A new attempt starts with the log of both runs, so it does not repeat them.",
+        text: "Should Stream export try again?", options: ["Try again"], says: "**Stream export** starts again with the log of both runs.",
         steps: [{ says: "Editing export.ts", takes: 3 }, { says: "Running the test", takes: 3 }],
       },
       checks: [
@@ -55,7 +52,7 @@ export function nightly(playback: Playback) {
     yield* job.say(split)
     crew.start()
   })
-  playback.seek(() => !!job.chat.question.get())
+  playback.seek(() => job.chat.questions.get().length > 0)
   playback.jump(4000)
   return job.chat
 }
