@@ -221,13 +221,18 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
         Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
         Some("files") => app.store.files(request).await,
         Some("tasks") => match request["run"].as_str() {
-            Some(run) => app.store.tasks(Some(run.into())).await.map(|tasks| {
-                let row = match request["agent"] == true {
-                    true => Task::plain,
-                    false => Task::wire,
+            Some(run) => {
+                // One snapshot, one bounded frame per task. Only the final frame means success.
+                let row = if request["agent"] == true {
+                    Task::plain
+                } else {
+                    Task::wire
                 };
-                tasks.iter().map(row).collect()
-            }),
+                for task in app.store.tasks(Some(run.into())).await? {
+                    write(io, &json!({"task":row(&task)}), MAX_REPLY).await?;
+                }
+                Ok(json!([]))
+            }
             None => Err(anyhow::anyhow!("Name a run.")),
         },
         Some("worktrees") => Ok(app.worktrees(request["run"].as_str().unwrap_or_default())),
@@ -365,6 +370,15 @@ async fn exchange(path: &Path, value: &Value) -> Result<Value> {
     let mut io = connect(path).await?;
     write(&mut io, value, MAX_REQUEST).await?;
     let mut reply = read(&mut io, MAX_REPLY).await?;
+    if value["area"] == "tasks" {
+        let mut rows = Vec::new();
+        while let Some(task) = reply.get_mut("task") {
+            rows.push(task.take());
+            reply = read(&mut io, MAX_REPLY).await?;
+        }
+        ensure!(reply["ok"] == true, "Fern declined the task list.");
+        return Ok(rows.into());
+    }
     ensure!(reply["ok"] == true, "Fern declined this local operation.");
     Ok(reply["data"].take())
 }
@@ -430,6 +444,34 @@ impl Session {
 mod tests {
     use super::*;
     use crate::store::Store;
+    #[tokio::test]
+    async fn tasks_span_multiple_local_replies() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let listener = listen(home.path())?;
+        let store = Store::open(Path::new(":memory:")).await?;
+        let tasks = (1..=300)
+            .map(|position| Task {
+                run: "r".into(),
+                id: format!("t{position}"),
+                position,
+                brief: "x".repeat(15_000),
+                ..Default::default()
+            })
+            .collect();
+        store.write_with(vec![], tasks).await?;
+        let server = tokio::spawn(serve(listener, fixture(store)));
+        let request = json!({"area":"tasks","v":PROTOCOL,"run":"r","agent":true});
+        let rows = exchange(&path_for(home.path()), &request).await?;
+        assert_eq!(rows.as_array().unwrap().len(), 300);
+        for i in 0..300 {
+            assert_eq!(rows[i]["position"], i + 1);
+            assert_eq!(rows[i]["brief"].as_str().unwrap().len(), 15000);
+            assert!(rows[i].get("rubric").is_none());
+        }
+        server.abort();
+        Ok(())
+    }
+
     fn fixture(store: Store) -> Arc<Daemon> {
         Daemon::new(store, Default::default(), None)
     }

@@ -151,9 +151,22 @@ impl Home {
         let body = body.to_string();
         let len = u32::try_from(body.len()).unwrap().to_be_bytes();
         socket.write_all(&[&len, body.as_bytes()].concat()).unwrap();
-        let mut reply = Vec::new();
-        socket.read_to_end(&mut reply).unwrap();
-        serde_json::from_slice(&reply[4..]).unwrap()
+        let mut tasks = Vec::new();
+        loop {
+            let mut len = [0; 4];
+            socket.read_exact(&mut len).unwrap();
+            let mut frame = vec![0; u32::from_be_bytes(len) as usize];
+            socket.read_exact(&mut frame).unwrap();
+            let mut row: Value = serde_json::from_slice(&frame).unwrap();
+            if let Some(task) = row.get_mut("task") {
+                tasks.push(task.take());
+            } else {
+                if !tasks.is_empty() {
+                    row["data"] = tasks.into();
+                }
+                return row;
+            }
+        }
     }
 
     /// What Settings shows about sleep, after a new choice if there is one.
