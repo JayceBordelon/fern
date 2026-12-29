@@ -233,12 +233,17 @@ async fn renew_at(host: &str, within: i64) -> Result<Option<Value>> {
 }
 
 pub async fn logout() -> Result<()> {
-    match fs::remove_file(session_path()).await {
-        Ok(()) => println!("Signed out. Run fern login to sign in again."),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => println!("Not signed in."),
-        Err(error) => return Err(error.into()),
-    }
-    Ok(())
+    with_session_lock(|| async {
+        match fs::remove_file(session_path()).await {
+            Ok(()) => println!("Signed out. Run fern login to sign in again."),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                println!("Not signed in.")
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    })
+    .await
 }
 
 fn is_legacy_pref(value: &Value) -> bool {

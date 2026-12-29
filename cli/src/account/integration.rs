@@ -108,6 +108,25 @@ async fn expired() -> Result<Value> {
     save_session(&session).await?;
     Ok(session)
 }
+#[tokio::test(start_paused = true)]
+async fn logout_waits_for_an_inflight_renewal() -> Result<()> {
+    expired().await?;
+    let out = logout();
+    tokio::pin!(out);
+    with_session_lock(|| async {
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), &mut out)
+                .await
+                .is_err()
+        );
+        save_session(&token_session(&tokens(), Some(NOTICE_VERSION.into()))?).await
+    })
+    .await?;
+    out.await?;
+    assert!(load_session().await?.is_none());
+    Ok(())
+}
+
 #[tokio::test]
 async fn concurrent_renewals_only_exchange_once() -> Result<()> {
     let calls = Arc::new(AtomicUsize::new(0));
