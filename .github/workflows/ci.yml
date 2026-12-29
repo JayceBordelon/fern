@@ -91,7 +91,7 @@ jobs:
               esac
               # The site is built from docs/ and the app's interface, and its tests follow the links into the repository.
               case "$file" in
-                docs/* | docs-site/* | site/* | *.md | prompts/* | cli/models.json | cli/assets/palette.json | ci/* | .github/* | desktop/ui/* | desktop/tests/chromium.mjs) site=true ;;
+                docs/* | docs-site/* | site/* | *.md | prompts/* | cli/models.json | cli/assets/palette.json | ci/* | .github/* | heldout-app/* | desktop/app/* | brand/* | desktop/tests/chromium.mjs) site=true ;;
               esac
               # The install script and the formula have their tests in the site job, and on macOS in test-darwin.
               case "$file" in
