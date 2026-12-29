@@ -250,12 +250,17 @@ async fn ensure_at(
         format!("the Fern daemon did not answer within {ms} ms. Check ports 4318 and 4319.")
     })?
 }
+
+async fn callback_open() -> bool {
+    tokio::net::TcpStream::connect(("127.0.0.1", crate::ports().http))
+        .await
+        .is_ok()
+}
+
 pub async fn stop() -> Result<()> {
     let Some(health) = health(daemon_url()).await? else {
         ensure!(
-            tokio::net::TcpStream::connect(("127.0.0.1", crate::ports().http))
-                .await
-                .is_err(),
+            !callback_open().await,
             "the service on port {} does not answer in {}, so it keeps running.",
             crate::ports().http,
             String::from_utf8_lossy(&home())
@@ -289,7 +294,9 @@ pub async fn stop() -> Result<()> {
     // An older daemon does not do it, and the app may wait for its end.
     mark_stopped();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while get(daemon_url(), "health").await.is_ok() {
+    // The browser listener and private API shut down independently. A new daemon
+    // needs the port even while the previous one is still cleaning up agents.
+    while get(daemon_url(), "health").await.is_ok() || callback_open().await {
         if Instant::now() > deadline {
             bail!("the daemon is still running")
         }
