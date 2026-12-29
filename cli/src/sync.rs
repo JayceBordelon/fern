@@ -895,7 +895,7 @@ fn parse_retry_after(header: &str, now: i64) -> Option<i64> {
     Some(at.saturating_sub(now).max(0))
 }
 
-async fn remote_pref_is_newer(updated_ms: i64) -> Result<bool> {
+pub(crate) async fn remote_pref_is_newer(updated_ms: i64) -> Result<bool> {
     let path = crate::config_dir().join("preferences.json");
     match tokio::fs::metadata(path).await {
         Ok(metadata) => {

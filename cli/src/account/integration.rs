@@ -27,10 +27,14 @@ fn preference(model: &str, share: bool) -> Value {
     json!({"version":2,"harness":"codex","model":model,"share_failures":share})
 }
 
-async fn sign_in_case(local: bool) -> Result<()> {
+async fn sign_in_case(local: bool, newer_remote: bool) -> Result<()> {
     let pending: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
     let expected = pending.clone();
-    let model = if local { "local" } else { "remote" };
+    let model = if local && !newer_remote {
+        "local"
+    } else {
+        "remote"
+    };
     let auth = Router::new()
         .route("/auth/v1/settings",get(||async{Json(json!({}))}))
         .route("/auth/v1/token",post(move |Json(body):Json<Value>|async move{
@@ -52,7 +56,10 @@ async fn sign_in_case(local: bool) -> Result<()> {
     let host = serve(auth).await;
     let daemon_url = serve(crate::daemon::test_routes().await).await;
     if local {
-        save_pref(&preference("local", true)).await?
+        save_pref(&preference("local", true)).await?;
+        let at = if newer_remote { 1 } else { 2_000_000_000 };
+        std::fs::File::open(pref_path())?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))?;
     }
     let open = async |url: &Url| -> Result<()> {
         assert!(url.as_str().starts_with(&host));
@@ -95,11 +102,16 @@ async fn sign_in_case(local: bool) -> Result<()> {
 
 #[tokio::test]
 async fn sign_in_uses_the_remote_default_and_never_turns_sharing_on() -> Result<()> {
-    sign_in_case(false).await
+    sign_in_case(false, false).await
 }
 #[tokio::test]
 async fn sign_in_preserves_the_local_default_and_never_turns_sharing_on() -> Result<()> {
-    sign_in_case(true).await
+    sign_in_case(true, false).await
+}
+
+#[tokio::test]
+async fn sign_in_keeps_a_newer_remote_default_over_an_older_local_one() -> Result<()> {
+    sign_in_case(true, true).await
 }
 
 async fn expired() -> Result<Value> {
