@@ -119,7 +119,7 @@ isolated_test!(
         fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
         let home = std::path::Path::new(&env::var("FERN_HOME").unwrap()).to_owned();
 
-        // Both calls also start what is ready, so they answer only after the checkout.
+        // The first call also starts what is ready, so it answers only after the checkout.
         let withdraw = async {
             soon("the checkout", || home.join("preparing").exists()).await;
             grade(&app, "t1", &[("C1", "unknown", "cannot tell")]).await
@@ -139,9 +139,8 @@ isolated_test!(
             release
         );
 
-        let waiting = row(&app, "r", "t2").await;
+        let waiting = until(&app, "r", "t2", "reason", "After t1 is accepted").await;
         assert_eq!(waiting["state"], "queued", "{waiting}");
-        assert_eq!(waiting["reason"], "After t1 is accepted");
         assert_eq!(waiting["attempt"], 0);
         assert!(waiting["claimed_by"].is_null(), "{waiting}");
         let run = crate::workspace::run_dir("r").unwrap();

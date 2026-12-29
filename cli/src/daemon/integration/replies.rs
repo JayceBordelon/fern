@@ -827,15 +827,10 @@ isolated_test!(what_an_agent_read_is_saved_when_it_is_cut_off, async {
         let mut run = Run::open().await;
         let id = run.start(ASTRA, how).await;
         run.end(&id, "idle").await;
-        let guard = run.app.workers.changes.lock().await;
-        let app = run.app.clone();
         let args = json!({"worker":id,"message":format!("read before the {how}")});
-        let sending = tokio::spawn(async move { app.send_worker("r", &args).await });
-        // The message goes out, and the lock is ours again before the client has started.
-        drop(guard);
-        tokio::task::yield_now().await;
+        let sent = run.app.send_worker("r", &args).await.unwrap();
+        // Before the client that this started has said anything.
         let guard = run.app.workers.changes.lock().await;
-        let sent = sending.await.unwrap().unwrap();
         run.until(&id, |w| w["delivered_seq"] == sent["seq"]).await;
         // Its monitor gives up on the receipt and ends the client before the lock is free.
         let client = pid(&run.app, &id).unwrap();

@@ -193,10 +193,7 @@ isolated_test!(tasks_that_lose_their_model_wait_and_say_so_once, async {
     codex_now(&app, 1, None).await;
     let next = until(&app, "r", "t2", "state", "in_progress").await;
     assert_eq!(next["model"], SOL);
-    assert_eq!(
-        row(&app, "r", "t3").await["reason"],
-        "Waiting for a free agent"
-    );
+    until(&app, "r", "t3", "reason", "Waiting for a free agent").await;
     assert_eq!(notes(&app, "r").await, told);
 });
 

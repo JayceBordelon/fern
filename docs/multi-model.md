@@ -32,6 +32,7 @@ The Orchestrator queues up to 20 tasks at a time with `task_queue`. Each needs a
 | A task shows | Meaning |
 |---|---|
 | Ready | Starts next |
+| Starting | Its agent takes longer to start, for example because Git checks out a big repository. Other agents start and stop meanwhile |
 | After t1, t2 | Waits for those tasks |
 | After t1 is accepted | t1 is done, and this task waits until its work is accepted |
 | Not accepted yet | Done, but not every criterion [passes](#acceptance) yet |

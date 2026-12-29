@@ -15,7 +15,7 @@ use tokio::process::Command;
 
 mod copy;
 mod folder;
-pub(crate) use folder::{Crew, Folder, clean, delete, folders, repository, restore};
+pub(crate) use folder::{Crew, Folder, clean, delete, folders, repository, restore, worktree};
 use folder::{garbage, put_back};
 
 const MARKER: &str = ".fern-run";

@@ -273,15 +273,20 @@ pub(crate) async fn clean(dir: &Path, rest: &mut Vec<PathBuf>, crew: &impl Crew)
     Ok(())
 }
 
-/// Brings back the folder that held `cwd`, at the same path and from its branch. The caller keeps
-/// `clean` from moving it meanwhile.
-pub(crate) async fn restore(cwd: &Path) -> Result<PathBuf> {
-    let dir = cwd
-        .ancestors()
+/// The folder of an agent that holds `cwd`.
+pub(crate) fn worktree(cwd: &Path) -> Result<&Path> {
+    cwd.ancestors()
         .find(|dir| is_worker(name(dir)) && dir.parent().is_some_and(managed))
-        .context("Not a worktree that Fern created.")?;
-    if is_dir(&old(dir)) && fs::rename(old(dir), dir).is_ok() {
-        return Ok(dir.into());
+        .context("Not a worktree that Fern created.")
+}
+
+/// Brings back the folder that held `cwd`, at the same path and from its branch. The caller keeps
+/// `clean` from taking it, but one that `clean` had set aside before can come back by itself meanwhile.
+pub(crate) async fn restore(cwd: &Path) -> Result<()> {
+    let dir = worktree(cwd)?;
+    let _ = fs::rename(old(dir), dir);
+    if present(&dir.join(".git")) {
+        return Ok(());
     }
     let repo = recall(&origin(dir))?.context("Its repository is unknown.")?;
     match fs::remove_dir(dir) {
@@ -298,7 +303,7 @@ pub(crate) async fn restore(cwd: &Path) -> Result<PathBuf> {
         // Nothing was there before, so this is an unfinished checkout.
         let _ = git(&repo, &["worktree", "remove", "--force", path]).await;
     }
-    added.map(|_| dir.into())
+    added.map(drop)
 }
 
 pub(crate) struct Folder {

@@ -9,7 +9,7 @@ use crate::{
         projects::Folder,
         tasks::{State, Task},
     },
-    tasks::{Creator, LEAD, keeps_results, reason, waits_on},
+    tasks::{self, Children, Creator, LEAD, Limits, keeps_results, limits, reason, waits_on},
     workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -119,7 +119,72 @@ fn source(harness: &str) -> &str {
 pub(crate) struct Workers {
     /// Keyed by run and worker id, because every run counts from `w1`.
     all: Mutex<HashMap<(String, String), Worker>>,
+    /// Never held for what can take long, like a checkout. A [`Slot`] or a [`Waking`] keeps the place
+    /// of an agent meanwhile, and whoever holds one looks at everything again under this lock.
     pub(crate) changes: tokio::sync::Mutex<()>,
+    starts: Mutex<Vec<Arc<Start>>>,
+    started: Notify,
+    /// One lock for each worktree, because several agents can need the same one back.
+    folders: Mutex<HashMap<std::path::PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+struct Start {
+    run: String,
+    task: String,
+    stop: CancellationToken,
+    named: CancellationToken,
+}
+
+/// A task whose agent is about to start. It counts as a running agent.
+pub(crate) struct Slot(Arc<Daemon>, Arc<Start>);
+
+impl Slot {
+    /// The start was called off, or the daemon stops.
+    pub(crate) fn stopped(&self) -> bool {
+        self.1.stop.is_cancelled()
+    }
+    /// Its agent has a number, or needs too long to get one. The task behind it may go ahead.
+    fn pass(&self) {
+        self.1.named.cancel();
+    }
+    pub(crate) fn passed(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.1.named.clone().cancelled_owned()
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.pass();
+        let workers = &self.0.workers;
+        workers
+            .starts
+            .lock()
+            .unwrap()
+            .retain(|start| !Arc::ptr_eq(start, &self.1));
+        workers.started.notify_waiters();
+    }
+}
+
+/// An agent without a process that is about to start another turn. It reads as working, and goes back
+/// to what it `was` if nothing comes of it.
+pub(crate) struct Waking {
+    app: Arc<Daemon>,
+    run: String,
+    id: String,
+    was: &'static str,
+    stop: CancellationToken,
+    done: CancellationToken,
+}
+
+impl Drop for Waking {
+    fn drop(&mut self) {
+        let _ = self.app.workers.with(&self.run, &self.id, |w| {
+            if std::mem::take(&mut w.starting) {
+                w.status = self.was;
+            }
+        });
+        self.done.cancel();
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -144,6 +209,8 @@ struct Worker {
     parked: bool,
     /// The Orchestrator has been told that this agent cannot resume yet.
     blocked: bool,
+    /// Its next process is on the way. See [`Waking`].
+    starting: bool,
     role: String,
     prompt: String,
     full: bool,
@@ -204,6 +271,13 @@ struct Output {
     compacting: bool,
     /// The messages the latest reply answers.
     replies_to: Vec<i64>,
+}
+
+/// What an agent hears of its child tasks, and which ones that covers.
+#[derive(Default)]
+pub(crate) struct News {
+    pub text: String,
+    pub of: Vec<String>,
 }
 
 struct Launch {
@@ -483,7 +557,56 @@ impl Workers {
             .filter(|w| w.inbox.is_some())
             .count()
     }
-    /// Agents of a run, or of every run, that hold a slot because a process is working.
+    /// Whether as many agents run as may at once in this run, or in all of them. One that is about to
+    /// start counts. The caller holds the changes lock.
+    pub(crate) fn full(&self, run: &str, limits: &Limits) -> bool {
+        self.taken(Some(run)) >= limits.running || self.taken(None) >= limits.running_total
+    }
+    fn taken(&self, run: Option<&str>) -> usize {
+        let all = self.all.lock().unwrap();
+        let running: Vec<_> = all
+            .values()
+            .filter(|w| run.is_none_or(|run| w.run == run))
+            .filter(|w| w.status == "working" && (w.pid.is_some() || w.starting))
+            .collect();
+        let starts = self.starts.lock().unwrap();
+        let soon = starts.iter().filter(|start| {
+            let runs = |w: &&&Worker| w.run == start.run && w.task_id.as_ref() == Some(&start.task);
+            !start.stop.is_cancelled()
+                && run.is_none_or(|run| start.run == run)
+                && !running.iter().any(|w| runs(&w))
+        });
+        running.len() + soon.count()
+    }
+    /// Whether an agent is about to start another turn.
+    pub(crate) fn wakes(&self, run: &str, id: &str) -> bool {
+        self.with(run, id, |w| w.starting).unwrap_or(false)
+    }
+    /// Whether an agent is about to start for this task.
+    pub(crate) fn starting(&self, run: &str, task: &str) -> bool {
+        let starts = self.starts.lock().unwrap();
+        starts
+            .iter()
+            .any(|s| s.run == run && s.task == task && !s.stop.is_cancelled())
+    }
+    /// Calls off the start of an agent for this task. The caller holds the changes lock.
+    pub(crate) fn call_off(&self, run: &str, task: &str) {
+        let starts = self.starts.lock().unwrap();
+        for start in starts.iter().filter(|s| s.run == run && s.task == task) {
+            start.stop.cancel();
+        }
+    }
+    /// Returns once no agent is about to start for any of these tasks.
+    pub(crate) async fn settled(&self, run: &str, tasks: &[String]) {
+        loop {
+            let started = self.started.notified();
+            if !tasks.iter().any(|task| self.starting(run, task)) {
+                return;
+            }
+            started.await;
+        }
+    }
+    /// Agents of a run, or of every run, whose process is working.
     pub(crate) fn busy(&self, run: Option<&str>) -> usize {
         let all = self.all.lock().unwrap();
         all.values()
@@ -696,28 +819,60 @@ impl Daemon {
 
     /// Stops one agent, whether it is working or waiting. Its task is settled by the caller.
     pub(crate) async fn halt_worker(self: &Arc<Self>, run: &str, id: &str) -> Result<()> {
-        let done = {
-            let _guard = self.workers.changes.lock().await;
-            let Ok(w) = self.workers.with(run, id, |w| w.clone()) else {
-                return Ok(());
-            };
-            match w.status {
-                "waiting" => {
-                    self.end_waiting(&w, "stopped", "Stopped while waiting.")
-                        .await?;
+        loop {
+            let done = {
+                let _guard = self.workers.changes.lock().await;
+                let Ok(w) = self.workers.with(run, id, |w| w.clone()) else {
                     return Ok(());
+                };
+                match w.status {
+                    "waiting" => {
+                        self.end_waiting(&w, "stopped", "Stopped while waiting.")
+                            .await?;
+                        return Ok(());
+                    }
+                    "working" => w.cancel.cancel(),
+                    _ => return Ok(()),
                 }
-                "working" => w.cancel.cancel(),
-                _ => return Ok(()),
-            }
-            w.done
-        };
-        done.cancelled().await;
-        Ok(())
+                w.done
+            };
+            // One that was only about to resume goes back to waiting.
+            done.cancelled().await;
+        }
+    }
+
+    /// Takes the slot of a task that starts now. The caller holds the changes lock.
+    pub(crate) fn slot(self: &Arc<Self>, task: &Task) -> Slot {
+        let start = Arc::new(Start {
+            run: task.run.clone(),
+            task: task.id.clone(),
+            stop: self.stop.child_token(),
+            named: CancellationToken::new(),
+        });
+        self.workers.starts.lock().unwrap().push(start.clone());
+        Slot(self.clone(), start)
+    }
+
+    /// Takes the slot of an agent that starts its next turn. The caller holds the changes lock.
+    fn waking(self: &Arc<Self>, run: &str, id: &str) -> Result<Waking> {
+        let (stop, done) = (self.stop.child_token(), CancellationToken::new());
+        let was = self.workers.with(run, id, |w| {
+            w.starting = true;
+            (w.cancel, w.done) = (stop.clone(), done.clone());
+            std::mem::replace(&mut w.status, "working")
+        })?;
+        Ok(Waking {
+            app: self.clone(),
+            run: run.into(),
+            id: id.into(),
+            was,
+            stop,
+            done,
+        })
     }
 
     /// Starts one agent for a ready task. Routing happens here, so live quotas apply.
-    pub(crate) async fn claim(self: &Arc<Self>, task: &Task) -> Result<Claim> {
+    pub(crate) async fn claim(self: &Arc<Self>, task: &Task, slot: &Slot) -> Result<Claim> {
         let run = task.run.as_str();
         let creator = self
             .workers
@@ -730,7 +885,7 @@ impl Daemon {
             ));
         };
         if !std::path::Path::new(&cwd).exists() {
-            let _guard = self.workers.changes.lock().await;
+            slot.pass();
             // The checks below name what is wrong with a directory that cannot come back.
             let _ = self.restore_folder(&cwd).await;
         }
@@ -805,12 +960,12 @@ impl Daemon {
         }
         let picked = route.clone();
         match self
-            .launch_task(task, cwd, own, route, available, previous)
+            .launch_task(task, slot, cwd, own, route, available, previous)
             .await
         {
             Ok(true) => Ok(Claim::Started),
             Ok(false) => Ok(Claim::Gone),
-            Err(_) if self.stop.is_cancelled() => Ok(Claim::Gone),
+            Err(_) if slot.stopped() => Ok(Claim::Gone),
             Err(e) if crate::store::unavailable(&e) => Err(e),
             Err(e) => Ok(match disk::waits(&e) {
                 Some(why) => Claim::Refused(why),
@@ -820,9 +975,11 @@ impl Daemon {
     }
 
     /// `false` when the task stopped being claimable while its agent was prepared.
+    #[allow(clippy::too_many_arguments)]
     async fn launch_task(
         self: &Arc<Self>,
         task: &Task,
+        slot: &Slot,
         cwd: String,
         own: bool,
         route: Value,
@@ -844,6 +1001,7 @@ impl Daemon {
         let run_dir = workspace::run_dir(run)?;
         disk::guard(run_dir.to_str().context("Invalid run directory")?).await?;
         let id = self.next_worker_id(run, &cwd, &run_dir).await?;
+        slot.pass();
         let place = workspace::Place::plan(&cwd, &run_dir, &id, own).await?;
         let mut request = format!("{}\n\n{}", text(&spec["preamble"]), task.brief);
         // Not part of `prompt`, which a failure report holds.
@@ -889,7 +1047,7 @@ impl Daemon {
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         place.create(&cwd).await?;
         let folder = self.project_folder(task, &cwd).await;
-        match self.start_prepared(w, prepared, kind, folder).await {
+        match self.start_prepared(w, slot, prepared, kind, folder).await {
             Ok(true) => Ok(true),
             Ok(false) => {
                 place
@@ -937,6 +1095,7 @@ impl Daemon {
     async fn start_prepared(
         self: &Arc<Self>,
         mut w: Worker,
+        slot: &Slot,
         prepared: harness::Prepared,
         kind: &str,
         folder: Result<Folder>,
@@ -949,6 +1108,9 @@ impl Daemon {
         w.workspace = local::workspace_id(std::path::Path::new(&w.cwd)).ok();
         w.start = now_ms();
         let _guard = self.workers.changes.lock().await;
+        if slot.stopped() {
+            return Ok(false);
+        }
         let tasks = self.store.tasks(Some(w.run.clone())).await?;
         // The user or the Orchestrator can have changed this task, or one it depends on, meanwhile.
         let ready = |t: &&Task| t.state == State::Queued && waits_on(&tasks, t).is_none();
@@ -1088,10 +1250,6 @@ impl Daemon {
         }
     }
 
-    async fn launch(self: &Arc<Self>, w: &Worker, prompt: &str) -> Result<Launch> {
-        self.launch_prepared(w, w.prepare(prompt).await?).await
-    }
-
     async fn launch_prepared(
         self: &Arc<Self>,
         w: &Worker,
@@ -1169,6 +1327,7 @@ impl Daemon {
             ..Output::default()
         };
         w.status = "working";
+        w.starting = false;
         w.asking = false;
         w.failure_record = FailureRecord::None;
         w.parked = false;
@@ -1260,7 +1419,7 @@ impl Daemon {
                     result => result.and_then(|r| Ok(r?)),
                 };
             }
-            let _guard = app.workers.changes.lock().await;
+            let mut guard = app.workers.changes.lock().await;
             // A stop can cut the monitor off before it saved what the agent had read.
             if let Ok((session, Some(read))) = app.workers.with(&run, &id, |w| {
                 let read = w.delivered_seq.map(|seq| (seq, w.unanswered.clone()));
@@ -1350,6 +1509,8 @@ impl Daemon {
             }
             app.note(closed).await;
             let resuming = status == "idle" && !pending.is_empty();
+            let mut stopped = false;
+            let mut pending = pending;
             let mut final_status = status;
             let mut reply = snapshot.output.reply.clone().unwrap_or_default();
             let mut reason = snapshot.output.error.clone();
@@ -1375,15 +1536,28 @@ impl Daemon {
                         snapshot.stored(&note);
                         let _ = app.workers.with(&run, &id, |w| w.stored(&note));
                         reply.clear();
-                        app.resume_queued(&snapshot, &pending).await
+                        let _ = app.workers.with(&run, &id, |w| w.held = pending.clone());
+                        match app.waking(&run, &id) {
+                            Ok(waking) => {
+                                drop(guard);
+                                let resumed = app.next_turn(&waking, None, None).await;
+                                guard = app.workers.changes.lock().await;
+                                stopped = waking.stop.is_cancelled();
+                                resumed
+                            }
+                            Err(gone) => Err(gone),
+                        }
                     }
                     Err(err) => Err(err.context("Could not save the completed turn")),
                 };
                 match resumed {
                     Ok(()) => return,
                     Err(err) => {
-                        final_status = "failed";
+                        final_status = if stopped { "stopped" } else { "failed" };
                         reason = Some(err.to_string());
+                        // More can have come meanwhile.
+                        let held = app.workers.with(&run, &id, |w| std::mem::take(&mut w.held));
+                        pending = held.unwrap_or(pending);
                     }
                 }
             }
@@ -1472,7 +1646,7 @@ impl Daemon {
                 _ => {}
             }
             app.cleanup_disconnected_run(&run);
-            drop(_guard);
+            drop(guard);
             app.halt_orphans(&run, settled.orphans);
             app.kick();
             // Whoever stopped an agent says nothing about its model.
@@ -1571,7 +1745,7 @@ impl Daemon {
     }
 
     /// Finished worktrees are removed while their agents can still be written to. A message brings
-    /// the folder back, but not under a process that lost it. The caller holds the changes lock.
+    /// the folder back, but not under a process that lost it.
     async fn bring_folder(&self, run: &str, id: &str) -> Result<()> {
         let gone = match self.has_folder(run, id) {
             Err(gone) => gone,
@@ -1587,12 +1761,19 @@ impl Daemon {
         self.has_folder(run, id)
     }
 
+    /// The caller is an agent that starts or a task that is open, so nobody cleans the folder up.
     async fn restore_folder(&self, cwd: &str) -> Result<()> {
-        let dir = workspace::restore(cwd.as_ref()).await?;
+        let dir = workspace::worktree(cwd.as_ref())?;
+        let one = {
+            let mut folders = self.workers.folders.lock().unwrap();
+            folders.entry(dir.into()).or_default().clone()
+        };
+        let _one = one.lock().await;
+        workspace::restore(cwd.as_ref()).await?;
         // It is a new directory to the ledger, for everyone who worked in it.
         for w in self.workers.all.lock().unwrap().values_mut() {
             let cwd = std::path::Path::new(&w.cwd);
-            if cwd.starts_with(&dir) {
+            if cwd.starts_with(dir) {
                 w.workspace = local::workspace_id(cwd).ok();
             }
         }
@@ -1635,64 +1816,99 @@ impl Daemon {
         Ok(())
     }
 
-    /// Starts a parked agent again, with the results of its child tasks. `told` are the children
-    /// whose results the prompt holds. The caller holds the changes lock. An agent that can never
-    /// start fails here. One that cannot just now stays parked, the Orchestrator hears once and
-    /// `false` asks for another try.
-    pub(crate) async fn resume_worker(
+    /// Takes the slot of a parked agent that has something to hear. One that can never start again fails
+    /// here. The caller holds the changes lock.
+    pub(crate) async fn wake_parent(
         self: &Arc<Self>,
         run: &str,
         id: &str,
-        prompt: &str,
-        told: Vec<Task>,
-    ) -> Result<bool> {
-        let mut w = self.workers.with(run, id, |w| w.clone())?;
+    ) -> Result<Option<Waking>> {
+        let w = self.workers.with(run, id, |w| w.clone())?;
         if !w.parked || w.pid.is_some() || w.status != "waiting" {
-            return Ok(false);
+            return Ok(None);
         }
         if let Err(why) = self.never_resumes(&w) {
             self.end_waiting(&w, "failed", &format!("Could not resume. {why}"))
                 .await?;
-            return Ok(false);
+            return Ok(None);
         }
-        let batch = std::mem::take(&mut w.held);
-        let mut text = prompt.to_owned();
-        for item in &batch {
-            text.push_str("\n\n");
-            text.push_str(&item.text);
-        }
-        let launched = match self.launch(&w, text.trim()).await {
-            Ok(launch) => {
-                self.activate(w.clone(), launch, "worker.followed_up", &batch, told)
-                    .await
-            }
-            Err(e) => Err(e),
-        };
-        match launched {
-            Ok(()) => Ok(true),
-            Err(e) if self.stop.is_cancelled() => Err(e),
-            Err(e) => {
-                if !w.blocked {
-                    let why = format!("{id} cannot resume yet. {e} Fern keeps trying.");
-                    let note = message(run, "fern", LEAD, "note", &why);
-                    self.record(|_| Ok(vec![note])).await?;
-                    self.workers.with(run, id, |w| w.blocked = true)?;
-                    self.show_waiting(run, id, &why).await;
-                }
-                Ok(false)
-            }
-        }
+        self.waking(run, id).map(Some)
     }
 
-    async fn resume_queued(self: &Arc<Self>, w: &Worker, pending: &[Delivery]) -> Result<()> {
+    /// Starts a parked agent again, with the results of its child tasks. One that cannot start just
+    /// now stays parked and the Orchestrator hears once.
+    pub(crate) async fn resume_parent(
+        self: Arc<Self>,
+        waking: Waking,
+        news: News,
+    ) -> Result<tasks::Start> {
+        let Err(e) = self.next_turn(&waking, Some(news), None).await else {
+            return Ok(tasks::Start::Settled);
+        };
+        if self.stop.is_cancelled() {
+            return Err(e);
+        }
+        if waking.stop.is_cancelled() {
+            return Ok(tasks::Start::Settled);
+        }
+        let (run, id) = (&waking.run, &waking.id);
+        if !self.workers.with(run, id, |w| w.blocked)? {
+            let why = format!("{id} cannot resume yet. {e} Fern keeps trying.");
+            let note = message(run, "fern", LEAD, "note", &why);
+            self.record(|_| Ok(vec![note])).await?;
+            self.workers.with(run, id, |w| w.blocked = true)?;
+            self.show_waiting(run, id, &why).await;
+        }
+        Ok(tasks::Start::Later)
+    }
+
+    /// Starts the next turn of an agent, with the `news` of its children and the mail it holds, which
+    /// can be the answer that `closes` a question. What can take long comes first, without a lock.
+    async fn next_turn(
+        self: &Arc<Self>,
+        waking: &Waking,
+        news: Option<News>,
+        closes: Option<i64>,
+    ) -> Result<()> {
+        let (run, id) = (&waking.run, &waking.id);
+        let news = news.unwrap_or_default();
+        let ready = async {
+            self.bring_folder(run, id).await?;
+            let w = self.workers.with(run, id, |w| w.clone())?;
+            let prompt = format!("{}\n\n{}", news.text, Delivery::join(&w.held));
+            anyhow::Ok((w.prepare(prompt.trim()).await?, w.held))
+        };
+        let ready = ready.await;
+        let _guard = self.workers.changes.lock().await;
         ensure!(
-            w.output.session.is_some(),
-            "Cannot deliver queued messages without a session."
+            !waking.stop.is_cancelled(),
+            "{id} was stopped before it could go on."
         );
-        let prompt = Delivery::join(pending);
-        let launch = self.launch(w, &prompt).await?;
-        self.activate(w.clone(), launch, "worker.followed_up", pending, Vec::new())
-            .await
+        let (prepared, batch) = ready?;
+        self.has_folder(run, id)?;
+        let mut w = self.workers.with(run, id, |w| w.clone())?;
+        let mut late = std::mem::take(&mut w.held);
+        late.retain(|item| batch.iter().all(|read| read.seq != item.seq));
+        let mut tasks = self.store.tasks(Some(run.clone())).await?;
+        // One that goes on meanwhile is no news any more.
+        let unheard = Children::of(&tasks, id).news;
+        tasks.retain(|t| news.of.contains(&t.id) && unheard.contains(&t.id));
+        for task in &mut tasks {
+            task.extra.reported = true;
+        }
+        tasks.extend(self.reopened(run, id).await?);
+        let launch = self.launch_prepared(&w, prepared).await?;
+        self.activate(w, launch, "worker.followed_up", &batch, tasks)
+            .await?;
+        self.workers.with(run, id, |w| {
+            w.questions.retain(|&q| Some(q) != closes);
+            for item in late {
+                let inbox = w.inbox.as_mut().unwrap();
+                if inbox.send(item.clone()).is_err() {
+                    w.held.push(item);
+                }
+            }
+        })
     }
 
     async fn monitor(
@@ -1969,6 +2185,17 @@ impl Daemon {
         for turn in turns {
             turn.cancelled().await
         }
+        // A start that was called off takes its half-made worktree away.
+        let _ = timeout(Duration::from_secs(5), async {
+            loop {
+                let started = self.workers.started.notified();
+                if self.workers.starts.lock().unwrap().is_empty() {
+                    break;
+                }
+                started.await;
+            }
+        })
+        .await;
     }
 }
 

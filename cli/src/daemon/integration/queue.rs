@@ -941,16 +941,19 @@ echo '{"type":"result","result":"done"}'
             .unwrap();
         refused(id, send(id).await.unwrap());
     }
-    assert!(!Path::new("launched").exists());
 
-    // Gone after its client was launched and before that client reads anything.
+    // Gone while the message is stored, so before its client is launched.
     let ledger = rusqlite::Connection::open("gone.db").unwrap();
     ledger.execute_batch("BEGIN IMMEDIATE").unwrap();
     let sent = send("w2");
-    soon("the launch", || Path::new("launched").exists()).await;
+    soon("the write", || app.log.try_lock().is_err()).await;
     fs::remove_dir_all(folder("w2")).unwrap();
+    crate::failures::git(".", &["update-ref", "-d", "refs/heads/fern/r/w2"])
+        .await
+        .unwrap();
     ledger.execute_batch("ROLLBACK").unwrap();
     refused("w2", sent.await.unwrap());
+    assert!(!Path::new("launched").exists());
     let status = lead(&app, "r", "worker_status", json!({"worker":"w2"}))
         .await
         .unwrap();
@@ -1093,6 +1096,112 @@ isolated_test!(
         assert_eq!(released["state"], "in_progress");
     }
 );
+
+/// Makes every checkout after this one wait for a file named `checkout`.
+fn slow_checkouts() {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = ".git/hooks/post-checkout";
+    let wait = "#!/bin/sh\necho >> \"$FERN_HOME/checking\"\nwhile [ ! -f \"$FERN_HOME/checkout\" ]; do /bin/sleep .02; done\n";
+    fs::write(hook, wait).unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+isolated_test!(a_slow_checkout_holds_up_no_other_agent, async {
+    repo().await;
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let call = |name: &'static str, args: Value| {
+        let app = app.clone();
+        tokio::spawn(async move { lead(&app, "r", name, args).await })
+    };
+    queue(&app, "r", vec![writer("edit")]).await;
+    until(&app, "r", "t1", "state", "done").await;
+    accept(&app, "r", "t1").await;
+    soon("the end of w1", || app.workers.busy(None) == 0).await;
+    assert_eq!(app.clean_folders("r").await.removed, 1);
+    slow_checkouts();
+    // One agent resumes in a folder that has to come back, and another starts in a new one.
+    let message = json!({"worker":"w1","message":"go on"});
+    let resume = call("worker_send", message);
+    soon("the first checkout", || Path::new("checking").exists()).await;
+    let start = call("task_queue", json!({"tasks":[writer("hold-for-go slow")]}));
+    let checks = || fs::read_to_string("checking").unwrap().lines().count();
+    let others = async {
+        soon("the second checkout", || checks() == 2).await;
+        let quick = ["linger", "hold-for-go quick"].map(task);
+        queue(&app, "r", quick.into()).await;
+        session(&app, "r", "w3").await;
+        session(&app, "r", "w4").await;
+        let stop = json!({"worker":"w3"});
+        lead(&app, "r", "worker_stop", stop).await.unwrap();
+        assert_eq!(row(&app, "r", "t3").await["state"], "cancelled");
+        go("w4");
+        until(&app, "r", "t4", "state", "done").await;
+        let message = json!({"worker":"w4","message":"linger"});
+        lead(&app, "r", "worker_send", message).await.unwrap();
+    };
+    let others = tokio::time::timeout(Duration::from_secs(15), others).await;
+    others.expect("others can start, stop and go on during a checkout");
+    assert!(!resume.is_finished() && !start.is_finished());
+    until(&app, "r", "t2", "reason", "Starting").await;
+
+    fs::write("checkout", "").unwrap();
+    assert_eq!(resume.await.unwrap().unwrap()["delivery"], "resumed");
+    let started = start.await.unwrap().unwrap();
+    assert_eq!(started["tasks"][0]["worker"], "w2", "{started}");
+    app.shutdown_workers().await;
+});
+
+isolated_test!(every_agent_that_starts_counts_toward_the_limit, async {
+    limits(json!({"running":2}));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let send = |worker: &str, message: &str| {
+        let args = json!({"worker":worker,"message":message});
+        let app = app.clone();
+        async move { lead(&app, "r", "worker_send", args).await }
+    };
+    queue(
+        &app,
+        "r",
+        ["one", "two", "hold-for-go three"].map(task).into(),
+    )
+    .await;
+    for id in ["t1", "t2"] {
+        until(&app, "r", id, "state", "done").await;
+    }
+    until(&app, "r", "t3", "state", "in_progress").await;
+    session(&app, "r", "w3").await;
+    let question = json!({"kind":"question","text":"Which one?"});
+    let asked = worker(&app, "r", "w3", "tell_parent", question)
+        .await
+        .unwrap();
+    go("w3");
+    until(&app, "r", "t3", "status", "waiting").await;
+
+    // A broadcast starts as many as there is room for, and says who had none.
+    let sent = send("*", "linger").await.unwrap();
+    let rows = sent["workers"].as_array().unwrap();
+    let full = |row: &&Value| row["error"].as_str().is_some_and(|e| e.contains("limit"));
+    let resumed = rows.iter().filter(|row| row["delivery"] == "resumed");
+    assert_eq!(
+        (resumed.count(), rows.iter().filter(full).count()),
+        (2, 1),
+        "{sent}"
+    );
+    let left = rows.iter().find(full).unwrap()["worker"].as_str().unwrap();
+    let error = send(left, "linger").await.unwrap_err().to_string();
+    assert!(error.contains("limit"), "{error}");
+    let waits = &queue(&app, "r", vec![task("hold-for-go four")]).await[0];
+    assert_eq!(waits["reason"], "Waiting for a free agent", "{waits}");
+    assert_eq!(app.workers.busy(None), 2);
+    // An answer has to arrive, or agents could wait for each other for good.
+    assert_eq!(left, "w3");
+    let answer = json!({"worker":"w3","message":"linger","re":asked["seq"]});
+    lead(&app, "r", "worker_send", answer).await.unwrap();
+    assert_eq!(app.workers.busy(None), 3);
+    app.shutdown_workers().await;
+});
 
 isolated_test!(resume_records_of_open_tasks_survive_the_prune, async {
     let app = open("old.db").await;
@@ -2165,7 +2274,7 @@ async fn passes_in(app: &App, seconds: u64) -> usize {
             tokio::task::yield_now().await;
         }
         tokio::time::resume();
-        drop(app.dispatching.lock().await);
+        drop(app.workers.changes.lock().await);
         tokio::time::pause();
     }
     tokio::time::resume();

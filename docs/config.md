@@ -61,7 +61,7 @@ An agent that writes gets its own `git worktree` and branch under `~/Fern/worksp
 |---|---|---|
 | `min_free_gb` | 5 | Free gigabytes (decimal) on the workspace volume before an agent starts or resumes. `0` turns it off, and `FERN_MIN_FREE_GB` wins |
 | `limits.depth` | 3 | Levels of nested tasks |
-| `limits.running` | 8 | Agents working at once in one run |
+| `limits.running` | 8 | Agents working at once in one run, started for a task or [by a message](messages.md#send-a-message) |
 | `limits.running_total` | 16 | Agents working at once across runs |
 | `limits.open` | 100 | Open tasks in one run |
 | `limits.children` | 8 | Open child tasks under one task |

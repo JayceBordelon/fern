@@ -10,16 +10,19 @@ use crate::{
         projects::Folder,
         tasks::{State, Task},
     },
-    workers::Claim,
+    workers::{Claim, News, Slot},
     workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::Arc,
+    time::Duration,
 };
+use tokio::{task::JoinHandle, time::timeout};
 
 pub(crate) const LEAD: &str = "lead";
 /// Breaks the next dispatch pass of a test.
@@ -43,6 +46,7 @@ pub(crate) fn keeps_results() -> Result<bool> {
 pub(crate) mod reason {
     pub const READY: &str = "Ready";
     pub const PAUSED: &str = "Paused";
+    pub const STARTING: &str = "Starting";
     pub const HELD: &str = "Held for review";
     pub const DEPENDENCY_FAILED: &str = "Dependency failed";
     pub const DEPENDENCY_CANCELLED: &str = "Dependency cancelled";
@@ -183,8 +187,23 @@ pub(crate) fn waits_on(tasks: &[Task], task: &Task) -> Option<String> {
     }
 }
 
-/// What the dispatcher could not start in one pass, why, and whether its model is the reason.
-type Refused = HashMap<(String, String), (String, bool)>;
+/// What the dispatcher could not start the last time, why, and whether its model is the reason.
+pub(crate) type Refused = HashMap<(String, String), (String, bool)>;
+
+/// What came of one start.
+pub(crate) enum Start {
+    Settled,
+    /// This agent could not resume and is tried again later.
+    Later,
+}
+
+type Starts = FuturesUnordered<JoinHandle<Result<Start>>>;
+
+/// How long whoever changes the queue waits for the agents this starts.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// A start that takes longer than this says so in the queue.
+const SLOW: Duration = Duration::from_secs(3);
 
 /// Whether an open task can only move once `parent` acts on it.
 fn stuck(tasks: &[Task], task: &Task, parent: &str, seen: &mut HashSet<String>) -> bool {
@@ -859,15 +878,24 @@ impl Daemon {
 
     /// Starts what a stored change made ready. The change stands, so trouble here must not make its
     /// caller repeat it. The dispatcher tries again, also when a task waits for time to pass.
-    async fn start_queued(self: &Arc<Self>) {
-        match self.dispatch().await {
-            Ok(false) => {}
-            Ok(true) => self.kick(),
-            Err(error) => {
-                eprintln!("fern: could not start queued tasks: {error}");
-                self.kick();
+    async fn start_queued(self: &Arc<Self>, run: &str, ids: &[String]) {
+        let app = self.clone();
+        // It goes on if the caller hangs up or has waited long enough.
+        let pass = tokio::spawn(async move {
+            match app.dispatch().await {
+                Ok(false) => {}
+                Ok(true) => app.kick(),
+                Err(error) => {
+                    eprintln!("fern: could not start queued tasks: {error}");
+                    app.kick();
+                }
             }
-        }
+        });
+        let _ = timeout(PATIENCE, async {
+            let _ = pass.await;
+            self.workers.settled(run, ids).await;
+        })
+        .await;
     }
 
     pub(crate) fn kick(&self) {
@@ -1161,7 +1189,7 @@ impl Daemon {
             (ids, own, notes)
         };
         notes.extend(uncommitted(&lead_cwd, own).await);
-        self.start_queued().await;
+        self.start_queued(run, &ids).await;
         let tasks = self.store.tasks(Some(run.into())).await?;
         let rows: Vec<_> = ids
             .iter()
@@ -1252,8 +1280,6 @@ impl Daemon {
         let change = model.is_some() || effort.is_some();
         let facts = self.facts().await?;
         let id = {
-            // Not while a pass may be starting this task on the model it had.
-            let _pass = self.dispatching.lock().await;
             let _guard = self.workers.changes.lock().await;
             let tasks = self.store.tasks(Some(run.into())).await?;
             let mut task = owned(&tasks, caller, &args["task"])?.clone();
@@ -1291,12 +1317,14 @@ impl Daemon {
             }
             task.held = false;
             task.extra.reported = false;
+            // It can be starting on the model it had.
+            self.workers.call_off(run, &task.id);
             task.reason = Some(waits_on(&tasks, &task).unwrap_or_else(|| self.idle_reason(run)));
             let id = task.id.clone();
             self.save_tasks(vec![task]).await?;
             id
         };
-        self.start_queued().await;
+        self.start_queued(run, std::slice::from_ref(&id)).await;
         self.task_state(run, &id).await
     }
 
@@ -1339,6 +1367,13 @@ impl Daemon {
                     || (task.state == State::Done && (failing || task.extra.failure_reported)),
                 "{done}"
             );
+            if let Some(agent) = task.claimed_by.as_deref() {
+                ensure!(
+                    !self.workers.wakes(run, agent),
+                    "A message is waking {agent}, so {} goes on. Stop {agent} first.",
+                    task.id
+                );
+            }
             if interrupted && task.claimed_by.is_some() {
                 // The restart cut this attempt off.
                 task.attempt -= 1;
@@ -1404,7 +1439,7 @@ impl Daemon {
             self.save_tasks(vec![task]).await?;
             id
         };
-        self.start_queued().await;
+        self.start_queued(run, std::slice::from_ref(&id)).await;
         self.task_state(run, &id).await
     }
 
@@ -1436,6 +1471,9 @@ impl Daemon {
                 .collect();
             agents.sort_by_key(|(depth, root, _)| (!root, usize::MAX - depth));
             let cancelled: Vec<_> = rows.iter().map(|t| t.id.clone()).collect();
+            for id in &cancelled {
+                self.workers.call_off(run, id);
+            }
             let notes = dependents(&tasks, &mut rows);
             self.save_with(rows, notes).await?;
             (agents, cancelled)
@@ -1491,6 +1529,7 @@ impl Daemon {
             "An agent has already worked on {}, so it has to be graded. Retry it, or cancel it and tell the user.",
             task.id
         );
+        self.workers.call_off(run, &task.id);
         task.extra.waived = task.extra.rubric.take();
         task.state = State::InProgress;
         task.claimed_by = Some(caller.into());
@@ -1614,7 +1653,7 @@ impl Daemon {
             }
             reply
         };
-        self.start_queued().await;
+        self.start_queued(run, &[]).await;
         Ok(reply)
     }
 
@@ -1677,7 +1716,7 @@ impl Daemon {
             task.extra.rubric = Some(rubric);
             self.decide(&tasks, task).await?
         };
-        self.start_queued().await;
+        self.start_queued(run, &[]).await;
         Ok(reply)
     }
 
@@ -1781,9 +1820,8 @@ impl Daemon {
     }
 
     /// Starts and resumes whatever the queue allows: waiting parents first, then ready tasks in
-    /// order. One pass runs at a time.
+    /// order. Nothing waits for one that takes long, and another pass can go on meanwhile.
     pub(crate) async fn dispatch(self: &Arc<Self>) -> Result<bool> {
-        let _one = self.dispatching.lock().await;
         #[cfg(test)]
         {
             let fault = FAULT.lock().unwrap().take();
@@ -1793,59 +1831,104 @@ impl Daemon {
         if self.store.tasks(None).await?.is_empty() {
             return Ok(false);
         }
-        let deferred = self.resume_parents().await?;
-        let mut refused = Refused::new();
+        // Each goes on by itself if this pass breaks off.
+        let mut starts = self.resume_parents().await?;
+        let mut tried = HashSet::new();
+        let mut later = false;
         loop {
-            let next = {
-                let _guard = self.workers.changes.lock().await;
+            let limited = loop {
+                let guard = self.workers.changes.lock().await;
                 if self.stop.is_cancelled() {
                     return Ok(false);
                 }
-                self.next_ready(&refused).await?
+                let Some(task) = self.next_ready(&tried).await? else {
+                    break self.refresh_reasons(&tried).await?;
+                };
+                let slot = self.slot(&task);
+                drop(guard);
+                // Before the start is over, or a quick refusal would be tried again and again.
+                tried.insert((task.run.clone(), task.id.clone()));
+                let passed = slot.passed();
+                starts.push(tokio::spawn(self.clone().start(task, slot)));
+                passed.await;
             };
-            let Some(task) = next else { break };
-            let key = (task.run.clone(), task.id.clone());
-            // One task that cannot be read must not hold up the others. Without a database nothing
-            // can start, and the pass is tried again.
-            let claim = match self.claim(&task).await {
-                Err(error) if !crate::store::unavailable(&error) => {
-                    Claim::Failed(error.to_string(), None)
-                }
-                claim => claim?,
+            let Some(start) = starts.next().await else {
+                let refused = self.refused.lock().unwrap();
+                return Ok(later || limited || !refused.is_empty());
             };
-            match claim {
-                Claim::Started | Claim::Gone => {}
-                Claim::Refused(why) => {
-                    refused.insert(key, (why.to_owned(), false));
-                }
-                Claim::Blocked(why) => {
-                    refused.insert(key, (why, true));
-                }
-                Claim::Failed(why, route) => self.launch_failed(&task, &why, route).await?,
+            match start.context("internal error")?? {
+                Start::Settled => {}
+                Start::Later => later = true,
             }
         }
-        let limited = self.refresh_reasons(&refused).await?;
-        // What was refused is worth another try later without any change, and the start limit
-        // begins again at midnight.
-        Ok(deferred || limited || !refused.is_empty())
     }
 
-    /// The first queued task that may start now.
-    async fn next_ready(&self, refused: &Refused) -> Result<Option<Task>> {
+    /// Starts the agent of one task and records what came of it. The slot is free again after that.
+    async fn start(self: Arc<Self>, mut task: Task, slot: Slot) -> Result<Start> {
+        let refusal = loop {
+            match self.claim_or_say(&task, &slot).await? {
+                Claim::Started | Claim::Gone => return Ok(Start::Settled),
+                Claim::Refused(why) => break (why.to_owned(), false),
+                Claim::Blocked(why) => break (why, true),
+                Claim::Failed(why, route) => {
+                    match self.launch_failed(&task, &slot, &why, route).await? {
+                        Some(again) => task = again,
+                        None => return Ok(Start::Settled),
+                    }
+                }
+            }
+        };
+        if !slot.stopped() {
+            let key = (task.run.clone(), task.id.clone());
+            self.refused.lock().unwrap().insert(key, refusal);
+        }
+        Ok(Start::Settled)
+    }
+
+    /// Claims a task, and shows in the queue when that takes long.
+    async fn claim_or_say(self: &Arc<Self>, task: &Task, slot: &Slot) -> Result<Claim> {
+        let mut claim = std::pin::pin!(self.claim(task, slot));
+        let claim = match timeout(SLOW, &mut claim).await {
+            Ok(claim) => claim,
+            Err(_) => {
+                self.show_starting(task, slot).await?;
+                claim.await
+            }
+        };
+        // One task that cannot be read must not hold up the others. Without a database nothing can
+        // start, and the pass is tried again.
+        match claim {
+            Err(error) if !crate::store::unavailable(&error) => {
+                Ok(Claim::Failed(error.to_string(), None))
+            }
+            claim => claim,
+        }
+    }
+
+    async fn show_starting(&self, task: &Task, slot: &Slot) -> Result<()> {
+        let _guard = self.workers.changes.lock().await;
+        let mut tasks = self.store.tasks(Some(task.run.clone())).await?;
+        tasks.retain(|t| t.id == task.id && t.state == State::Queued && !slot.stopped());
+        for task in &mut tasks {
+            task.reason = Some(reason::STARTING.into());
+        }
+        self.save_tasks(tasks).await
+    }
+
+    /// The first queued task that may start now, unless this pass has `tried` it.
+    async fn next_ready(&self, tried: &HashSet<(String, String)>) -> Result<Option<Task>> {
         let tasks = self.store.tasks(None).await?;
         let limits = limits();
         for run in tasks.chunk_by(|a, b| a.run == b.run) {
             let id = &run[0].run;
-            if !self.led(id)
-                || self.workers.busy(Some(id)) >= limits.running
-                || self.workers.busy(None) >= limits.running_total
-            {
+            if !self.led(id) || self.workers.full(id, &limits) {
                 continue;
             }
             let ready = run.iter().find(|t| {
                 t.state == State::Queued
                     && waits_on(run, t).is_none()
-                    && !refused.contains_key(&(t.run.clone(), t.id.clone()))
+                    && !tried.contains(&(t.run.clone(), t.id.clone()))
+                    && !self.workers.starting(id, &t.id)
             });
             let Some(ready) = ready else { continue };
             if self.starts_left(id).await? > 0 {
@@ -1867,11 +1950,22 @@ impl Daemon {
     }
 
     /// Records why each queued task still waits. Whoever queued one whose model cannot start hears
-    /// it once. Returns whether one waits for more agent starts.
-    async fn refresh_reasons(&self, refused: &Refused) -> Result<bool> {
-        let _guard = self.workers.changes.lock().await;
+    /// it once. Returns whether one waits for more agent starts. The caller holds the changes lock
+    /// and has `tried` these in this pass.
+    async fn refresh_reasons(&self, tried: &HashSet<(String, String)>) -> Result<bool> {
         let tasks = self.store.tasks(None).await?;
         let limits = limits();
+        let refused = {
+            let mut refused = self.refused.lock().unwrap();
+            refused.retain(|key, _| {
+                let (run, id) = key;
+                let waits = |t: &Task| t.run == *run && t.id == *id && t.state == State::Queued;
+                // Without a free agent it was not tried again, so that is why it waits now.
+                let current = tried.contains(key) || !self.workers.full(run, &limits);
+                current && tasks.iter().any(waits) && !self.workers.starting(run, id)
+            });
+            refused.clone()
+        };
         let mut changed = Vec::new();
         let mut notes = Vec::new();
         let mut limited = false;
@@ -1879,7 +1973,8 @@ impl Daemon {
             let id = &run[0].run;
             let starts = self.starts_left(id).await?;
             let mut stuck = Vec::new();
-            for task in run.iter().filter(|t| t.state == State::Queued) {
+            let still = |t: &&Task| t.state == State::Queued && !self.workers.starting(id, &t.id);
+            for task in run.iter().filter(still) {
                 let no_model = refused
                     .get(&(task.run.clone(), task.id.clone()))
                     .is_some_and(|(_, no_model)| *no_model);
@@ -1891,9 +1986,7 @@ impl Daemon {
                         why.clone()
                     } else if starts == 0 {
                         reason::STARTS.into()
-                    } else if self.workers.busy(Some(id)) >= limits.running
-                        || self.workers.busy(None) >= limits.running_total
-                    {
+                    } else if self.workers.full(id, &limits) {
                         reason::BUSY.into()
                     } else {
                         match task.reason.as_deref() {
@@ -1939,8 +2032,8 @@ impl Daemon {
 
     /// Resumes each agent that ended its turn to wait for children and now has something to hear.
     /// Resuming never waits for a slot, so parents and children cannot deadlock.
-    async fn resume_parents(self: &Arc<Self>) -> Result<bool> {
-        let mut deferred = false;
+    async fn resume_parents(self: &Arc<Self>) -> Result<Starts> {
+        let starts = Starts::new();
         for (run, agent) in self.workers.parked() {
             let _guard = self.workers.changes.lock().await;
             if self.stop.is_cancelled() {
@@ -1951,23 +2044,19 @@ impl Daemon {
             if !children.resume() {
                 continue;
             }
-            let prompt = crate::prompts::fill(
-                include_str!("../../prompts/child-results.txt"),
-                &[("FERN_RESULTS", &news(&tasks, &children.news))],
-            );
-            let told: Vec<_> = children
-                .news
-                .iter()
-                .filter_map(|id| find(&tasks, id))
-                .map(|t| {
-                    let mut t = t.clone();
-                    t.extra.reported = true;
-                    t
-                })
-                .collect();
-            deferred |= !self.resume_worker(&run, &agent, &prompt, told).await?;
+            let Some(waking) = self.wake_parent(&run, &agent).await? else {
+                continue;
+            };
+            let news = News {
+                text: crate::prompts::fill(
+                    include_str!("../../prompts/child-results.txt"),
+                    &[("FERN_RESULTS", &news(&tasks, &children.news))],
+                ),
+                of: children.news,
+            };
+            starts.push(tokio::spawn(self.clone().resume_parent(waking, news)));
         }
-        Ok(deferred)
+        Ok(starts)
     }
 
     /// Works out what the end of an agent means for its task. The caller holds the changes lock.
@@ -2118,12 +2207,22 @@ impl Daemon {
         Ok(tasks)
     }
 
-    /// A launch that produced nothing is tried again once on the same route, then fails.
-    async fn launch_failed(&self, task: &Task, why: &str, route: Option<Value>) -> Result<()> {
+    /// A launch that produced nothing is tried again once on the same route, then fails. Returns the
+    /// task if it is time for that.
+    async fn launch_failed(
+        &self,
+        task: &Task,
+        slot: &Slot,
+        why: &str,
+        route: Option<Value>,
+    ) -> Result<Option<Task>> {
         let _guard = self.workers.changes.lock().await;
+        if slot.stopped() {
+            return Ok(None);
+        }
         let tasks = self.store.tasks(Some(task.run.clone())).await?;
         let Some(current) = find(&tasks, &task.id).filter(|t| t.state == State::Queued) else {
-            return Ok(());
+            return Ok(None);
         };
         let mut next = current.clone();
         // Without a route of its own it was about to repeat the last one, or it never got to choose.
@@ -2151,12 +2250,13 @@ impl Daemon {
             .into();
             notes.push(note);
         }
+        let again = (next.state == State::Queued).then(|| next.clone());
         let mut rows = vec![next];
         notes.extend(dependents(&tasks, &mut rows));
         self.save_with(rows, notes).await?;
         // A parent may be waiting on exactly this, and this pass has already looked.
         self.kick();
-        Ok(())
+        Ok(again)
     }
 }
 
