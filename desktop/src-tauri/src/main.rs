@@ -48,6 +48,7 @@ fn navigable(url: &tauri::Url) -> bool {
     url.scheme() == "tauri" && url.host_str() == Some("localhost")
         || url.as_str() == "about:srcdoc"
         || url.as_str().starts_with("data:application/pdf;base64,")
+        || cfg!(dev) && url.scheme() == "http" && url.host_str() == Some("localhost")
 }
 
 #[test]
@@ -68,6 +69,7 @@ fn only_the_app_and_its_own_previews_can_load() {
         "data:application/pdfx;base64,a",
         "file:///etc/hosts",
         "blob:tauri://localhost/1",
+        "http://localhost:1420/",
     ] {
         assert!(!open(bad), "{bad}");
     }

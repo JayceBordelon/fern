@@ -4,6 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Linux ] || { echo "Requires Linux" >&2; exit 1; }
 
+. scripts/page.sh
+[ -z "$page" ] || export TAURI_CONFIG="{$page}"
 export CARGO_TARGET_DIR="${FERN_DESKTOP_TARGET_DIR:-$PWD/src-tauri/target}"
 cargo build --locked --offline --release --manifest-path src-tauri/Cargo.toml --bin fern-desktop
 

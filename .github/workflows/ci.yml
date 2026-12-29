@@ -437,6 +437,38 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The types, the build and the tests of the page in desktop/app. They need no Rust.
+  desktop-page:
+    needs: [changes, version, image]
+    if: needs.changes.outputs.desktop == 'true' && (github.event_name != 'push' || needs.version.outputs.new == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ${{ needs.image.outputs.ref }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+      options: --init
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/ci desktop-page
+
+  desktop-page-darwin:
+    needs: [changes, version]
+    if: needs.changes.outputs.desktop == 'true' && (github.event_name != 'push' || needs.version.outputs.new == 'true')
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/ci desktop-page
+        env:
+          CHROME_BIN: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+
   desktop-check:
     needs: [changes, version, image]
     if: needs.changes.outputs.desktop == 'true'
@@ -535,10 +567,14 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Reads the release cache that desktop-package writes on main.
+  # Reads the release cache that desktop-package writes on main. The second run ships the page in desktop/app.
   desktop-selftest:
     needs: [changes, version, image]
     if: needs.changes.outputs.selftest == 'true' && (github.event_name != 'push' || needs.version.outputs.new == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        page: ["", --react]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     container:
@@ -557,7 +593,7 @@ jobs:
           shared-key: desktop-release
           workspaces: desktop/src-tauri -> ../../target
           save-if: false
-      - run: ./scripts/ci desktop-selftest
+      - run: ./scripts/ci desktop-selftest ${{ matrix.page }}
 
   # Assembles the release exactly as it would be published, on every run that built all of it.
   release-check:
@@ -614,7 +650,7 @@ jobs:
 
   # A skipped job here skips the release, so it publishes only after every test ran and passed.
   release:
-    needs: [version, release-check, test, test-darwin, desktop-check, desktop-selftest, server, site]
+    needs: [version, release-check, test, test-darwin, desktop-page, desktop-page-darwin, desktop-check, desktop-selftest, server, site]
     if: (github.event_name == 'push' && needs.version.outputs.new == 'true') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -712,7 +748,8 @@ jobs:
     needs:
       [
         changes, version, image-build, image, lint, test, test-darwin, repository, package, package-darwin,
-        desktop-check, desktop-package, desktop-package-darwin, desktop-selftest, release-check,
+        desktop-page, desktop-page-darwin, desktop-check, desktop-package, desktop-package-darwin, desktop-selftest,
+        release-check,
         server, site
       ]
     if: always()

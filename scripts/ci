@@ -2,7 +2,7 @@
 # Every CI build and test job runs one part of this.
 #   ./scripts/ci docker [part]   runs a part, by default all, in the Linux CI image
 #   ./scripts/ci <part>          runs a part on this machine, as the macOS jobs do
-# Parts: lint, test, package, desktop-check, desktop-package, desktop-selftest, all.
+# Parts: lint, test, package, desktop-page, desktop-check, desktop-package, desktop-selftest [--react], all.
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -44,6 +44,13 @@ desktop_setup() {
   npm ci --prefix desktop --ignore-scripts
 }
 
+# The page in desktop/app: its types, its build and its tests, without Rust.
+desktop_page() {
+  npm ci --prefix desktop/app --ignore-scripts
+  npm run --prefix desktop/app build
+  npm test --prefix desktop/app
+}
+
 # --no-run only compiles, which writes the cache on main.
 desktop_check() {
   desktop_setup
@@ -65,12 +72,13 @@ desktop_package() {
   tar -C desktop/dist/linux -czf desktop/dist/Fern-Desktop-linux-x64.tar.gz bin share
 }
 
-# Builds with test clients, apart from the release bundle.
+# Builds with test clients, apart from the release bundle. --react ships the page in desktop/app.
 desktop_selftest() {
   desktop_setup
   cargo fetch --locked
   cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
-  exe=$(python3 desktop/tests/build-fixture.py --self-test --release)
+  [ "${1:-}" != --react ] || npm ci --prefix desktop/app --ignore-scripts
+  exe=$(python3 desktop/tests/build-fixture.py --self-test --release "$@")
   dbus-run-session -- xvfb-run -a "$exe"
   dbus-run-session -- xvfb-run -a "$exe" --narrow
 }
@@ -84,19 +92,22 @@ case "$part" in
   lint) lint ;;
   test) ./scripts/check test "$@" ;;
   package) ./scripts/package ;;
+  desktop-page) desktop_page ;;
   desktop-check) desktop_check "$@" ;;
   desktop-package) desktop_package ;;
-  desktop-selftest) desktop_selftest ;;
+  desktop-selftest) desktop_selftest "$@" ;;
   all)
     lint
     ./scripts/check test
     ./scripts/package
+    desktop_page
     desktop_check
     desktop_package
     desktop_selftest
+    desktop_selftest --react
     ;;
   *)
-    echo 'usage: ./scripts/ci [docker] [lint|test|package|desktop-check|desktop-package|desktop-selftest|all]' >&2
+    echo 'usage: ./scripts/ci [docker] [lint|test|package|desktop-page|desktop-check|desktop-package|desktop-selftest|all]' >&2
     exit 2
     ;;
 esac

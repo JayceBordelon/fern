@@ -50,6 +50,38 @@ cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
 
 The script stages both executables, a desktop entry and an icon in `desktop/dist/linux`. The entry expects `fern-desktop` on `PATH`. Releases ship it prebuilt as `Fern-Desktop-linux-x64.tar.gz`.
 
+## The new page
+
+`desktop/ui` ships by default. `desktop/app` (React, Vite, TypeScript) replaces it once its screens are drawn. Until then it shows a plain window that proves the parts below work.
+
+```text
+ Rust shell ── commands, events ── src/bridge   the only module that knows Tauri
+                                      │
+                                  src/state     stores without React, App joins them
+                                      │         src/lib: Markdown, diffs, streaming, routes of messages
+                                  src/parts     Markdown and code, kept by every screen
+                                      │
+                                  src/window    the plain window, replaced by the new screens
+```
+
+A component reads a store with `useStore`, which renders it again only when that store changes. A streaming answer has a store of its own, so the conversation around it stays as it is.
+
+| Task | Command, from the repository root |
+|---|---|
+| Build an app that ships it | `FERN_DESKTOP_UI=react ./desktop/scripts/build-macos.sh`, or `build-linux.sh` |
+| Develop with hot reload | `./desktop/scripts/dev.sh`, whose options go to the app |
+| Check its types, build and tests | `./scripts/ci desktop-page` |
+| Run it in the real shell with stand-in clients | `python3 desktop/tests/build-fixture.py --react --self-test`, then as under [Checks](#checks) |
+
+- `dev.sh` starts the engine it built, which would share the folder and the ports of an installed Fern. Set `FERN_HOME`, `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to keep them apart.
+- In development Vite sends the content security policy of `tauri.conf.json` plus what reloading needs. No build contains it.
+
+To add a command to the bridge:
+
+1. Write it in Rust and list it in `generate_handler!` in `src-tauri/src/main.rs`.
+2. Add one line with its arguments and result to `Commands` in `app/src/bridge/bridge.ts`, or to `Events` for an event. Shared types go into `data.ts`.
+3. Call `bridge.invoke` from a store, never from a component. Tests answer it with a fake bridge.
+
 ## Checks
 
 Run from the repository root. The Linux staging test uses a synthetic executable on either host.

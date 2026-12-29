@@ -12,10 +12,14 @@ import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--self-test", action="store_true", help="Run the webview checks at launch and exit")
+parser.add_argument("--react", action="store_true",
+                    help="Ship the page in app/ instead of ui/ (needs npm ci --prefix desktop/app)")
 parser.add_argument("--release", action="store_true")
 parser.add_argument("--visual", action="store_true", help="Save snapshots of the isolated self-test on macOS")
 parser.add_argument("--native", action="store_true", help="Build a live macOS test bundle for native.py")
 args = parser.parse_args()
+if args.react and (args.native or args.visual):
+    sys.exit("--react goes only with --self-test and --release.")
 if args.native:
     if args.release or sys.platform != "darwin":
         sys.exit("The live test requires a macOS debug build.")
@@ -34,6 +38,10 @@ for folder in ["cli", "assets", "prompts", "defaults"]:
     (work / folder).symlink_to(desktop.parent / folder)
 shutil.copytree(desktop / "ui", copy / "ui")
 (copy / "node_modules").symlink_to(desktop / "node_modules")
+page = copy / "app" / "dist"
+if args.react:
+    subprocess.run(["npm","run","build"],cwd=desktop / "app",stdout=sys.stderr,check=True)
+    shutil.copytree(desktop / "app" / "dist", page)
 shutil.copytree(desktop / "src-tauri" / "src", src)
 for filename in ["Cargo.lock", "Cargo.toml", "build.rs", "tauri.conf.json"]:
     shutil.copy(desktop / "src-tauri" / filename, rust / filename)
@@ -53,19 +61,26 @@ if not args.native:
     for driver in ["codex", "claude", "agy"]:
         shutil.copyfile(desktop.parent / "cli" / "tests" / "fixtures" / "stream-fixture.py", clients / driver)
         (clients / driver).chmod(0o700)
-    shutil.copyfile(desktop / "tests" / "frame-probe.js", copy / "ui" / "probe.js")
-    swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
-         'import {probeBridge as bridge} from "./probe.js";')
+    if not args.react:
+        shutil.copyfile(desktop / "tests" / "frame-probe.js", copy / "ui" / "probe.js")
+        swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
+             'import {probeBridge as bridge} from "./probe.js";')
     # The app, its daemon and its terminal find only the stand-ins.
     found = ",".join(json.dumps(str(path), ensure_ascii=False)+".into()" for path in [clients, "/usr/bin", "/bin"])
     swap(src / "paths.rs", "    find_in(dirs, &app, &excluded)", "    find_in(vec!["+found+"], &app, &[])")
     swap(main, "fn main() {", (desktop / "tests" / "fixture.rs").read_text()+"\nfn main() {\n    isolate();")
 if args.self_test:
-    shutil.copyfile(desktop / "tests" / "webview.js", copy / "ui" / "webview.js")
-    # An earlier run left its settings in the webview.
-    clear = "localStorage.clear();" if args.native else 'if(!await invoke("fixture_stage"))localStorage.clear();'
-    swap(copy / "ui/chat.js", "async function start(){\n", "async function start(){\n  "+clear+"\n")
-    swap(copy / "ui" / "index.html", "</head>", '<script type="module" src="./webview.js"></script>\n</head>')
+    if args.react:
+        # The checks come first, because they clear what an earlier run left in the webview.
+        shutil.copyfile(desktop / "tests" / "page.js", page / "page.js")
+        swap(page / "index.html", '<script type="module"',
+             '<script type="module" src="./page.js"></script>\n<script type="module"')
+    else:
+        shutil.copyfile(desktop / "tests" / "webview.js", copy / "ui" / "webview.js")
+        # An earlier run left its settings in the webview.
+        clear = "localStorage.clear();" if args.native else 'if(!await invoke("fixture_stage"))localStorage.clear();'
+        swap(copy / "ui/chat.js", "async function start(){\n", "async function start(){\n  "+clear+"\n")
+        swap(copy / "ui" / "index.html", "</head>", '<script type="module" src="./webview.js"></script>\n</head>')
     swap(main, "fn main() {", """#[tauri::command]
 fn fixture_done(ok: bool, summary: String) {
     println!("WEBVIEW {summary}");
@@ -83,11 +98,16 @@ fn main() {""")
     if not args.native:
         swap(main, "fn main() {", (desktop / "tests" / "journeys.rs").read_text()+"\nfn main() {")
         swap(main, "            fixture_done, render_failed,",
-             "            fixture_stage, fixture_reopen, fixture_launch, fixture_exported, fixture_terminal, fixture_done, render_failed,")
-        swap(main, "            app.state::<pty::Console>().shutdown();", "            app.state::<pty::Console>().shutdown();\n            reopen();")
+             "            fixture_stage, fixture_reopen, fixture_launch, fixture_exported, fixture_terminal, fixture_end_daemon, fixture_done, render_failed,")
+        swap(main, "            app.state::<pty::Console>().shutdown();", """            app.state::<pty::Console>().shutdown();
+            reopen();
+            clean_up();
+            println!("WEBVIEW closed before its checks ended");
+            std::process::exit(1);""")
         # The page waits for an answer that changes nothing on it.
-        swap(copy / "ui/chat.js", "const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);",
-             """const invoke=async(name,params)=>{
+        if not args.react:
+            swap(copy / "ui/chat.js", "const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);",
+                 """const invoke=async(name,params)=>{
   const reply=await window.__TAURI__.core.invoke(name,params);
   document.dispatchEvent(new CustomEvent("fixture-answer",{detail:params?.body?.op}));
   return reply;
@@ -152,6 +172,8 @@ elif args.self_test:
 config = rust / "tauri.conf.json"
 data = json.loads(config.read_text())
 data["identifier"] = identifier
+if args.react:
+    data["build"]["frontendDist"] = "../app/dist"
 data["app"]["windows"][0]["title"] = name
 if args.self_test:
     # WebKit would stop the timers of a page that nobody sees.

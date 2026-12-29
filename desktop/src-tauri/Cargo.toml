@@ -15,6 +15,9 @@ incremental = false
 tauri-build = "2"
 
 [features]
+# scripts/dev.sh builds without it, and Tauri then opens the server of Vite.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 preview-ledger = ["dep:rusqlite"]
 
 [dependencies]
@@ -29,7 +32,7 @@ futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", default-features = false, features = ["wry", "custom-protocol"] }
+tauri = { version = "2", default-features = false, features = ["wry"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "io-util", "process"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 uuid = { version = "1", features = ["v4"] }

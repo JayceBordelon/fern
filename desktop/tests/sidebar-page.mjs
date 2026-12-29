@@ -11,7 +11,7 @@ const handoff = Object.fromEntries(["declined","reply"].map(name => [name,read("
 
 // The Desktop HTML, styles and modules on the scripted daemon. A test names a situation of it, or
 // starts with an empty session and sends rows and events by hand. `before` prepares the daemon.
-function bridge(Daemon,fault,scene,before,limit) {
+export function bridge(Daemon,fault,scene,before,limit) {
   const calls = [], events = {}, errors = [], requests = []
   const daemon = new Daemon(scene)
   if (!scene) daemon.workspace = "/project"
