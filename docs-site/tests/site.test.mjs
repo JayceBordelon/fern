@@ -11,6 +11,7 @@ const HOME = "https://fern-agent.com", GITHUB = "https://github.com/JayceBordelo
 const LATEST = GITHUB+"/releases/latest", FILES = LATEST+"/download/Fern-Desktop-"
 const INSTALL = ["# Fern\n","Fern-Desktop-linux-x64.tar.gz","Fern-Desktop-arm64.dmg","Fern-Desktop-x64.dmg","SHA256SUMS"]
 const MARKDOWN = "text/markdown, text/html, */*"
+const PAGES = ["/","/missing","/docs/","/docs/multi-model/"]
 
 let site
 before(async () => {
@@ -170,8 +171,74 @@ test("a download gives every system its own file, then a prompt for the visitor'
   }
 })
 
-// Runs in the page. Returns the lowest contrast of the text in a control and that of its focus ring.
-// Where nothing solid lies behind it, every color of the page's gradient counts.
+test("every page fits every screen, with one main heading, every control in reach and a clean console",async () => {
+  const wrong = []
+  await Promise.all([390,900,1440,1920].map(async width => {
+    const page = await open({width})
+    let path
+    const note = what => wrong.push(path+" at "+width+": "+what)
+    try {
+      await page.on("Runtime.exceptionThrown",({exceptionDetails:e}) => note(e.exception?.description || e.text))
+      await page.on("Runtime.consoleAPICalled",({type,args}) => type === "error" && note(args.map(a => a.value || a.description).join(" ")))
+      // The browser reports the missing page itself.
+      await page.on("Log.entryAdded",({entry}) => entry.level === "error" && entry.url !== site.origin+"/missing" && note(entry.text+" "+entry.url))
+      for (path of PAGES) {
+        await page.go(site.origin+path)
+        const {over,headings,covered} = await page.evaluate(`({
+          over:document.documentElement.scrollWidth-innerWidth,
+          headings:document.querySelectorAll("h1").length,
+          // The links to skip to the content have no size until they get the focus.
+          covered:[...document.querySelectorAll("a[href]:not(body > a),button,select")].filter(control => {
+            if (!control.checkVisibility({visibilityProperty:true})) return false
+            control.scrollIntoView({block:"center",behavior:"instant"})
+            const [{x,y,width,height}] = control.getClientRects()
+            return !control.contains(document.elementFromPoint(x+width/2,y+height/2))
+          }).map(control => control.textContent.trim())
+        })`)
+        if (over > 0) note(over+"px too wide")
+        if (headings !== 1) note(headings+" main headings")
+        if (covered.length) note("something covers "+covered.join(", "))
+      }
+    } finally {
+      await page.close()
+    }
+  }))
+  assert.deepEqual(wrong,[])
+})
+
+test("the site is dark on every system, and the docs turn light only when asked",async () => {
+  const page = await open({scheme:"light"})
+  const scheme = async path => {
+    await page.go(site.origin+path)
+    return page.evaluate("getComputedStyle(document.documentElement).colorScheme")
+  }
+  try {
+    for (const path of PAGES) assert.equal(await scheme(path),"dark",path)
+    const choose = value => page.evaluate(`(() => {
+      const choice = document.querySelector("starlight-theme-select select")
+      choice.value = "${value}"
+      choice.dispatchEvent(new Event("change"))
+    })()`)
+    await choose("light")
+    assert.equal(await scheme("/docs/config/"),"light","the choice stays")
+    assert.equal(await scheme("/"),"dark")
+    await scheme("/docs/")
+    await choose("auto")
+    assert.equal(await scheme("/docs/"),"light","as the system")
+    await choose("dark")
+    assert.equal(await scheme("/docs/"),"dark")
+  } finally {
+    await page.close()
+  }
+})
+
+test("every color comes from the theme of the app",() => {
+  const files = ["site/site.css","site/index.html","site/404.html","docs-site/demo/demo.css","docs-site/demo/index.html","docs-site/src/styles/heldout.css",
+    ...readdirSync(join(REPO,"docs-site/src/components")).map(name => "docs-site/src/components/"+name)]
+  for (const file of files) assert.doesNotMatch(readFileSync(join(REPO,file),"utf8"),/#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(rgb|hsl|hwb|lab|lch|oklab|oklch)a?\(/i,file)
+})
+
+// Runs in the page. Returns the lowest contrast of the text in an element and that of its focus ring.
 const measure = `function() {
   const canvas = document.createElement("canvas").getContext("2d",{willReadFrequently:true})
   const rgba = color => {
@@ -190,33 +257,29 @@ const measure = `function() {
     const [low,high] = [light(a),light(b)].sort((x,y) => x-y)
     return (high+.05)/(low+.05)
   }
-  const grounds = element => {
+  const ground = element => {
     const layers = []
     for (let e = element; e; e = e.parentElement) {
       const color = rgba(getComputedStyle(e).backgroundColor)
       if (color[3]) layers.push(color)
       if (color[3] === 1) break
     }
-    const bases = layers.at(-1)?.[3] === 1 ? [layers.pop()] : ["midnight","sky","forest","grove"].map(name => {
-      const probe = document.body.appendChild(document.createElement("i"))
-      probe.style.color = "var(--"+name+")"
-      const color = rgba(getComputedStyle(probe).color)
-      probe.remove()
-      return color
-    })
-    return bases.map(base => layers.reduceRight((under,layer) => over(layer,under),base))
+    return layers.reduceRight((under,layer) => over(layer,under))
   }
-  const least = (element,color) => Math.min(...grounds(element).map(ground => ratio(over(rgba(color),ground),ground)))
+  const contrast = (element,color) => {
+    const under = ground(element)
+    return ratio(over(rgba(color),under),under)
+  }
   const seen = [this,...this.querySelectorAll("*")].filter(e => e.checkVisibility({visibilityProperty:true})
     && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim()))
   const {outlineStyle,outlineWidth,outlineColor} = getComputedStyle(this)
   return {
-    text: Math.min(99,...seen.map(e => least(e,getComputedStyle(e).color))),
-    ring: outlineStyle === "none" || !parseFloat(outlineWidth) ? 99 : least(this.parentElement,outlineColor)
+    text: Math.min(99,...seen.map(e => contrast(e,getComputedStyle(e)[e instanceof SVGElement ? "fill" : "color"]))),
+    ring: outlineStyle === "none" || !parseFloat(outlineWidth) ? 99 : contrast(this.parentElement,outlineColor)
   }
 }`
 
-test("text and focus rings stay readable in every state of every control",async () => {
+test("text and focus rings stay readable, in every state of every control",async () => {
   // A skip link shows only with focus, so a press comes with it.
   const states = {normal:[],hover:["hover"],pressed:["hover","active","focus"],focus:["focus","focus-visible"]}
   const low = []
@@ -226,7 +289,7 @@ test("text and focus rings stay readable in every state of every control",async 
     try {
       await page.send("DOM.enable")
       await page.send("CSS.enable")
-      for (const path of ["/","/missing","/docs/"]) {
+      for (const path of PAGES) {
         await page.go(site.origin+path)
         // The docs keep their own theme choice, and "auto" follows the system.
         await page.evaluate('localStorage.setItem("starlight-theme","auto")')
@@ -234,7 +297,7 @@ test("text and focus rings stay readable in every state of every control",async 
         await page.evaluate('document.head.append(Object.assign(document.createElement("style"),{textContent:"*{transition:none!important;animation:none!important}"}))')
         await page.evaluate('document.querySelectorAll(".finish").forEach(panel => { panel.hidden = false })')
         await page.send("DOM.getDocument",{depth:-1})
-        const all = 'document.querySelectorAll("a[href],button,label,summary,select,.finish")'
+        const all = 'document.querySelectorAll("main,a[href],button,label,summary,select,.finish")'
         for (let i = await page.evaluate(all+".length"); i--;) {
           const {objectId} = (await page.send("Runtime.evaluate",{expression:all+"["+i+"]"})).result
           const call = async code => (await page.send("Runtime.callFunctionOn",{objectId,functionDeclaration:code,returnByValue:true})).result.value
