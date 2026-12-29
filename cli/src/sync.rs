@@ -420,6 +420,7 @@ impl Syncer {
             state.blocked = false;
             if user != state.last_user {
                 state.recent.clear();
+                state.restored = false;
                 state.loaded = false;
                 state.backoff_count = 0;
                 state.backoff_until = 0;

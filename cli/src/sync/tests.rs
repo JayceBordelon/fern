@@ -1776,9 +1776,12 @@ async fn stored_failures_return_to_their_account_until_they_expire() {
     }
     let (syncer, store) = start().await;
     assert_eq!(syncer.failures().await, [old.clone(), closed.clone()]);
-    // A change of the account empties the memory. Each account keeps its own records on disk.
+    // Changing accounts replaces the in-memory records even without a restart.
     std::fs::remove_file(crate::config_dir().join("session.json")).unwrap();
-    assert!(syncer.failures().await.is_empty());
+    assert_eq!(syncer.failures().await, std::slice::from_ref(&nobody));
+    write_session("u1", "at1", Some(json!(NOTICE_VERSION)));
+    assert_eq!(syncer.failures().await, [old.clone(), closed.clone()]);
+    std::fs::remove_file(crate::config_dir().join("session.json")).unwrap();
     store.close().await.unwrap();
     let (syncer, store) = start().await;
     assert_eq!(syncer.failures().await, [nobody]);
