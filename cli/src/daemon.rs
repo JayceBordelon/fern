@@ -1065,27 +1065,27 @@ async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
-/// An agent's shell can start the daemon, which then outlives that run and its folders. This drops
-/// what it inherited, before anything else in this process runs.
-fn leave_run() -> Result<()> {
-    if std::env::var_os("FERN_RUN").is_none() {
-        return Ok(());
-    }
-    for name in [
-        "FERN_RUN",
-        "FERN_AGENT",
-        "FERN_WORKER_TOKEN",
-        "TMPDIR",
-        "CLAUDE_CODE_TMPDIR",
-    ] {
-        // SAFETY: `fern daemon` has one thread until `run` goes on.
-        unsafe { std::env::remove_var(name) };
+/// The daemon outlives whatever started it. Its start folder can be deleted while it runs, and then
+/// nothing that asks for the current folder works any more. An agent's shell can start it too, so this
+/// drops what it inherited from that run, before anything else in this process runs.
+fn leave_start() -> Result<()> {
+    if std::env::var_os("FERN_RUN").is_some() {
+        for name in [
+            "FERN_RUN",
+            "FERN_AGENT",
+            "FERN_WORKER_TOKEN",
+            "TMPDIR",
+            "CLAUDE_CODE_TMPDIR",
+        ] {
+            // SAFETY: `fern daemon` has one thread until `run` goes on.
+            unsafe { std::env::remove_var(name) };
+        }
     }
     Ok(std::env::set_current_dir("/")?)
 }
 
 pub async fn run() -> Result<()> {
-    leave_run()?;
+    leave_start()?;
     // A second start ends here while this daemon runs.
     let logs = TcpListener::bind(("127.0.0.1", crate::ports().logs)).await?;
     let http = TcpListener::bind(("127.0.0.1", crate::ports().http)).await?;

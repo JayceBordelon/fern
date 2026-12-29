@@ -962,6 +962,23 @@ async fn a_daemon_goes_on_without_the_run_whose_shell_started_it() {
     lead.until("t1", "done");
 }
 
+#[test]
+fn a_daemon_outlives_the_folder_it_was_started_in() {
+    let home = Home::new();
+    let start = home.path("start");
+    fs::create_dir(&start).unwrap();
+    let mut daemon = home.fern(&["daemon"]);
+    daemon.current_dir(&start);
+    let _daemon = home.started(daemon);
+    fs::remove_dir(&start).unwrap();
+    fs::write(home.path("go"), "").unwrap();
+    let mut lead = Lead::connect(&home, "r");
+    let task = json!({"title":"one","prompt":"one","kind":"explore","model":"claude-sonnet-5-5",
+        "criteria":criteria()});
+    lead.call("task_queue", json!({"tasks":[task]}));
+    lead.until("t1", "done");
+}
+
 #[tokio::test]
 async fn a_damaged_database_does_not_keep_the_session_from_opening() {
     let home = Home::with_chat();
