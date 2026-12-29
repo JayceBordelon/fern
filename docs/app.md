@@ -1,9 +1,9 @@
 ---
 title: The app
-description: The session, the agent sidebar, the viewer and Settings in Fern Desktop.
+description: The session, the agent sidebar, the viewer and Settings in the desktop app.
 ---
 
-Fern Desktop is one window: agents on the left, the chat in the middle and files on the right.
+The desktop app is one window: agents on the left, the chat in the middle and files on the right.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/app-window-dark.svg">
@@ -12,15 +12,15 @@ Fern Desktop is one window: agents on the left, the chat in the middle and files
 
 ## One session
 
-- Fern keeps one session open. The daemon runs the Orchestrator and saves the conversation on this computer, so closing the window stops nothing.
-- Opening Fern again shows the conversation. A second launch brings the open window forward.
+- Heldout keeps one session open. The daemon runs the Orchestrator and saves the conversation on this computer, so closing the window stops nothing.
+- Opening Heldout again shows the conversation. A second launch brings the open window forward.
 - The folder and the client are fixed from the first message. The model and effort can change between turns.
-- `/restart` opens an empty session with the same folder, client, model, effort and draft. Fern deletes the old conversation 30 days later.
-- `/restart` is refused while a turn, a handoff or [a command](#run-a-command) runs, a message waits or an agent or task is unfinished, and Fern says what to finish first. A task the Orchestrator claimed itself is cancelled instead. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
+- `/restart` opens an empty session with the same folder, client, model, effort and draft. Heldout deletes the old conversation 30 days later.
+- `/restart` is refused while a turn, a handoff or [a command](#run-a-command) runs, a message waits or an agent or task is unfinished, and Heldout says what to finish first. A task the Orchestrator claimed itself is cancelled instead. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
 - `/restart` also [removes the worktrees](multi-model.md#worktree-cleanup) of finished agents at once, unless something would be lost. It keeps the branches and says why a worktree stayed.
 - A daemon restart ends the running reply and unfinished agents, and the Orchestrator waits for your next message. See [what a restart does](messages.md#after-a-restart).
 - If the client no longer has its session, the next turn starts a new one, and the chat says that it does not know the earlier messages.
-- If the folder is gone, Fern asks you to restore it or run `/restart`.
+- If the folder is gone, Heldout asks you to restore it or run `/restart`.
 
 ## Send and steer
 
@@ -30,7 +30,7 @@ Fern Desktop is one window: agents on the left, the chat in the middle and files
 - **Escape** does nothing while an approval or a question from the client is open. Answer it, or click **esc stop**. In the viewer or a menu, **Escape** closes that first.
 - **Restore prompt** brings a stopped or failed request back to the editor without sending it. Partial replies stay.
 - A failed turn that used no tokens is retried once. If it fails again, you get the client's error and your prompt back.
-- After 60 seconds without output, Fern offers to restart the client. It reopens the same session in a new process, and agents keep working.
+- After 60 seconds without output, Heldout offers to restart the client. It reopens the same session in a new process, and agents keep working.
 - A message that may or may not have arrived is marked **Delivery not confirmed**. Check the conversation before you choose **Send again**.
 
 ## Run a command
@@ -42,27 +42,27 @@ Start a message with `!` to run the rest as a shell command on your computer, su
 - The output shows while the command runs, and `https` links open in your browser. An exit code other than 0 shows at the end.
 - There is no terminal. A command that asks for input gets none, and an editor or a password prompt fails. Run it in a terminal instead.
 - **Escape** stops every running command with the processes it started, also while an approval is open. A second **Escape** stops the reply. Closing the window stops nothing, and there is no time limit.
-- A command counts as running until everything that can still print has ended, so `!npm start &` stays under **Escape**. A program that detaches as a service of its own goes on without Fern.
+- A command counts as running until everything that can still print has ended, so `!npm start &` stays under **Escape**. A program that detaches as a service of its own goes on without Heldout.
 - When it ends, the Orchestrator gets the command, the exit code and the output, and answers. During a reply the result waits like a follow-up, and **Remove** keeps it from the Orchestrator.
 - The Orchestrator gets the result of a command you stopped only with your next message.
 - The chat and the Orchestrator get the last 30,000 characters without color codes. The whole output is then in a file, which the chat names.
 - Up to eight commands run at once. They don't [keep the computer awake](#keep-awake).
-- A command ends with the daemon. The chat then shows it as interrupted, and Fern never runs it again. The daemon waits for commands before it updates itself.
+- A command ends with the daemon. The chat then shows it as interrupted, and Heldout never runs it again. The daemon waits for commands before it updates itself.
 
 Agents cannot start a command this way. See [who can start one](account.md#who-can-start-a-command).
 
 ## Read replies
 
-- Source links open in the viewer. Fern asks before opening a web link.
+- Source links open in the viewer. Heldout asks before opening a web link.
 - Lists, tables, checklists, JSON, diffs and display equations render. **Copy** keeps the original Markdown.
 - The progress line shows elapsed time, tools, phases and this turn's input (↑) and output (↓) tokens. Claude's input count leaves out cache reads and writes.
-- Fern compacts a Claude session near its context limit between turns, so that your next message does not wait. Codex compacts its own sessions, usually when a turn starts.
+- Heldout compacts a Claude session near its context limit between turns, so that your next message does not wait. Codex compacts its own sessions, usually when a turn starts.
 - A turn that compacts shows **Compacting context**, which can take a minute or two. **Escape** then waits for the summary. Press it again to stop at once.
 
 ## Attach images
 
 - Drop or paste an image, or type `/attach`. A message takes up to five images.
-- Fern shrinks large images to 5 MiB encoded and 1568 pixels on the long edge. A resized animation sends one still frame.
+- Heldout shrinks large images to 5 MiB encoded and 1568 pixels on the long edge. A resized animation sends one still frame.
 - Shrink images over 8000 pixels on a side or 24 megapixels yourself.
 - HEIC becomes JPEG when the system supports it.
 - Antigravity can't take images.
@@ -88,7 +88,7 @@ Type `/` for `/attach`, `/model`, `/settings`, `/tools`, `/transcript` and `/res
 
 ## Approvals
 
-Fern shows the choices each client offers. A one-time decision ends with that request. A session decision lasts as long as the client says.
+Heldout shows the choices each client offers. A one-time decision ends with that request. A session decision lasts as long as the client says.
 
 | Client | What the chat handles |
 |---|---|
@@ -97,14 +97,14 @@ Fern shows the choices each client offers. A one-time decision ends with that re
 | Antigravity | Step updates and replies. Approvals happen in its own client |
 
 - Codex and Claude commands with line breaks or tabs get a full, scrollable review and a one-time approval.
-- Fern declines commands over 64 KiB, lines over 4 KiB and characters you could not see or would take for a normal space, such as zero-width characters, no-break spaces and variation selectors, except the one that gives an emoji its color. Put long text in a file, such as `gh pr create --body-file NOTES.md`.
+- Heldout declines commands over 64 KiB, lines over 4 KiB and characters you could not see or would take for a normal space, such as zero-width characters, no-break spaces and variation selectors, except the one that gives an emoji its color. Put long text in a file, such as `gh pr create --body-file NOTES.md`.
 - It also declines a command, a reason or a file name that looks sensitive: words such as `token` or `password`, URLs, and runs of 32 or more letters and digits. In a command it shows two of these for approval: `http://` addresses of `localhost`, `127.0.0.1` or `[::1]`, and the ID of the current run, which is in the folder of each of its agents. The folder of a request and the folders above a file can have any name.
 - The chat says why it declined. Split the command, or do that step in the client itself.
-- With Antigravity as Orchestrator, Fern's task and agent tools run without prompting. To see Antigravity's conversations and approvals, choose **Settings > Advanced > Open Agent View**.
-- Agent View does not list Fern's agents, so ask Antigravity for `task_list`.
+- With Antigravity as Orchestrator, Heldout's task and agent tools run without prompting. To see Antigravity's conversations and approvals, choose **Settings > Advanced > Open Agent View**.
+- Agent View does not list Heldout's agents, so ask Antigravity for `task_list`.
 - **Permissions** in Settings lists session grants. **Clear session grants** restarts the client process and keeps the session and its agents.
 - Codex keeps session grants in its process, so they end with it.
-- Permanent rules and computer access stay in the client and your system settings. Fern can't install plugins or grant OS access.
+- Permanent rules and computer access stay in the client and your system settings. Heldout can't install plugins or grant OS access.
 
 ## Agent sidebar
 
@@ -112,7 +112,7 @@ Fern shows the choices each client offers. A one-time decision ends with that re
 - Claude's own subagents (`s1`, `s2`) appear once they report starting. One cut off when its agent ends shows as stopped.
 - Select a row for effort, access, estimated cost, brief, result, messages and the rubric: each criterion with its basis, check, grade and evidence, and what changed or went back.
 - **Arrow keys**, **Home**, **End**, **Enter** and **Space** move and fold. **Escape** closes.
-- A message between agents shows as a frond drawn from the sender to the recipient.
+- A message between agents shows on its way from the sender to the recipient.
 - The tree is read only. A turn that agents' messages started names them beside the model.
 - When the Orchestrator needs your decision on an agent's question, the chat offers **Reply in chat**. Your answer goes to the Orchestrator, which passes it on. See [how questions travel](messages.md#questions-and-answers).
 
@@ -151,10 +151,10 @@ Limits:
 
 How changes are measured:
 
-- An agent with its own worktree is compared with its starting commit, including new commits and untracked files. Once its folder is removed, Fern compares its branch.
+- An agent with its own worktree is compared with its starting commit, including new commits and untracked files. Once its folder is removed, Heldout compares its branch.
 - Edits in a shared folder show under the Orchestrator.
 - The Orchestrator's changes start at your first message, so your own earlier edits and untracked files stay out.
-- Fern keeps your uncommitted edits from that moment in `refs/fern/<run>` until `/restart`. If Git needs more than a second to record the starting point, your own changes can show too.
+- Heldout keeps your uncommitted edits from that moment in `refs/fern/<run>` until `/restart`. If Git needs more than a second to record the starting point, your own changes can show too.
 
 ## Settings
 
@@ -163,18 +163,18 @@ How changes are measured:
 | Model, Reasoning effort | The Orchestrator's, from the next turn |
 | Appearance | System, Light or Dark |
 | Keep awake while agents work | See [Keep awake](#keep-awake) |
-| Dock icon (macOS) | The icon while Fern runs: System, Light or Dark |
+| Dock icon (macOS) | The icon while Heldout runs: System, Light or Dark |
 | Workspace | The session's folder, until the first message |
 | MCP servers | What each client reports, and which agents can use it |
 | Permissions | Session grants |
-| Personalization | [Saved notes and corrections](learning.md#what-you-prefer), and whether Fern keeps [results of tasks](learning.md#results-of-tasks) |
-| Event log | Search, export or delete what Fern recorded in this workspace. Deleting includes the results of its project's tasks |
-| Advanced | Accounts, preferences, failures and stopping Fern |
+| Personalization | [Saved notes and corrections](learning.md#what-you-prefer), and whether Heldout keeps [results of tasks](learning.md#results-of-tasks) |
+| Event log | Search, export or delete what Heldout recorded in this workspace. Deleting includes the results of its project's tasks |
+| Advanced | Accounts, preferences, failures and stopping Heldout |
 | Privacy, Terms | Open [Privacy](privacy.md) or Terms in your browser |
 
 ### Keep awake
 
-Fern keeps the computer awake while the Orchestrator replies or an agent's process runs, also with the window closed. Waiting for you, or a queued task, does not count.
+Heldout keeps the computer awake while the Orchestrator replies or an agent's process runs, also with the window closed. Waiting for you, or a queued task, does not count.
 
 | Option | Effect |
 |---|---|
@@ -193,11 +193,11 @@ Fern keeps the computer awake while the Orchestrator replies or an agent's proce
 
 - Press **Check** to ask a client for its servers. Checks can start MCP servers, so check only trusted workspaces.
 - Antigravity does not report whether a plugin's server is connected, so it shows as **On, not tested**.
-- Add and sign in to servers with each client's own commands. Fern never copies a credential into an agent's prompt.
-- Of Fern's agents, only Antigravity agents and Claude Code agents with full access can use their client's servers.
+- Add and sign in to servers with each client's own commands. Heldout never copies a credential into an agent's prompt.
+- Of Heldout's agents, only Antigravity agents and Claude Code agents with full access can use their client's servers.
 - When the Orchestrator can't reach a tool, it can propose a **handoff**: one call by a new session of Codex or Claude Code.
 - Review the tool, resource, recipient and arguments, then allow that client once or decline.
-- That client uses its own account and rules. If its rules allow something different without asking, Fern may notice too late.
+- That client uses its own account and rules. If its rules allow something different without asking, Heldout may notice too late.
 - Read the result before you send it to the Orchestrator, or dismiss it. It stays in the chat until then, also in a new window. It is only in memory, so `/restart` or a restart of the daemon removes it.
 
 ## Advanced

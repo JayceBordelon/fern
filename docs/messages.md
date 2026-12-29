@@ -3,11 +3,11 @@ title: Agent messages and activity
 description: How agents report, ask and talk, and what a client receives.
 ---
 
-Agents report back, ask questions and talk to each other. The Fern daemon numbers, stores and delivers every message.
+Agents report back, ask questions and talk to each other. The Heldout daemon numbers, stores and delivers every message.
 
 ## Messages
 
-A message is a `note`, a `question`, an `answer` or a final result (`done`), with up to 16 KiB of UTF-8 text. Fern takes the sender from the connection's credentials, not from what the agent writes.
+A message is a `note`, a `question`, an `answer` or a final result (`done`), with up to 16 KiB of UTF-8 text. Heldout takes the sender from the connection's credentials, not from what the agent writes.
 
 | From | Tool | Reaches |
 |---|---|---|
@@ -36,7 +36,7 @@ A message is a `note`, a `question`, an `answer` or a final result (`done`), wit
 Messages between agents that aren't parent and child:
 
 - Ten per agent in any minute, and 200 per run.
-- Fern copies each one to the Orchestrator as a note.
+- Heldout copies each one to the Orchestrator as a note.
 
 ## Questions and answers
 
@@ -54,7 +54,7 @@ Messages between agents that aren't parent and child:
 - A question closes unanswered once its asker finishes its task or stops.
 - Only your decisions reach you: the Orchestrator marks the question with `refer_to_user`, asks in chat and passes your reply on.
 - The question stops waiting on you once the Orchestrator's client has your next message, or when it is answered or closed. A message that quotes a question, as **Reply in chat** does, counts for that one only. Any other counts for all of them, except a Claude Code command such as `/compact`.
-- It stays open for the agent. Fern adds a note for the Orchestrator below your message, which names the questions and says to pass the answer on or to call `refer_to_user` again. The chat doesn't show the note.
+- It stays open for the agent. Heldout adds a note for the Orchestrator below your message, which names the questions and says to pass the answer on or to call `refer_to_user` again. The chat doesn't show the note.
 - A Claude Code agent is asked to keep its turn open while it waits, and Codex and Antigravity agents end theirs. A turn that ends with a question open leaves the agent waiting without a slot.
 
 ## Delivery
@@ -64,9 +64,9 @@ Messages between agents that aren't parent and child:
 | Claude Code | During its turn | It replays the message as top-level user text (`isReplay: true`) |
 | Codex, Antigravity | At its next turn | The resumed turn starts |
 
-- After a Claude agent's input closes, Fern reads background turns and uses the last result. Ten silent minutes mark the work incomplete.
+- After a Claude agent's input closes, Heldout reads background turns and uses the last result. Ten silent minutes mark the work incomplete.
 - An agent that shows nothing for 15 minutes in the middle of a turn goes on, and the Orchestrator hears of it once per silence. A single command can take ten minutes, so a shorter silence says nothing.
-- While the database can't be written, for example on a full disk, you can still look at agents and stop them. Fern saves how a turn ended as soon as it can, and refuses messages to that agent until then.
+- While the database can't be written, for example on a full disk, you can still look at agents and stop them. Heldout saves how a turn ended as soon as it can, and refuses messages to that agent until then.
 - Questions and results reach the Orchestrator at once, with earlier notes in order. Notes alone arrive at most every 30 seconds.
 - The daemon delivers them as a turn of their own, or adds them to the running one.
 - One client at a time can receive a run's Orchestrator inbox.
@@ -85,7 +85,7 @@ A daemon restart ends every agent that hadn't finished, and nothing restarts one
 
 ## Desktop integration
 
-For clients that act as the Orchestrator. Fern trusts your user account, so read [who can read your data](account.md#who-can-read-your-data).
+For clients that act as the Orchestrator. Heldout trusts your user account, so read [who can read your data](account.md#who-can-read-your-data).
 
 ### Relay
 
@@ -122,4 +122,4 @@ The stream reports file changes as records like this, for one run with `run=<run
 - A new stream replays earlier changes only with `files=1`. New ones arrive either way.
 - `kind` is `create`, `change` or `delete`. Only paths and timing are stored, so diff the worktree against its base commit.
 - Paths are relative to the agent's workspace. Edits in a shared folder show under `lead`.
-- Fern merges rapid writes, skips common generated folders and honors Git's ignore rules when Git is available.
+- Heldout merges rapid writes, skips common generated folders and honors Git's ignore rules when Git is available.

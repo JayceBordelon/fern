@@ -71,9 +71,8 @@ export default defineConfig({
         },
       },
       sidebar: [
-        // These two titles still have the old name.
         { slug: 'index', label: 'Get started' },
-        { slug: 'learning', label: 'How Heldout learns' },
+        'learning',
         'app',
         'how-it-works',
         { label: 'Guides', items: ['messages', 'multi-model'] },

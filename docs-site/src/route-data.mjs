@@ -7,6 +7,8 @@ export const onRequest = defineRouteMiddleware(({ locals, site }) => {
   const root = ROOT_PAGES.includes(id)
   // The name is the logo, and there is no symbol yet.
   for (const { attrs } of head) if (attrs?.rel === 'shortcut icon') attrs.href = 'data:,'
+  // The front page has the name of the app as its title, so Starlight would say it twice.
+  if (!id) head.find(({ tag }) => tag === 'title').content = 'Heldout docs'
   if (root) {
     const address = new URL(`/${id}`, site).href
     for (const { attrs } of head) {
