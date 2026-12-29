@@ -251,17 +251,23 @@ play.onclick = () => {
   if (!settled) { run(true); return controls(); }
   go({step: state.step === steps().length - 1 ? 0 : state.step + 1});
 };
+// The step whose button this is, or -1.
+const stepOf = target => {
+  const li = target.closest(".steps button")?.parentNode;
+  return li ? steps().indexOf(script()[[...li.parentNode.children].indexOf(li)]) : -1;
+};
 words.addEventListener("click", e => {
-  const li = e.target.closest(".steps button")?.parentNode;
-  if (!li) return;
+  const step = stepOf(e.target);
+  if (step < 0) return;
   playing = false;
-  go({step: steps().indexOf(script()[[...li.parentNode.children].indexOf(li)])});
+  go({step});
 });
 words.addEventListener("keydown", e => {
-  const by = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key];
-  if (!by || !e.target.closest(".steps") || !steps()[state.step + by]) return;
+  const by = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key], from = stepOf(e.target), step = from + by;
+  if (!by || from < 0 || !steps()[step]) return;
   e.preventDefault();
-  walk(by);
+  playing = false;
+  go({step});
   $(`#p-${state.flow} [aria-current]`).focus();
 });
 $(".choices").addEventListener("change", e => { playing = !still.matches; go({[e.target.name]: e.target.value, step: 0}); });

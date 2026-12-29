@@ -354,6 +354,23 @@ test("Pause holds a step wherever it is, and Play goes on from there",() => play
   assert(back >= 0,"the message starts again "+back+"%")
 }))
 
+test("the arrow keys lead from the step with the focus to its neighbors",async () => {
+  const page = await open({reduce:true})
+  try {
+    await page.go(site.origin+"/docs/architecture/#start/4")
+    await page.evaluate('document.querySelector("#p-start .steps button").focus()')
+    const press = key => page.evaluate(`(() => {
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"${key}",bubbles:true}))
+      return [location.hash,document.activeElement.firstElementChild.textContent]
+    })()`)
+    assert.deepEqual(await press("ArrowRight"),["#start/2","2"])
+    assert.deepEqual(await press("ArrowLeft"),["#start/1","1"])
+    assert.deepEqual(await press("ArrowLeft"),["#start/1","1"],"nothing comes before the first")
+  } finally {
+    await page.close()
+  }
+})
+
 // Runs in the page. Returns the lowest contrast of the text in an element and that of its focus ring.
 const measure = `function() {
   const canvas = document.createElement("canvas").getContext("2d",{willReadFrequently:true})
