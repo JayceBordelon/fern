@@ -1,6 +1,6 @@
 # Agents
 
-Rules and non-obvious details for coding agents working on Fern.
+Rules and non-obvious details for coding agents working on Heldout, which was called Fern. The code still uses the old name.
 
 ## One home per fact
 
@@ -8,14 +8,16 @@ State a fact only in its home and link to it elsewhere.
 
 - `docs/index.md`: install, first run
 - `docs/app.md`: chat, sidebar, viewer, Settings
-- `docs/learning.md`: what Fern learns
+- `docs/learning.md`: what Heldout learns
 - `docs/how-it-works.md`: architecture
 - `docs/messages.md`: messages, events, client protocol
 - `docs/multi-model.md`: tasks, roles, model choice, workspaces
 - `docs/config.md`: files, limits, command line
 - `docs/account.md`: sign-in, sync, stored data
 - `docs/privacy.md`, `docs/terms.md`: who gets which data, what users may expect. Keep them true with every change
-- `DESIGN.md`: colors, glyphs, motion, artwork
+- `DESIGN.md`: colors, signs, glyphs, motion, artwork
+- `heldout-app/README.md`, `heldout-app/STANDARDS.md`: the next window of the app and the rules of its code
+- `brand/README.md`: the logo
 - `prompts/README.md`: agent prompts, tool catalog, model guide
 - `defaults/README.md`: shipped defaults
 - `server/README.md`: hosted API, tables, deploy
@@ -35,7 +37,7 @@ State a fact only in its home and link to it elsewhere.
 - Whoever queues a task chooses its model. `cli/src/router.rs` only checks facts: the model is in the catalog and turned on, its client is signed in, quota is left, the effort is supported. It never ranks or replaces a model.
 - Keep the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
 - A launch that produces nothing is retried once, on the same route. Never add an automatic fallback or a higher effort: a retry keeps both unless the caller names others.
-- Read `DESIGN.md` before changing anything drawn. Colors come only from `cli/assets/palette.json`.
+- Read `DESIGN.md` before changing anything drawn. In `heldout-app/`, on the website and in the docs, colors come only from `heldout-app/src/tokens.css`. In `desktop/ui` and the command line they come only from `cli/assets/palette.json`.
 - Never edit `docs/diagrams/` by hand. They are generated (see `CONTRIBUTING.md`).
 
 ## Harnesses

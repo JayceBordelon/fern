@@ -29,10 +29,12 @@ Claude Code, Codex and Antigravity need their own installs.
 |---|---|
 | `cli/` | The `fern` binary: command line, relay and daemon |
 | `desktop/` | The Tauri app |
+| `heldout-app/` | The next window of the app, as a [preview for the browser](heldout-app/README.md) |
 | `prompts/`, `defaults/` | Text and roles sent to agents |
 | `server/` | Hosted API and database |
 | `docs/`, `docs-site/` | User docs and their site |
-| `site/` | Landing page |
+| `site/` | Home page |
+| `brand/` | [The logo](brand/README.md) |
 
 ## Before a pull request
 
@@ -67,9 +69,20 @@ Follow the [safety rules](AGENTS.md#safety) and use a private `HOME` too.
 
 ## Websites and diagrams
 
-- Edit `site/index.html` and `site/404.html` directly.
-- Rebuild the demo on the home page with `bun docs-site/demo/build.mjs`. After a change to the app's look, add `--stills` to take the pictures shown before it loads.
-- Preview the docs with `bun install --cwd docs-site --frozen-lockfile`, then `bun run --cwd docs-site dev`. `docs-site/.bun-version` pins Bun.
-- Redraw the docs diagrams with `node docs-site/src/diagrams/build.mjs`.
+Install the packages with `bun install --cwd docs-site --frozen-lockfile`. `docs-site/.bun-version` pins Bun.
+
+| Task | Command |
+|---|---|
+| Build the home page and the docs into `site/` | `bun run --cwd docs-site build` |
+| Look at both as Vercel serves them | `node docs-site/scripts/serve.mjs 4321` |
+| Check them in a browser, after a build | `bun run --cwd docs-site test` |
+| Preview only the docs, with hot reload | `bun run --cwd docs-site dev` |
+| Redraw the diagrams for GitHub | `node docs-site/src/diagrams/build.mjs` |
+| Rebuild only the demo on the home page | `bun docs-site/demo/build.mjs` |
+
+- Edit `site/index.html`, `site/404.html` and `site/site.css` directly. The build adds the demo, the signs and the logo, which Git ignores.
+- The demo is the window in `heldout-app/` with a scripted job. After a change to its look, build it with `--stills` and commit the two pictures that stand in for it where scripts are off.
+- After a change to `heldout-app/src/tokens.css`, copy it to `site/tokens.css` and redraw the diagrams.
+- The How it works animation is `docs-site/src/pages/architecture.astro`, and its steps are in `docs-site/src/architecture/flows.mjs`.
 
 Maintainers release with [these rules](AGENTS.md#releases).
