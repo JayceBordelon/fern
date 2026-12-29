@@ -1,11 +1,13 @@
 import { MagnifyingGlassIcon, NotePencilIcon } from "@phosphor-icons/react"
-import { useRef, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import type { Follower } from "@app/state/follow"
 import type { Readable } from "@app/state/store"
 import { useStore } from "@app/state/use"
 import { chord } from "../lib/keys"
+import { count } from "../lib/words"
 import { BarButton } from "../parts/Button"
 import { useValue } from "../parts/hooks"
+import { all } from "../state/all"
 import { useApp } from "../state/app"
 import type { Chat } from "../state/chat"
 import { Agents, Tally } from "./Agents"
@@ -28,13 +30,28 @@ export function ChatView({ chat }: { chat: Chat }) {
           <h1 className="strong cut">{title}</h1>{kept && <span className="quiet cut">{project}</span>}
           <span className="bar-end">
             <BarButton label="New chat" keys={chord("N")} icon={NotePencilIcon} onClick={app.newChat} />
-            <BarButton label="Search" keys={chord("K")} icon={MagnifyingGlassIcon} onClick={() => app.palette.set("open")} />
+            <Search chat={chat} />
           </span>
         </header>
         {busy && <Tally chat={chat} />}
         {kept ? <Talk chat={chat} /> : <Start chat={chat} />}
       </main>
     </div>
+  )
+}
+
+// Opens Search, and counts the other chats that wait for the user.
+function Search({ chat }: { chat: Chat }) {
+  const app = useApp(), chats = useStore(app.chats)
+  const questions = useMemo(() => all(chats.filter((other) => other !== chat).map((other) => other.questions)), [chats, chat])
+  const waiting = useValue(questions, (lists) => lists.filter(({ length }) => length > 0).length), news = waiting > 0 && count(waiting, "chat needs you", "chats need you")
+  return (
+    <>
+      <span role="status" className="unseen">{news}</span>
+      <BarButton label="Search" name={news ? "Search, " + news : "Search"} keys={chord("K")} icon={MagnifyingGlassIcon} onClick={() => app.palette.set("open")}>
+        {news && <span className="state mono" data-state="asks">{waiting}</span>}
+      </BarButton>
+    </>
   )
 }
 
