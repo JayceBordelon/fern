@@ -1,5 +1,6 @@
 // The running session: a job queue moves from Redis to Postgres. It goes on until an agent needs an answer, and to its
 // end once the user gave one.
+import type { AgentState } from "../../lib/words"
 import { Agent } from "../../state/agents"
 import { arrival, Job, type Asked, type Check } from "../job"
 import type { Playback } from "../playback"
@@ -30,6 +31,8 @@ All 21 checks and all 258 tests pass.`
 // One second of the replay is half a minute of the job.
 const pace = 30
 
+const is = (state: AgentState, ...who: readonly Agent[]) => who.every(({ row }) => row.get().state === state)
+
 export function queue(playback: Playback) {
   const job = new Job("run", { title: "Move the queue to Postgres", project: "payments-api" }, playback, pace)
   const { stage, chat: { agents } } = job
@@ -41,8 +44,8 @@ export function queue(playback: Playback) {
     flag: new Agent("flag", "Feature flag"),
   }
   const load = new Agent("load", "Load test", "claim")
-  const is = (state: string, ...who: Agent[]) => who.every(({ row }) => row.get().state === state)
-  let answer: Pick | null = null
+  // Until the user answers, what the Orchestrator suggests.
+  let answer: Pick = "run"
 
   const review = (agent: Agent, checks: readonly Check[], says: string, then: () => void = () => {}) => function* (): Script {
     yield* job.check(agent, checks)
@@ -107,8 +110,8 @@ export function queue(playback: Playback) {
       return answers[answer].said
     })
     yield 1700
-    const pick = answer!, check = { run: "node checks/past-due.mjs", evidence: answers[pick].evidence }
-    yield* job.work(all.backfill, afterAnswer(pick), 0.55)
+    const check = { run: "node checks/past-due.mjs", evidence: answers[answer].evidence }
+    yield* job.work(all.backfill, afterAnswer(answer), 0.55)
     job.handIn(all.backfill, review(all.backfill, [...backfill.checks, check], "**Backfill** is accepted, all 4 checks pass. Every job from Redis is in Postgres."))
   }
 
@@ -117,14 +120,14 @@ export function queue(playback: Playback) {
     job.start(all.flag)
     yield 1100
     yield* job.work(all.flag, switchOver.steps)
-    job.handIn(all.flag, review(all.flag, switchOver.checks, done(answers[answer!].end)))
+    job.handIn(all.flag, review(all.flag, switchOver.checks, done(answers[answer].end)))
   }
 
   job.heard = (text) => function* () {
     yield 500
-    const named = Object.values(all).find(({ row }) => text.toLowerCase().includes(row.get().title.toLowerCase()))
+    const named = Object.values(all).find((agent) => text.toLowerCase().includes(agent.title.toLowerCase()))
     if (!named) return yield* job.say("Noted. I check the open tasks against it.")
-    const { title, state } = named.row.get()
+    const { title, row } = named, { state } = row.get()
     if (state === "finished") return yield* job.say(`${title} is finished and accepted. Should I send it back with this?`)
     if (state === "queued") return yield* job.say(`Noted. ${title} gets it together with its task.`)
     yield* job.say(`I told ${title}. It reads your message after its current step.`)

@@ -26,8 +26,6 @@
   --on-fill: #ffffff;
   --failed: #a4322c;
   --returned: #855605;
-  --added: #e9f4eb;
-  --removed: #fbecea;
   /* Below what opens on top of the window, and over the window behind the palette. */
   --shadow: 0 8px 28px rgb(0 0 0 / 14%), 0 1px 3px rgb(0 0 0 / 10%);
   --veil: rgb(0 0 0 / 18%);
@@ -69,8 +67,6 @@
   --on-fill: #ffffff;
   --failed: #e69c96;
   --returned: #d6ae74;
-  --added: #22312596;
-  --removed: #3a252396;
   --shadow: 0 10px 32px rgb(0 0 0 / 45%), 0 1px 3px rgb(0 0 0 / 40%);
   --veil: rgb(0 0 0 / 45%);
 }

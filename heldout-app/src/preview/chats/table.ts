@@ -48,7 +48,7 @@ export function table(playback: Playback) {
     yield* job.say(split)
     crew.start()
   })
-  playback.seek(() => crew.agents.get("rows")!.row.get().state === "returned" && crew.accepted("sorting"))
+  playback.seek(() => crew.who("rows").row.get().state === "returned" && crew.accepted("sorting"))
   playback.jump(400)
   return job.chat
 }

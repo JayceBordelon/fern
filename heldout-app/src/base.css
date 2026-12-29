@@ -63,4 +63,5 @@ input::placeholder, textarea::placeholder { color: var(--quiet); opacity: 1 }
   border: 1px solid var(--border); border-radius: var(--round-large); background: var(--raised);
   box-shadow: var(--shadow); color: var(--text); outline: 0;
 }
+.popup-label { padding: 6px 10px 4px; color: var(--quiet); font-size: var(--small); line-height: 16px }
 .tip { display: flex; gap: 8px; padding: 5px 9px; border-radius: var(--round); font-size: var(--small); line-height: 16px }

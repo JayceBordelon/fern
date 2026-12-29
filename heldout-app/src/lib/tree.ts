@@ -1,6 +1,6 @@
 // The agents above the message box as a tree: which ones show, who stands below whom, and the way of a message along the
 // lines between them.
-import type { AgentState } from "./words"
+import { agentStates, type AgentState } from "./words"
 
 interface Member {
   key: string
@@ -8,20 +8,17 @@ interface Member {
   parent: string
 }
 
-// What comes first. Finished agents have no row of their own.
-const urgency: readonly AgentState[] = ["asks", "failed", "returned", "working", "queued"]
-
-// The rows that fit, with the most urgent one first, and everybody else. If somebody is left out, one row stays free to
-// say so.
-export function pick<M extends Member & { state: AgentState }>(members: readonly M[], limit: number): { shown: M[]; rest: M[] } {
-  const open = members.filter(({ state }) => state !== "finished").sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))
+// The rows that fit, with the most urgent one first, and everybody else. Finished agents have no row of their own. If
+// somebody is left out, one row stays free to say so.
+export function pick<M extends Member & { state: AgentState }>(members: readonly M[], limit: number) {
+  const open = members.filter(({ state }) => state !== "finished").toSorted((a, b) => agentStates.indexOf(a.state) - agentStates.indexOf(b.state))
   // A row comes with everybody above it, so its line leads somewhere.
   const chain = (member: M): M[] => [...members.filter(({ key }) => key === member.parent).flatMap(chain), member]
   const choose = (room: number) => {
     const shown = new Set<M>()
     for (const member of open) {
-      const needed = chain(member).filter((member) => !shown.has(member))
-      if (shown.size + needed.length <= room) for (const member of needed) shown.add(member)
+      const needed = chain(member).filter((one) => !shown.has(one))
+      if (shown.size + needed.length <= room) for (const one of needed) shown.add(one)
     }
     return { shown: [...shown], rest: members.filter((member) => !shown.has(member)) }
   }

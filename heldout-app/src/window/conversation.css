@@ -1,4 +1,5 @@
-.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px var(--margin) }
+/* Text for assistive technology has no place in the layout. Here it scrolls with the rest. */
+.log { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px var(--margin) }
 /* Its height counts every margin, so the text can keep its place to the pixel. */
 .log > .column { display: flow-root }
 
@@ -7,7 +8,7 @@
   width: fit-content; max-width: 80%; margin: 28px 0 24px auto; padding: 10px 16px; border-radius: 16px;
   background: var(--bubble); font-size: var(--body); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap-style: pretty;
 }
-[role="log"] > .bubble:first-child { margin-top: 8px }
+[role="log"] > :first-child + .bubble { margin-top: 8px }
 .reply { max-width: 680px; font-size: var(--body); line-height: 24px; overflow-wrap: anywhere }
 .reply > * + * { margin-top: 12px }
 .reply :is(ul, ol) { padding-left: 24px }
@@ -39,8 +40,8 @@
   display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 28px; margin-left: -8px; padding: 0 8px;
   border-radius: var(--round); color: var(--quiet); font-size: var(--ui); text-align: left;
 }
-.fold:hover { background: var(--hover); color: var(--text) }
-.fold:active { background: var(--pressed); color: var(--text) }
+button.fold:hover { background: var(--hover); color: var(--text) }
+button.fold:active { background: var(--pressed); color: var(--text) }
 .caret { transition: transform 0.12s ease }
 [aria-expanded="true"] > .caret { transform: rotate(90deg) }
 .rail { margin: 0 0 6px 7px; padding-left: 17px; border-left: 1px solid var(--border) }
@@ -52,12 +53,12 @@
 .step { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--quiet) }
 .step[data-status="inProgress"] { color: var(--text); font-weight: 500 }
 
-pre { font-size: var(--small); line-height: 19px; tab-size: 4 }
+/* Long lines wrap. WebKit has no way to scroll sideways with the keyboard. */
 .output, .reply pre {
-  margin: 2px 0 8px; padding: 10px 14px; max-height: 320px; overflow: auto; border-radius: var(--round); background: var(--side);
-  font-size: var(--small); line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere
+  margin: 12px 0; padding: 10px 14px; border-radius: var(--round); background: var(--side);
+  font-size: var(--small); line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4
 }
-.reply pre { max-height: none; white-space: pre; margin: 12px 0 }
+.output { margin: 2px 0 8px; max-height: 320px; overflow-y: auto }
 /* Code has no colors of its own: words of the language are strong, comments are quiet. */
 [data-token="tok-keyword"] { font-weight: 600 }
 [data-token="tok-comment"] { color: var(--quiet) }

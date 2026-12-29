@@ -1,23 +1,32 @@
 import { CaretRightIcon, CheckCircleIcon, CheckIcon, CircleIcon, CopyIcon, ListChecksIcon, RecordIcon, WrenchIcon } from "@phosphor-icons/react"
-import { Fragment, memo, useState } from "react"
+import { Fragment, memo, useEffect, useMemo, useState } from "react"
 import { duration } from "@app/lib/activity"
 import { Markdown } from "@app/parts/Markdown"
 import type { Ending, Entry, Heading, Message, Plan, ToolGroup } from "@app/state/conversation"
 import { useStore } from "@app/state/use"
 import { count } from "../lib/words"
 import { IconButton } from "../parts/Button"
+import { Guard } from "../parts/Guard"
+import { useValue } from "../parts/hooks"
+import { all } from "../state/all"
 import { useApp } from "../state/app"
 import type { Chat } from "../state/chat"
 import { Call } from "./Call"
 
 export function Entries({ chat }: { chat: Chat }) {
   const entries = useStore(chat.conversation.live), settled = useStore(chat.agents.settled), finished = useStore(chat.finished)
-  return entries.map((entry) => (
-    <Fragment key={entry.key}>
-      <EntryView chat={chat} entry={entry} took={finished.get(entry.key)} last={entry === entries.at(-1)} />
-      {settled.has(entry.key) && <Settled names={settled.get(entry.key)!} />}
-    </Fragment>
-  ))
+  const running = useValue(chat.conversation.status, ({ phase }) => phase !== ""), last = entries.at(-1)
+  return entries.map((entry) => {
+    const names = settled.get(entry.key)
+    return (
+      <Fragment key={entry.key}>
+        <Guard fallback={<p className="quiet note">An error hides this part of the conversation.</p>}>
+          <EntryView chat={chat} entry={entry} took={finished.get(entry.key)} last={entry === last} grows={entry === last && running} />
+        </Guard>
+        {names && <Settled names={names} />}
+      </Fragment>
+    )
+  })
 }
 
 // The agents that were done at this point.
@@ -31,11 +40,13 @@ interface EntryProps {
   // How long the work took that ends here.
   took: number | undefined
   last: boolean
+  // More of it can still arrive.
+  grows: boolean
 }
 
-const EntryView = memo(function EntryView({ chat, entry, took, last }: EntryProps) {
+const EntryView = memo(function EntryView({ chat, entry, took, last, grows }: EntryProps) {
   switch (entry.type) {
-    case "message": return <MessageView message={entry} />
+    case "message": return entry.role === "user" ? <Bubble message={entry} /> : <Reply message={entry} grows={grows} />
     case "heading": return <Turn chat={chat} heading={entry} />
     case "tools": return <Tools chat={chat} group={entry} />
     case "plan": return <PlanView chat={chat} plan={entry} />
@@ -45,10 +56,17 @@ const EntryView = memo(function EntryView({ chat, entry, took, last }: EntryProp
   }
 })
 
-function MessageView({ message: { state, document, role } }: { message: Message }) {
-  const { shown, plain } = useStore(state)
-  if (role === "user") return <div className="bubble" aria-label="You">{shown}</div>
-  return <div className="reply">{plain ? <p>{shown}</p> : <Markdown tree={document} />}</div>
+const Bubble = ({ message }: { message: Message }) => (
+  <>
+    <h2 className="unseen">You</h2>
+    <div className="bubble">{useStore(message.state).shown}</div>
+  </>
+)
+
+// A screen reader waits until the text is complete.
+function Reply({ message, grows }: { message: Message; grows: boolean }) {
+  const { shown, plain } = useStore(message.state)
+  return <div className="reply" aria-busy={grows}>{plain ? <p>{shown}</p> : <Markdown tree={message.document} />}</div>
 }
 
 const causes: Record<string, string> = { done: "Result from", question: "Question about", failed: "Error from", note: "Note from" }
@@ -60,20 +78,15 @@ function Turn({ chat, heading: { model, effort, cause: [cause] } }: { chat: Chat
   return <h2 className="turn">Orchestrator{other && <span className="quiet small">{model} · {effort}</span>}</h2>
 }
 
-// Below a reply that stopped, or that ends the work. While agents go on, a reply is no end.
-function End({ chat, ending: { status, text, copy }, took, last }: Omit<EntryProps, "entry"> & { ending: Ending }) {
-  const app = useApp(), [copied, setCopied] = useState(false), stopped = status === "interrupted"
-  if (!stopped && took === undefined) return null
+// Below a reply that broke off, or that ends the work. While agents go on, a reply is no end.
+function End({ chat, ending: { status, text, copy }, took, last }: Pick<EntryProps, "chat" | "took" | "last"> & { ending: Ending }) {
+  const app = useApp(), complete = status === "completed"
+  if (complete && took === undefined) return null
   return (
     <footer className="ending small quiet">
       <span>{took === undefined ? text : "Worked for " + duration(took)}</span>
-      {copy && <IconButton label={copied ? "Copied" : "Copy reply"} icon={copied ? CheckIcon : CopyIcon} onClick={() => {
-        void navigator.clipboard.writeText(copy).then(() => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
-      }} />}
-      {stopped && last && <button type="button" className="button" onClick={() => {
+      {copy && <Copy text={copy} />}
+      {!complete && last && <button type="button" className="button" onClick={() => {
         chat.react.send("Go on.")
         app.focusField()
       }}>Continue</button>}
@@ -81,11 +94,27 @@ function End({ chat, ending: { status, text, copy }, took, last }: Omit<EntryPro
   )
 }
 
+// Copies a reply, and says for a moment whether that worked.
+function Copy({ text }: { text: string }) {
+  const [result, setResult] = useState("")
+  useEffect(() => {
+    if (!result) return
+    const timer = setTimeout(() => setResult(""), 1500)
+    return () => clearTimeout(timer)
+  }, [result])
+  return (
+    <>
+      <IconButton label="Copy reply" icon={CopyIcon} onClick={() => void navigator.clipboard.writeText(text).then(() => setResult("Copied"), () => setResult("Could not copy"))} />
+      <span role="status">{result}</span>
+    </>
+  )
+}
+
 // A group stays folded, so the text below keeps its place. Only a failed command opens it, until the reader decides.
 function Tools({ chat: { conversation }, group }: { chat: Chat; group: ToolGroup }) {
-  const { calls, open: chosen } = useStore(group.state)
-  if (calls.length === 1) return <div className="tools"><Call conversation={conversation} call={calls[0]!} /></div>
-  const failed = calls.filter((call) => call.state.get().status === "failed").length, open = group.touched ? chosen : failed > 0
+  const { calls, open: chosen } = useStore(group.state), states = useStore(useMemo(() => all(calls.map(({ state }) => state)), [calls])), [only] = calls
+  if (only && calls.length === 1) return <div className="tools"><Call conversation={conversation} call={only} /></div>
+  const failed = states.filter(({ status }) => status === "failed").length, open = group.touched ? chosen : failed > 0
   const toggle = () => {
     // The store counts a running group as open, and it reports only what changes.
     group.state.patch({ open })
@@ -96,23 +125,24 @@ function Tools({ chat: { conversation }, group }: { chat: Chat; group: ToolGroup
       <button type="button" className="fold" aria-expanded={open} onClick={toggle}>
         <WrenchIcon />{count(calls.length, "tool call")}{failed > 0 && <span className="bad">{failed} failed</span>}<CaretRightIcon size={12} className="caret" />
       </button>
-      {open && <ul className="rail">{calls.map((call) => <li key={call.key}><Call conversation={conversation} call={call} /></li>)}</ul>}
+      {open && <ul role="list" className="rail">{calls.map((call) => <li key={call.key}><Call conversation={conversation} call={call} /></li>)}</ul>}
     </div>
   )
 }
 
-const steps = { completed: CheckIcon, inProgress: RecordIcon, pending: CircleIcon }
+const signs = { completed: CheckIcon, inProgress: RecordIcon, pending: CircleIcon }
 
 function PlanView({ chat: { conversation }, plan }: { chat: Chat; plan: Plan }) {
-  const { steps: list, done, open } = useStore(plan.state)
+  const { steps, done, open } = useStore(plan.state)
   return (
     <div className="tools">
       <button type="button" className="fold" aria-expanded={open} onClick={() => conversation.toggle(plan, !open)}>
-        <ListChecksIcon />Plan · {done} of {list.length} steps<CaretRightIcon size={12} className="caret" />
+        <ListChecksIcon />Plan · {done} of {steps.length} steps<CaretRightIcon size={12} className="caret" />
       </button>
-      {open && <ol className="rail">{list.map(({ step, status }) => {
-        const Step = steps[status]
-        return <li key={step} className="step" data-status={status}><Step size={14} />{step}</li>
+      {open && <ol role="list" className="rail">{steps.map(({ step, status }, i) => {
+        const Sign = signs[status]
+        // oxlint-disable-next-line react/no-array-index-key -- Two steps can have the same text, and only their place tells them apart.
+        return <li key={i} className="step" data-status={status}><Sign size={14} />{step}</li>
       })}</ol>}
     </div>
   )

@@ -1,40 +1,31 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
-import type { RefObject } from "react"
+import { useCallback, useEffect, useState, useSyncExternalStore, type RefObject } from "react"
 import type { Readable } from "@app/state/store"
 
-// The width or height of an element, also while it changes.
-export function useLength(ref: RefObject<HTMLElement | null>, side: "clientWidth" | "clientHeight") {
-  const [length, setLength] = useState(0)
-  useLayoutEffect(() => {
-    const node = ref.current!, measure = () => setLength(node[side])
+// The height of an element, also while it changes, and the ref for that element.
+export function useHeight() {
+  const [height, setHeight] = useState(0)
+  const ref = useCallback((node: HTMLElement | null) => {
+    if (!node) return
+    const measure = () => setHeight(node.clientHeight)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [ref, side])
-  return length
+  }, [])
+  return [height, ref] as const
 }
 
-// A text about the time. The component renders again only when the text is another one.
-export const useTime = (beat: Readable<number>, text: () => string) => useSyncExternalStore(beat.subscribe, text)
-
-// The values of several stores. The list of stores has to stay the same array while nothing in it changes.
-export function useAll<T>(stores: readonly Readable<T>[]): readonly T[] {
-  const last = useRef<readonly T[]>([])
-  const subscribe = useCallback((act: () => void) => {
-    const stops = stores.map((store) => store.subscribe(act))
-    return () => stops.forEach((stop) => stop())
-  }, [stores])
-  return useSyncExternalStore(subscribe, () => {
-    const now = stores.map((store) => store.get()), { current } = last
-    return now.length === current.length && now.every((value, i) => value === current[i]) ? current : (last.current = now)
-  })
+// A part of what a store holds. The component renders again only when this part is another one, which takes a plain value.
+export function useValue<T, Part extends string | number | boolean>(store: Readable<T>, read: (value: T) => Part) {
+  // oxlint-disable-next-line typescript/unbound-method -- Readable declares methods, but every store binds them.
+  return useSyncExternalStore(store.subscribe, () => read(store.get()))
 }
 
 // Says at which edge of a scrolling element more of its content lies, on the element around it.
 export function useEdges(scroller: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>) {
   useEffect(() => {
-    const node = scroller.current!, around = node.parentElement!
+    const node = scroller.current, around = node?.parentElement
+    if (!node || !around || !content.current) return
     const look = () => {
       const { scrollTop, scrollHeight, clientHeight } = node
       around.toggleAttribute("data-above", scrollTop > 0)
@@ -42,7 +33,7 @@ export function useEdges(scroller: RefObject<HTMLElement | null>, content: RefOb
     }
     const observer = new ResizeObserver(look)
     observer.observe(node)
-    observer.observe(content.current!)
+    observer.observe(content.current)
     node.addEventListener("scroll", look, { passive: true })
     return () => {
       observer.disconnect()
@@ -55,7 +46,8 @@ export function useEdges(scroller: RefObject<HTMLElement | null>, content: RefOb
 // comes next fills the room.
 export function useSteady(content: RefObject<HTMLElement | null>, below: RefObject<HTMLElement | null>) {
   useEffect(() => {
-    const text = content.current!, foot = below.current!
+    const text = content.current, foot = below.current
+    if (!text || !foot) return
     let height = text.offsetHeight, taken = foot.offsetHeight
     const observer = new ResizeObserver(() => {
       const more = foot.offsetHeight - taken

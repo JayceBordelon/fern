@@ -1,5 +1,5 @@
 import { ArrowCircleLeftIcon, CheckCircleIcon, CircleDashedIcon, DotsThreeCircleIcon, QuestionIcon, XCircleIcon } from "@phosphor-icons/react"
-import { memo, useMemo, type ReactNode } from "react"
+import { memo, type ReactNode } from "react"
 import type { Flight } from "@app/lib/flights"
 import type { Readable } from "@app/state/store"
 import { useStore } from "@app/state/use"
@@ -61,22 +61,20 @@ interface TreeProps {
 
 // Whoever needs attention comes first, and one line counts everybody who has no row.
 const Tree = memo(function Tree({ members, limit, flights }: TreeProps) {
-  const { shown, rest } = useMemo(() => pick(members, limit), [members, limit]), { branches, spots } = useMemo(() => grow(lead, shown), [shown])
-  const Sign = rest.every(({ state }) => state === "finished") ? CheckCircleIcon : DotsThreeCircleIcon
+  const { shown, rest } = pick(members, limit), { branches, spots } = grow(lead, shown), done = rest.every(({ state }) => state === "finished")
   return (
     <div className="agents" style={lengths}>
       <ul role="list" aria-label="Agents">
         {branches.map((branch) => <Twig key={branch.key} branch={branch} />)}
-        {rest.length > 0 && <li><div className="agent" data-state="rest"><span className="agent-name"><Sign />{tally(rest.map(({ state }) => state))}</span></div></li>}
+        {rest.length > 0 && <li><div className="agent" data-state="rest"><span className="agent-name">{done ? <CheckCircleIcon /> : <DotsThreeCircleIcon />}{tally(rest.map(({ state }) => state))}</span></div></li>}
       </ul>
       <Letters spots={spots} flights={flights} />
     </div>
   )
 })
 
-// WebKit takes a list without bullets for no list, unless its role says so.
 function Twig({ branch: { member: { agent }, depth, below } }: { branch: Branch<Member> }) {
-  const { title, state, now, share } = useStore(agent.row)
+  const { title } = agent, { state, now, share } = useStore(agent.row)
   return (
     <li style={{ "--depth": depth }}>
       <div className="agent" data-state={state}>
@@ -94,8 +92,8 @@ const signs = { queued: CircleDashedIcon, asks: QuestionIcon, returned: ArrowCir
 // A ring that fills up stands for work, and an icon for everything else.
 function Sign({ state, share }: Pick<AgentRow, "state" | "share">) {
   if (state === "working") return <span className="ring" style={{ "--share": share }} />
-  const Icon = signs[state]
-  return <Icon />
+  const Drawn = signs[state]
+  return <Drawn />
 }
 
 // The messages between the agents. Each one moves along the lines from its sender to its receiver, rests there and leaves.

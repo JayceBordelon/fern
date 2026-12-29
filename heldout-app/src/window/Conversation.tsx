@@ -18,7 +18,8 @@ interface ConversationProps {
 export function Conversation({ chat, foot, onFollower }: ConversationProps) {
   const { conversation } = chat, log = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const follower = new Follower(log.current!, content.current!, conversation), stop = follower.attach()
+    if (!log.current || !content.current) return
+    const follower = new Follower(log.current, content.current, conversation), stop = follower.attach()
     onFollower(follower)
     return () => {
       stop()
@@ -28,9 +29,9 @@ export function Conversation({ chat, foot, onFollower }: ConversationProps) {
   useEdges(log, content)
   useSteady(content, foot)
   return (
-    <div className="log" ref={log} tabIndex={0} role="region" aria-label="Conversation">
+    <section className="log" ref={log} tabIndex={0} aria-label="Conversation">
       <div className="column" ref={content} role="log" aria-label="Messages"><Entries chat={chat} /></div>
-    </div>
+    </section>
   )
 }
 

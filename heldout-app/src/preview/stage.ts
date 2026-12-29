@@ -16,7 +16,7 @@ export class Stage {
 
   // Starts a script. What comes back stops it.
   play(script: Script) {
-    let cancel = () => {}, over = false
+    let cancel: (() => void) | undefined, over = false
     const go = () => {
       const { value, done } = script.next()
       if (done || over) return
@@ -35,7 +35,7 @@ export class Stage {
     this.look()
     return () => {
       over = true
-      cancel()
+      cancel?.()
     }
   }
 

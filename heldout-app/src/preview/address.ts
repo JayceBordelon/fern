@@ -4,13 +4,16 @@ import type { App } from "../state/app"
 
 export interface Address {
   chat: string
-  at?: number
+  at: number | undefined
   pause: boolean
 }
 
-export function read(): Address {
-  const [path = "", query] = location.hash.split("?"), [, chat] = path.split("/"), params = new URLSearchParams(query)
-  return { chat: chat || "run", at: params.has("t") ? Number(params.get("t")) : undefined, pause: params.has("pause") }
+// The session is long over by then, and getting there takes time.
+const latest = 600
+
+export function read(hash = location.hash): Address {
+  const [path = "", query] = hash.split("?"), [, chat] = path.split("/"), params = new URLSearchParams(query), at = Number(params.get("t") || NaN)
+  return { chat: chat || "run", at: at >= 0 ? Math.min(at, latest) : undefined, pause: params.has("pause") }
 }
 
 export function show(app: App, { chat }: Address) {

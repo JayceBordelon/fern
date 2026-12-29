@@ -1,5 +1,5 @@
 // What the whole window shares: the chats, and which one is open.
-import { createContext, useContext } from "react"
+import { createContext, useContext, type RefObject } from "react"
 import type { Appearance } from "@app/state/settings"
 import { Store } from "@app/state/store"
 import type { Chat } from "./chat"
@@ -9,13 +9,17 @@ export class App {
   readonly chats: Store<readonly Chat[]>
   readonly current: Store<Chat>
   readonly palette = new Store(false)
-  // Puts the caret into the message field.
-  focusField = () => {}
+  // The message field on screen.
+  readonly field: RefObject<HTMLTextAreaElement | null> = { current: null }
 
   constructor(chats: readonly Chat[], first: Chat, private readonly empty: () => Chat, readonly appearance: Store<Appearance>) {
     this.chats = new Store(chats)
     this.current = new Store(first)
     first.setShown(true)
+  }
+
+  focusField() {
+    this.field.current?.focus()
   }
 
   open(chat: Chat) {
@@ -38,4 +42,9 @@ export class App {
 }
 
 export const AppContext = createContext<App | null>(null)
-export const useApp = () => useContext(AppContext)!
+
+export function useApp() {
+  const app = useContext(AppContext)
+  if (!app) throw new Error("useApp works only inside of Window")
+  return app
+}

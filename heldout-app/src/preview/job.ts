@@ -39,20 +39,26 @@ interface Turn {
   body: () => Script
 }
 
+interface Running {
+  turn: Turn
+  since: number
+  stop: () => void
+}
+
 export class Job {
   readonly stage: Stage
   readonly chat: Chat
   // What the Orchestrator says to a message that the script does not expect.
   heard: (text: string) => () => Script = () => () => this.say(this.open ? "Noted. I check the open tasks against it." : ending)
   private turns: Turn[] = []
-  private running: { turn: Turn; stop: () => void; since: number } | null = null
+  private running: Running | null = null
   private halted = false
   private serial = 0
 
   constructor(id: string, head: Pick<Head, "title" | "project">, readonly playback: Playback, readonly pace = 1) {
-    const from = playback.now()
+    const { clock, beat } = playback, from = playback.now(), past = (time: number) => (time - from) * pace
     this.stage = new Stage(playback)
-    this.chat = new Chat(id, head, { clock: playback.clock, timers: playback, beat: playback.beat, now: () => (playback.now() - from) * pace })
+    this.chat = new Chat(id, head, { clock, timers: playback, now: () => past(playback.now()), beat: { get: () => past(beat.get()), subscribe: beat.subscribe } })
     this.chat.react = { send: (text) => this.hear(text), stop: () => this.stop() }
   }
 
@@ -86,44 +92,49 @@ export class Job {
   private next() {
     if (this.running || this.halted) return
     const turn = this.turns.shift()
-    if (!turn) return this.update()
+    if (!turn) {
+      this.update()
+      return
+    }
     const { conversation, choice, time } = this.chat, { model, effort } = choice.get()
     conversation.draw({ type: "turn", id: this.id("turn"), text: "", images: 0, model, effort, ...turn.start })
     conversation.setPhase("turn", { driver: "Codex" })
-    const running = (this.running = { turn, stop: () => {}, since: time.now() })
+    const running: Running = { turn, since: time.now(), stop: () => {} }
+    this.running = running
     this.update()
     const job = this
     running.stop = this.stage.play((function* () {
       yield* turn.body()
-      job.finish("completed")
+      job.finish(running, "completed")
     })())
   }
 
-  private finish(status: "completed" | "interrupted") {
-    const { conversation, time, finished } = this.chat, { turn, since } = this.running!, now = time.now()
+  private finish({ turn, since }: Running, status: "completed" | "interrupted") {
+    const { conversation, time, finished } = this.chat, now = time.now()
     conversation.draw({ type: "done", status, ms: now - since })
     conversation.setPhase("")
     this.running = null
     // The last result of an agent ends the whole job, and not only this turn.
-    if (status === "completed" && !this.open) finished.set(new Map([...finished.get(), [conversation.live.get().at(-1)!.key, turn.start.from === "agent" ? now : now - since]]))
+    const ended = conversation.live.get().at(-1)
+    if (ended && status === "completed" && !this.open) finished.set(new Map([...finished.get(), [ended.key, turn.start.from === "agent" ? now : now - since]]))
     this.next()
   }
 
   // What was interrupted comes again once the user writes something.
   private stop() {
-    if (!this.running) return
-    const { turn, stop } = this.running
-    stop()
+    const { running } = this
+    if (!running) return
+    running.stop()
     this.halted = true
-    this.turns.unshift({ ...turn, start: { ...turn.start, from: "fern", text: "" } })
-    this.finish("interrupted")
+    this.turns.unshift({ ...running.turn, start: { ...running.turn.start, from: "fern", text: "" } })
+    this.finish(running, "interrupted")
     this.update()
   }
 
   // The state of the whole chat follows from everybody in it.
   private update() {
     const { questions, head } = this.chat, { rows, open, running } = this
-    const state = rows.some(({ state }) => state === "failed") ? "failed" : questions.get().length ? "asks" : running || open ? "working" : rows.length ? "finished" : ""
+    const state = rows.some((row) => row.state === "failed") ? "failed" : questions.get().length ? "asks" : running || open ? "working" : rows.length ? "finished" : ""
     head.patch({ state, ended: state === "finished" ? head.get().ended || "Just now" : "" })
   }
 
@@ -213,10 +224,10 @@ export class Job {
   *ask(agent: Agent, { why, text, options, failed = false }: Asked, reply: (text: string) => string): Script {
     const { agents, questions } = this.chat, job = this
     let told = false
-    const answer = (text: string) => {
-      const says = reply(text)
+    const answer = (said: string) => {
+      const says = reply(said)
       this.change(agent, failed ? { state: "queued" } : { state: "working" })
-      this.hear(text, function* () {
+      this.hear(said, function* () {
         yield 400
         yield* job.say(says)
         agents.send(lead, agent.key, failed ? "note" : "answer")

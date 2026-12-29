@@ -43,12 +43,18 @@ export class Crew {
 
   private begin(tasks: readonly Task[]) {
     if (!tasks.length) return
-    this.job.add(...tasks.map(({ key }) => this.agents.get(key)!))
+    this.job.add(...tasks.map(({ key }) => this.who(key)))
     for (const task of tasks) this.job.stage.play(this.run(task))
   }
 
-  accepted(...keys: string[]) {
-    return keys.every((key) => this.agents.get(key)!.row.get().state === "finished")
+  who(key: string) {
+    const agent = this.agents.get(key)
+    if (!agent) throw new Error("No task has the key " + key)
+    return agent
+  }
+
+  accepted(...keys: readonly string[]) {
+    return keys.every((key) => this.who(key).row.get().state === "finished")
   }
 
   get done() {
@@ -56,7 +62,7 @@ export class Crew {
   }
 
   private *run({ key, after = [], delay = 0.6, steps, starts, question, failure, checks, returned, accepted, parent }: Task): Script {
-    const { job } = this, { agents } = job.chat, agent = this.agents.get(key)!, all = [...checks], crew = this
+    const { job } = this, { agents } = job.chat, agent = this.who(key), all = [...checks], crew = this
     yield () => this.accepted(...after)
     yield delay * 1000
     job.start(agent)
@@ -71,21 +77,22 @@ export class Crew {
     }
 
     if (starts) {
-      this.begin(this.tasks.filter(({ key }) => key === starts.key))
+      this.begin(this.tasks.filter((task) => task.key === starts.key))
       job.change(agent, { now: "Waiting for " + agents.name(starts.key) })
       yield () => this.accepted(starts.key)
       yield* job.work(agent, starts.steps, half, 1)
     }
 
     if (question) {
-      let answer: ReturnType<typeof question.answered> | undefined
+      let next: readonly Work[] = []
       yield* job.ask(agent, question, (text) => {
-        answer = question.answered(text)
+        const answer = question.answered(text)
         if (answer.check) all.push(answer.check)
+        next = answer.steps
         return answer.says
       })
       yield 1200
-      yield* job.work(agent, answer!.steps, half, 1)
+      yield* job.work(agent, next, half, 1)
     }
 
     if (failure) {
@@ -95,22 +102,21 @@ export class Crew {
     }
 
     if (returned) {
-      const { says, pause = 1.7, steps } = returned
       job.handIn(agent, function* () {
         yield* job.check(agent, all, false)
-        yield* job.say(says)
+        yield* job.say(returned.says)
         job.sendBack(agent)
       })
       yield () => agent.row.get().state === "returned"
-      yield pause * 1000
-      yield* job.work(agent, steps, 0, 1)
+      yield (returned.pause ?? 1.7) * 1000
+      yield* job.work(agent, returned.steps, 0, 1)
     }
 
     job.handIn(agent, function* () {
       yield* job.check(agent, all)
       job.accept(agent)
       yield* job.say(crew.done ? crew.end() : accepted)
-      crew.begin(crew.tasks.filter(({ later, after = [] }) => later && after.includes(key) && crew.accepted(...after)))
+      crew.begin(crew.tasks.filter((task) => task.later && task.after?.includes(key) && crew.accepted(...task.after)))
     })
   }
 }

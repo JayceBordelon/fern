@@ -1,0 +1,39 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "typescript", "react", "jsx-a11y", "import", "promise", "unicorn", "oxc", "vitest"],
+  "categories": { "correctness": "error", "suspicious": "error", "perf": "error" },
+  "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
+  "rules": {
+    // More that STANDARDS.md asks for.
+    "react/rules-of-hooks": "error",
+    "react/button-has-type": "error",
+    "react/no-danger": "error",
+    "react/jsx-no-target-blank": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/only-throw-error": "error",
+    "import/no-cycle": "error",
+
+    // React 19 and the "react-jsx" option of TypeScript need no import for JSX.
+    "react/react-in-jsx-scope": "off",
+    // TypeScript checks this better with noImplicitReturns, says the page of the rule.
+    "typescript/consistent-return": "off",
+    // It wants <output> and <fieldset>. For messages and groups of buttons, W3C uses the roles.
+    "jsx-a11y/prefer-tag-over-role": "off",
+
+    "import/no-unassigned-import": ["error", { "allow": ["**/*.css", "react"] }],
+    "jsx-a11y/label-has-associated-control": ["error", { "controlComponents": ["Autocomplete.Input"] }],
+    // WebKit takes a list without bullets for no list, unless its role says so.
+    "jsx-a11y/no-redundant-roles": ["error", { "ul": ["list"], "ol": ["list"] }],
+    // The arrow keys scroll these once they have the focus, and WebKit gives them none by itself.
+    "jsx-a11y/no-noninteractive-tabindex": ["error", { "tags": ["section", "pre"], "roles": ["tabpanel"] }],
+    // The scripts are generators, and those have no arrow form that keeps `this`.
+    "typescript/no-this-alias": ["error", { "allowedNames": ["job", "crew"] }]
+  }
+}

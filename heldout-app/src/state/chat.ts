@@ -5,12 +5,12 @@ import { Conversation, Message } from "@app/state/conversation"
 import { Store, type Readable } from "@app/state/store"
 import { Agents } from "./agents"
 
-export interface Time {
+interface Time {
   clock: Clock
   timers: Timers
   // The time of the job. A session that plays faster than life moves it faster.
   now: () => number
-  // Changes a few times a second, for whoever shows how long something takes.
+  // The same a few times a second, for whoever shows how long something takes.
   beat: Readable<number>
 }
 
@@ -36,6 +36,12 @@ export interface Choice {
   effort: string
 }
 
+// What the user has not sent yet: the text, and the names of the files that go with it.
+interface Draft {
+  text: string
+  files: readonly string[]
+}
+
 // What the Orchestrator does when the user does something.
 interface Reactions {
   send: (text: string) => void
@@ -50,7 +56,7 @@ export class Chat {
   readonly questions = new Store<readonly Question[]>([])
   // How long the work took, by each ending after which nothing was left to do.
   readonly finished = new Store<ReadonlyMap<string, number>>(new Map())
-  readonly draft = new Store("")
+  readonly draft = new Store<Draft>({ text: "", files: [] })
   readonly choice = new Store<Choice>({ model: "Astra 6.3", effort: "High" })
   // Whether the window shows this chat.
   readonly shown = new Store(false)
@@ -71,7 +77,10 @@ export class Chat {
   // What the user writes answers the oldest open question, which then stays above the answer.
   send(text: string) {
     const [question, ...others] = this.questions.get()
-    if (!question) return this.react.send(text)
+    if (!question) {
+      this.react.send(text)
+      return
+    }
     const { conversation } = this, message = new Message(conversation.nextKey("message"), "assistant", "Orchestrator"), asked = `**${question.text}**`
     message.document.update(asked)
     message.document.format()

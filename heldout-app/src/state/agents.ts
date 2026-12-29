@@ -8,7 +8,6 @@ import { grow } from "../lib/tree"
 import { agentWords, type AgentState } from "../lib/words"
 
 export interface AgentRow {
-  title: string
   state: AgentState
   // What it does right now. Only an agent at work shows it.
   now: string
@@ -22,12 +21,10 @@ export const lead = "lead"
 const together = 800
 
 export class Agent {
-  readonly row: Store<AgentRow>
+  readonly row = new Store<AgentRow>({ state: "queued", now: "", share: 0 })
 
   // `parent` is whoever started it.
-  constructor(readonly key: string, title: string, readonly parent = lead) {
-    this.row = new Store<AgentRow>({ title, state: "queued", now: "", share: 0 })
-  }
+  constructor(readonly key: string, readonly title: string, readonly parent = lead) {}
 }
 
 // An agent and its state, for everything that depends on more than one of them.
@@ -62,7 +59,7 @@ export class Agents {
   }
 
   name(key: string) {
-    return this.known.get(key)?.row.get().title ?? key
+    return this.known.get(key)?.title ?? key
   }
 
   add(...agents: readonly Agent[]) {
@@ -83,7 +80,7 @@ export class Agents {
   }
 
   settle(entry: string) {
-    this.settled.set(new Map([...this.settled.get(), [entry, this.running.get().map(({ key }) => this.name(key))]]))
+    this.settled.set(new Map([...this.settled.get(), [entry, this.running.get().map(({ agent }) => agent.title)]]))
     this.running.set([])
     this.place()
   }
@@ -102,14 +99,15 @@ export class Agents {
   private place() {
     if (!this.shown) return
     const { spots } = grow(lead, this.running.get())
-    this.schedule.place(spots as Parameters<Flights["place"]>[0], spots)
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Flights is typed for the rows of the app, but it reads only the key, the depth and the parent of one.
+    this.schedule.place(spots as unknown as Parameters<Flights["place"]>[0], spots)
   }
 
   private tell(agent: Agent) {
     if (!this.changed.size) this.timers.later(together, () => {
       const names = new Map<AgentState, string[]>()
-      for (const { row } of this.changed) {
-        const { title, state } = row.get()
+      for (const { title, row } of this.changed) {
+        const { state } = row.get()
         names.set(state, [...(names.get(state) ?? []), title])
       }
       this.changed.clear()

@@ -6,7 +6,7 @@ The window is one chat with the Orchestrator. While agents run, they stand above
 
 ## Start
 
-Use Node 20.19 or newer. The page takes state and logic from `desktop/app/src`, so keep both folders in one checkout.
+Use Node 22.12 or newer. The page takes state and logic from `desktop/app/src`, so keep both folders in one checkout.
 
 ```sh
 cd heldout-app
@@ -15,6 +15,8 @@ npm run dev
 ```
 
 Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`, which works from any folder of a web server. `npm run preview` serves it.
+
+`npm run check` runs the compiler and the linter, and `npm test` the tests. [STANDARDS.md](STANDARDS.md) lists the rules behind both.
 
 ## Addresses
 
@@ -41,6 +43,8 @@ Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`,
 | Escape | One step back, then stops a reply |
 | Enter, Shift+Enter | Sends, makes a new line |
 
+Outside of macOS, Ctrl takes the place of Cmd.
+
 Chrome keeps Cmd+N for itself in a normal tab. A window without tabs passes it on:
 
 ```sh
@@ -55,6 +59,7 @@ open -na "Google Chrome" --args --app=http://127.0.0.1:3022
 | `src/state`, `src/lib` | What it needs beyond the stores of `desktop/app` |
 | `src/tokens.css` | Every color and size |
 | `src/preview` | The bar and the scripted chats. They stay behind when the interface moves into the app |
+| `tests` | What can break without being seen |
 | `shots` | The main states at 1440x900 in both themes |
 
 The app needs two things for this window: `titleBarStyle` set to `Overlay` in its Tauri config, and a drag region on the bar at the top.

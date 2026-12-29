@@ -14,7 +14,7 @@ import { services } from "./chats/services"
 import { table } from "./chats/table"
 import { Playback } from "./playback"
 
-interface Session {
+export interface Session {
   id: number
   playback: Playback
   app: App

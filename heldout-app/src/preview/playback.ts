@@ -7,11 +7,12 @@ import { Store } from "@app/state/store"
 const reduced = matchMedia("(prefers-reduced-motion: reduce)")
 // A page in the background gets no frames. It goes on where it was, not where it would be by now.
 const longest = 100
+const quarter = 250
 
 export class Playback implements Timers {
   readonly playing = new Store(true)
   readonly slow = new Store(false)
-  // Goes up four times a second, for everything that shows how long something takes.
+  // The time, but only every quarter of a second, for everything that shows how long something takes.
   readonly beat = new Store(0)
   readonly clock: Clock = {
     now: () => this.time,
@@ -86,6 +87,6 @@ export class Playback implements Timers {
     const frames = [...this.frames.values()]
     this.frames.clear()
     for (const act of frames) act()
-    this.beat.set(Math.floor(end / 250))
+    this.beat.set(end - (end % quarter))
   }
 }

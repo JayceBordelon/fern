@@ -11,7 +11,8 @@ export function fresh(playback: Playback, id: string, project: string, keep: (ch
   const job = new Job(id, { title: "New chat", project }, playback)
   job.heard = (text) => {
     if (!job.chat.conversation.live.get().length) {
-      job.chat.head.patch({ title: text.split("\n")[0]!.slice(0, 60) })
+      const [title = ""] = text.split("\n")
+      job.chat.head.patch({ title: title.slice(0, 60) })
       keep(job.chat)
     }
     return function* () {
