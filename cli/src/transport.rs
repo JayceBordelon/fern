@@ -148,8 +148,8 @@ pub async fn ensure_daemon() -> Result<Value> {
     Ok(health)
 }
 
-/// Desktop launches its bundled engine, unless the user stopped Fern. A busy older daemon can be
-/// retried after a pause.
+/// A busy older daemon can still open the session when it speaks the same protocol.
+/// An agent may need the user's answer before the update can proceed.
 pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> {
     let health = ensure_at(daemon_url(), 3750, true, || {
         ensure!(!stopped(), "The user stopped Fern.");
@@ -158,8 +158,20 @@ pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> 
         launch(command)
     })
     .await?;
+    desktop_ready(health).await
+}
+
+async fn desktop_ready(health: Value) -> Result<bool> {
     if health["fern"].as_str().is_some_and(older) {
-        return Ok(false);
+        if health["protocol"] != crate::local::PROTOCOL {
+            return Ok(false);
+        }
+        let local = crate::local::request("health", json!({})).await?;
+        ensure!(
+            local["fern"] == health["fern"] && local["protocol"] == health["protocol"],
+            "The older daemon does not match this Fern home."
+        );
+        return Ok(true);
     }
     verify(&health).await?;
     Ok(true)
@@ -1109,6 +1121,28 @@ mod startup {
             ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
             "0.9.0"
         );
+        {
+            let mut s = state.lock().unwrap();
+            s.workers = json!([{"status":"waiting","pid":null}]);
+        }
+        let health = ensure_at(&base, 2000, true, launch).await.unwrap();
+        assert_eq!(health["fern"], "0.9.0");
+        let listener = crate::local::listen(&state_dir()).unwrap();
+        let answer = health.clone();
+        let ipc = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut body = vec![0; client.read_u32().await.unwrap() as usize];
+            client.read_exact(&mut body).await.unwrap();
+            let reply = json!({"ok":true,"data":answer}).to_string();
+            client.write_u32(reply.len() as u32).await.unwrap();
+            client.write_all(reply.as_bytes()).await.unwrap();
+        });
+        assert!(
+            desktop_ready(health).await.unwrap(),
+            "open the waiting session"
+        );
+        ipc.await.unwrap();
         assert_eq!(state.lock().unwrap().stops, 1);
         state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
         assert_eq!(

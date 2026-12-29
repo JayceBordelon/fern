@@ -118,6 +118,8 @@ Signing in to Fern is [optional](account.md#sign-in).
 4. Install the new version with the steps above.
 5. Update a standalone `fern` command too. Run `curl -fsSL https://fern-agent.com/install | sh`, or `brew upgrade fern` if it came from Homebrew. On Linux, the app has already replaced the one in `~/.local/bin`.
 
+If a compatible older daemon is still busy, the new window opens its session so you can answer waiting agents.
+
 The [changelog](../CHANGELOG.md) says when an upgrade changes your data.
 
 ### Go back
