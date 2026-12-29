@@ -1225,6 +1225,36 @@ isolated_test!(a_failed_launch_after_a_retry_keeps_the_new_route, async {
     assert_eq!(task["attempt"], 2);
 });
 
+isolated_test!(
+    a_retry_that_fails_before_it_has_a_route_never_takes_the_old_one,
+    async {
+        use std::os::unix::fs::PermissionsExt;
+        repo().await;
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let first = queue(&app, "r", vec![writer("edit")]).await;
+        until(&app, "r", "t1", "state", "done").await;
+        accept(&app, "r", "t1").await;
+        // It works in a folder that is cleaned up before its retry.
+        let mut second = read_only("reject");
+        second["cwd"] = first[0]["workspace"]["path"].clone();
+        queue(&app, "r", vec![second]).await;
+        until(&app, "r", "t2", "state", "failed").await;
+        soon("the end of w2", || app.workers.busy(None) == 0).await;
+        assert_eq!(app.clean_folders("r").await.removed, 1);
+        // The folder comes back at the second try, so the first one never chooses a route.
+        let hook = ".git/hooks/post-checkout";
+        let once = "#!/bin/sh\n[ -f \"$FERN_HOME/hooked\" ] && exit 0\n: > \"$FERN_HOME/hooked\"\nexit 1\n";
+        fs::write(hook, once).unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let retry = json!({"task":"t2","prompt":"hold-for-go","model":"claude-opus-5-5"});
+        lead(&app, "r", "task_retry", retry).await.unwrap();
+        let task = until(&app, "r", "t2", "state", "in_progress").await;
+        assert!(Path::new("hooked").exists());
+        assert_eq!(task["model"], "claude-opus-5-5", "{task}");
+    }
+);
+
 isolated_test!(erasing_a_workspace_removes_child_task_rows, async {
     repo().await;
     let app = open(":memory:").await;

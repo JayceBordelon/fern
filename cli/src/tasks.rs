@@ -2126,9 +2126,10 @@ impl Daemon {
             return Ok(());
         };
         let mut next = current.clone();
-        if let Some(route) = route {
-            next.extra.route = Some(route);
-        }
+        // Without a route of its own it was about to repeat the last one, or it never got to choose.
+        // An earlier attempt can have run on a model that nobody wants any more.
+        let repeated = next.extra.route.take().filter(|_| next.extra.same_route);
+        next.extra.route = route.or(repeated);
         next.reason = Some(reason::LAUNCH_FAILED.into());
         if next.extra.requeued {
             next.attempt += 1;
