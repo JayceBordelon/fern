@@ -25,7 +25,7 @@ export const tables = [
     {rows: [
       ["Pick", "Orchestrator, or the agent that queues a child task", "Names model and effort in its `task_queue` call. It weighs difficulty, model strengths, price, quota left and recent failures. A model you name wins"],
       ["Check and launch", "Daemon", "Client signed in, quota left, effort supported. If not, it refuses with the reason. It never picks another model"],
-      ["After a failure", "Orchestrator", "Sees the recorded cause, model or prompt, at its next pick"],
+      ["After a failure", "Orchestrator", "Sees the agent’s own mistakes at its next pick. A bad brief only shows in Failure history"],
     ]},
   ]},
   {title: "One message", columns: ["Field", "Example", "Meaning"], parts: [

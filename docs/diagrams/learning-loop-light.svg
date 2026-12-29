@@ -1,28 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="440" height="245" viewBox="0 0 380.5 212" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="268" viewBox="0 0 380.5 232" role="img">
 <title>How Heldout uses failures and corrections</title>
-<desc>How Heldout learns. When a task fails or is retried, Heldout records the cause, the model or the prompt. The Orchestrator sees it the next time it picks a model. When you make the same correction on two days, Heldout suggests a note. Once saved, Heldout recalls it as you type.</desc>
-<rect width="380.5" height="212" rx="6" fill="#ffffff"/>
+<desc>How Heldout learns. When a task fails or is retried, Heldout records the cause. The Orchestrator sees an agent's own mistake the next time it picks a model, but a bad brief only shows in Failure history. When you make the same correction on two days, Heldout suggests a note. Once saved, Heldout recalls it as you type.</desc>
+<rect width="380.5" height="232" rx="6" fill="#ffffff"/>
 <g transform="translate(16 16)"><g transform="translate(2.9)" font-family="'Geist Mono Variable', ui-monospace, monospace" font-size="12">
-<path d="M82.8 20V50M82.8 100V150" fill="none" stroke="#7c7c7c" shape-rendering="crispEdges" vector-effect="non-scaling-stroke"/>
+<path d="M82.8 30H93.6M82.8 20V70M82.8 120V170" fill="none" stroke="#7c7c7c" shape-rendering="crispEdges" vector-effect="non-scaling-stroke"/>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#a4322c" viewBox="0 0 256 256" aria-hidden="true" x="76.3" y="3.5"><path d="M208.49,191.51a12,12,0,0,1-17,17L128,145,64.49,208.49a12,12,0,0,1-17-17L111,128,47.51,64.49a12,12,0,0,1,17-17L128,111l63.51-63.52a12,12,0,0,1,17,17L145,128Z"></path></svg>
 <text x="0" y="14.2" textLength="64.8" fill="#5e5e5e">This time</text>
 <text x="93.6" y="14.2" textLength="86.4" fill="#a4322c" font-weight="600">A task fails</text>
 <text x="194.4" y="14.2" textLength="93.6" fill="#5e5e5e">or is retried</text>
-<text x="93.6" y="34.2" textLength="158.4" fill="#5e5e5e">cause: model or prompt</text>
-<path d="M0 4l-3.5-5h7z" transform="translate(82.8 50)" fill="#7c7c7c"/>
-<text x="0" y="54.2" textLength="64.8" fill="#5e5e5e">Next time</text>
-<text x="93.6" y="54.2" textLength="64.8" fill="#1a1a1a" font-weight="500">Next pick</text>
-<text x="172.8" y="54.2" textLength="108" fill="#5e5e5e">by Orchestrator</text>
-<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#1f4e96" viewBox="0 0 256 256" aria-hidden="true" x="76.3" y="83.5"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"></path></svg>
-<text x="0" y="94.2" textLength="64.8" fill="#5e5e5e">This time</text>
-<text x="93.6" y="94.2" textLength="100.8" fill="#1a1a1a" font-weight="500">You correct it</text>
-<text x="208.8" y="94.2" textLength="79.2" fill="#5e5e5e">on two days</text>
-<text x="93.6" y="114.2" textLength="122.4" fill="#5e5e5e">use pnpm, not npm</text>
-<text x="93.6" y="134.2" textLength="72" fill="#5e5e5e">saved note</text>
-<path d="M0 4l-3.5-5h7z" transform="translate(82.8 150)" fill="#7c7c7c"/>
-<text x="0" y="154.2" textLength="64.8" fill="#5e5e5e">Next time</text>
-<text x="93.6" y="154.2" textLength="79.2" fill="#1a1a1a" font-weight="500">Recall note</text>
-<text x="187.2" y="154.2" textLength="79.2" fill="#5e5e5e">as you type</text>
-<text x="93.6" y="174.2" textLength="57.6" fill="#5e5e5e">use pnpm</text>
+<text x="100.8" y="34.2" textLength="64.8" fill="#5e5e5e">bad brief</text>
+<text x="180" y="34.2" textLength="165.6" fill="#5e5e5e">only in Failure history</text>
+<text x="93.6" y="54.2" textLength="108" fill="#5e5e5e">agent's mistake</text>
+<path d="M0 4l-3.5-5h7z" transform="translate(82.8 70)" fill="#7c7c7c"/>
+<text x="0" y="74.2" textLength="64.8" fill="#5e5e5e">Next time</text>
+<text x="93.6" y="74.2" textLength="64.8" fill="#1a1a1a" font-weight="500">Next pick</text>
+<text x="172.8" y="74.2" textLength="108" fill="#5e5e5e">by Orchestrator</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#1f4e96" viewBox="0 0 256 256" aria-hidden="true" x="76.3" y="103.5"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"></path></svg>
+<text x="0" y="114.2" textLength="64.8" fill="#5e5e5e">This time</text>
+<text x="93.6" y="114.2" textLength="100.8" fill="#1a1a1a" font-weight="500">You correct it</text>
+<text x="208.8" y="114.2" textLength="79.2" fill="#5e5e5e">on two days</text>
+<text x="93.6" y="134.2" textLength="122.4" fill="#5e5e5e">use pnpm, not npm</text>
+<text x="93.6" y="154.2" textLength="72" fill="#5e5e5e">saved note</text>
+<path d="M0 4l-3.5-5h7z" transform="translate(82.8 170)" fill="#7c7c7c"/>
+<text x="0" y="174.2" textLength="64.8" fill="#5e5e5e">Next time</text>
+<text x="93.6" y="174.2" textLength="79.2" fill="#1a1a1a" font-weight="500">Recall note</text>
+<text x="187.2" y="174.2" textLength="79.2" fill="#5e5e5e">as you type</text>
+<text x="93.6" y="194.2" textLength="57.6" fill="#5e5e5e">use pnpm</text>
 </g></g>
 </svg>

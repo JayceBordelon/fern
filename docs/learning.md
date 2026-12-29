@@ -7,7 +7,7 @@ Heldout records how each task went and keeps the preferences you save. The Orche
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/learning-loop-dark.svg">
-  <img src="diagrams/learning-loop-light.svg" alt="How Heldout learns. When a task fails or is retried, Heldout records the cause, the model or the prompt. The Orchestrator sees it the next time it picks a model. When you make the same correction on two days, Heldout suggests a note. Once saved, Heldout recalls it as you type." width="440">
+  <img src="diagrams/learning-loop-light.svg" alt="How Heldout learns. When a task fails or is retried, Heldout records the cause. The Orchestrator sees an agent's own mistake the next time it picks a model, but a bad brief only shows in Failure history. When you make the same correction on two days, Heldout suggests a note. Once saved, Heldout recalls it as you type." width="440">
 </picture>
 
 ## Limits
