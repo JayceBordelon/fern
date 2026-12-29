@@ -53,13 +53,17 @@ export async function browser(t, chrome, html, width, height, reduce) {
     "--headless","--disable-background-networking","--disable-sync","--no-first-run","--use-mock-keychain",
     "--allow-file-access-from-files","--user-data-dir="+join(root,"profile"),"--disable-extensions",
     "--remote-debugging-pipe","about:blank"
-  ],{stdio:["ignore","ignore","ignore","pipe","pipe"],env:{...process.env,HOME:root,FERN_HOME:join(root,"fern")}})
+  ],{detached:true,stdio:["ignore","ignore","ignore","pipe","pipe"],env:{...process.env,HOME:root,FERN_HOME:join(root,"fern")}})
   const closed = new Promise(resolve=>child.once("exit",resolve))
   t.after(async()=>{
     child.kill()
     await closed
-    // Chrome helpers can still be writing the profile just after the browser exits.
-    rmSync(root,{force:true,recursive:true,maxRetries:10,retryDelay:100})
+    // Chrome helpers can still write into the profile when the browser has exited, and rmSync does not
+    // look again for a new file. They are in the group that the browser leads.
+    try {
+      for (process.kill(-child.pid,"SIGKILL");;await new Promise(resolve=>setTimeout(resolve,10))) process.kill(-child.pid,0)
+    } catch {}
+    rmSync(root,{force:true,recursive:true})
   })
   let id = 0, sessionId, buffer = ""
   const requests = new Map()
