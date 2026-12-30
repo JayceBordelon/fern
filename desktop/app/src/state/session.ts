@@ -9,7 +9,7 @@ import { pageTimers, type Timers } from "../lib/clock"
 import type { openImage } from "../lib/images"
 import { clientName } from "../lib/models"
 import type { Clock } from "../lib/stream"
-import { product } from "../product"
+import { product, renamed } from "../product"
 import { adopt, adoptRoute } from "./adopt"
 import { Approvals } from "./approvals"
 import { Composer } from "./composer"
@@ -319,7 +319,7 @@ export class Session {
       this.state.patch({ phase: "turn" })
       this.turn = frame.rows.findLast((row): row is TurnRow & { seq?: number } => row.type === "turn") ?? null
     }
-    if (frame.empty) this.receipt(frame.rows.flatMap((row) => (row.type === "note" ? row.text : [])).join(" "))
+    if (frame.empty) this.receipt(renamed(frame.rows.flatMap((row) => (row.type === "note" ? row.text : [])).join(" ")))
     else if (first) this.elsewhere()
     // Text in the window is newer than what the daemon has.
     this.drafts++
@@ -358,7 +358,7 @@ export class Session {
       case "trouble":
         // Without a connection it is the reason why the app no longer tries.
         if (!state.get().online) this.receipt("")
-        this.setTrouble(event.message ? event : null)
+        this.setTrouble(event.message ? { ...event, message: renamed(event.message) } : null)
         break
       case "turn":
         this.turn = event
@@ -393,7 +393,7 @@ export class Session {
         return
       case "note":
         // An empty session shows no rows. What /restart cleaned up comes here.
-        if (state.get().empty) this.receipt(event.text)
+        if (state.get().empty) this.receipt(renamed(event.text))
         conversation.draw(event)
         return
       case "done": {
@@ -434,7 +434,7 @@ export class Session {
         else if (state.get().receipt === tidying) this.receipt("")
         break
       case "notice":
-        this.error(event.message)
+        this.error(renamed(event.message))
         if (event.stopping === false && conversation.running) {
           state.patch({ phase: "turn" })
           this.stopLater = false

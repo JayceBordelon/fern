@@ -1,5 +1,6 @@
 import { ArrowUpLeftIcon, CaretDownIcon, FolderOpenIcon } from "@phosphor-icons/react"
 import { Menu } from "@base-ui/react/menu"
+import { product } from "../product"
 import { Choices } from "../parts/Choices"
 import { folderName } from "../state/session"
 import { useStore } from "../state/use"
@@ -37,9 +38,16 @@ export function Start() {
         <ul role="list">{examples.map((example) => (
           <li key={example}><button type="button" className="fold" onClick={() => take(example)}><ArrowUpLeftIcon />{example}</button></li>
         ))}</ul>
+        <Translated />
       </div>
     </div>
   )
+}
+
+// Rosetta runs the app for Intel on a Mac with Apple silicon.
+function Translated() {
+  const { settings } = useApp(), { shown, problem } = useStore(settings.translated)
+  return shown && <p className="quiet small">{problem || "This is the Intel version of " + product + "."} {!problem && <button type="button" className="link" onClick={() => void settings.downloadNative()}>Get the one for Apple silicon</button>}</p>
 }
 
 // The folder of the job: one from another chat, or any other.

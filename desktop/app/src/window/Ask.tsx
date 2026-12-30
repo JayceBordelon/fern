@@ -1,4 +1,5 @@
 import { QuestionIcon, ShieldIcon } from "@phosphor-icons/react"
+import { renamed } from "../product"
 import { useId, useState, type FormEvent, type ReactNode } from "react"
 import type { Field, QuestionOption } from "../bridge/data"
 import type { Inquiry, Review } from "../state/approvals"
@@ -42,7 +43,7 @@ function Permission({ review: { rows, entry, title, status, fields, question, de
       {asked?.path && <p className="mono asked-line">{asked.path}</p>}
       {asked?.reason && <p className="asked-line">{asked.reason}</p>}
       {fields.map((field) => <Entry key={field.id} field={field} question={question} />)}
-      {asked?.note && <p className="quiet asked-line">{asked.note}</p>}
+      {asked?.note && <p className="quiet asked-line">{renamed(asked.note)}</p>}
       <div className="answers">
         <button className="button main" type="submit" disabled={sending}>{allow}</button>
         {asked?.session && <button type="button" className="button" disabled={sending} aria-describedby={id + "-session"} onClick={decide("session")}>Allow for this session</button>}

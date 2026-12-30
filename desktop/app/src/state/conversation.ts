@@ -13,7 +13,7 @@ import { effortName, family, modelName, type Family } from "../lib/models"
 import { Stream, pageClock, type Clock } from "../lib/stream"
 import { cleanTerminal } from "../lib/text"
 import type { Turn } from "../lib/work"
-import { product } from "../product"
+import { product, renamed } from "../product"
 import type { HandoffResult } from "./handoffs"
 import type { Inquiry } from "./approvals"
 import type { Receipt } from "./recall"
@@ -353,7 +353,7 @@ export class Conversation {
 
   private note(track: Track, text: string) {
     track.lastGroup = null
-    this.push(track, { type: "note", key: this.nextKey("note"), text })
+    this.push(track, { type: "note", key: this.nextKey("note"), text: renamed(text) })
   }
 
   private play(track: Track, row: Row) {

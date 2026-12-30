@@ -316,7 +316,7 @@ test("The list of MCP servers belongs to the running client process", async () =
 
 test("A window that cannot open says why and can try again, and one that waits says for what", async () => {
   const { daemon, state, wait, send, text, sent, said } = await openPage("working", { before: (daemon) => void (daemon.refuse.open = fault("offline", "The Fern daemon did not start.")) })
-  expect(state().blocked).toMatchObject({ message: "The Fern daemon did not start.", offers: [{ label: "Try again" }] })
+  expect(state().blocked).toMatchObject({ message: "The Heldout daemon did not start.", offers: [{ label: "Try again" }] })
   daemon.refuse = {}
   daemon.busy = true
   state().blocked!.offers[0]!.run()
@@ -340,7 +340,7 @@ test.each<[string, (page: Page) => void, string[]]>([
   chat("trouble", { message: "Fern is stopped.", offer: [] })
   type("Go on")
   await wait(1000)
-  expect([state().blocked!.message, state().receipt, opened()]).toEqual(["Fern is stopped.", "", 1])
+  expect([state().blocked!.message, state().receipt, opened()]).toEqual(["Heldout is stopped.", "", 1])
   daemon.down = false
   ask(page)
   await wait()
@@ -522,7 +522,7 @@ test("The conversation shows a command once, however the daemon answers, and a r
   expect([ids.length > 1, new Set(ids).size, entries().filter((entry) => entry instanceof Command).length, text()]).toEqual([true, 1, 1, ""])
   daemon.refuse.command = fault("window", "Only the window of Fern Desktop can run a command.")
   await send("!ls")
-  expect([text(), state().error]).toEqual(["!ls", "Only the window of Fern Desktop can run a command."])
+  expect([text(), state().error]).toEqual(["!ls", "Only the window of Heldout Desktop can run a command."])
 })
 
 test("A handoff keeps its card and then its result, once, until the person sends or dismisses it", async () => {

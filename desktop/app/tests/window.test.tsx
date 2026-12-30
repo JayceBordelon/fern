@@ -209,9 +209,9 @@ test("Each step of a plan says in words how far it is", async () => {
 })
 
 test("An error in one entry leaves the rest of the chat, and one outside of them offers to load the page again", async () => {
-  const { app, session, daemon, texts, all, wait } = await show("finished"), told = vi.spyOn(console, "error").mockImplementation(() => {}), before = all("[role=log] > *").length
+  const { app, session, texts, all, wait } = await show("finished"), told = vi.spyOn(console, "error").mockImplementation(() => {}), before = all("[role=log] > *").length
   // React cannot draw an object, so this entry breaks.
-  daemon.store({ type: "note", text: {} })
+  session.conversation.live.set([...session.conversation.live.get(), { type: "note", key: "bad", text: {} as string }])
   await wait(50)
   expect(texts("[role=log] > *").slice(before)).toEqual(["An error hides this part of the conversation."])
   expect(all("textarea")).toHaveLength(1)
@@ -222,4 +222,11 @@ test("An error in one entry leaves the rest of the chat, and one outside of them
   expect(texts("[role=alert], button")).toEqual(["An error stopped this window. The daemon and the agents keep working.", "Reload"])
   expect(told).toHaveBeenCalled()
   told.mockRestore()
+})
+
+test("On a Mac with Apple silicon, the app for Intel offers the other one", async () => {
+  const { click, bridge, text } = await show("first", { before: (_, bridge) => Object.assign(bridge.answers, { translated: () => true }) })
+  expect(text()).toContain("This is the Intel version of Heldout.")
+  await click("Get the one for Apple silicon")
+  expect(bridge.calls.map(({ name }) => name)).toContain("download_native")
 })

@@ -1,4 +1,5 @@
 // The only module that talks to the Rust shell. Tests hand the app another `Bridge`.
+import { renamed } from "../product"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import type {
@@ -77,7 +78,7 @@ export class BridgeError extends Error {
 
   constructor(reason: unknown) {
     const { message, code, agents } = (typeof reason === "object" && reason ? reason : {}) as Partial<BridgeError>
-    super(String(message ?? reason))
+    super(renamed(String(message ?? reason)))
     this.name = "BridgeError"
     this.code = code
     this.agents = agents
