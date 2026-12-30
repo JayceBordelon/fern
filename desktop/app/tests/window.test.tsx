@@ -116,9 +116,9 @@ test("Right above the message box, a permission takes a click and a question a c
 test("The agents stand beside the chat, and the names in the chat open what is known about their tasks", async () => {
   const { all, click, daemon, wait, text } = await show("working")
   expect(all(".agents li > .unseen").map(({ textContent }) => textContent)).toEqual([
-    "Audit customer data stores: Finished", "Trace request to database routing: Finished", "Region resolver interface: Finished",
-    "Live tenant migration: Needs you", "Regional object storage and presigned URLs: Working, Replay the change log",
-    "Background jobs, webhooks, exports: Working, Replay the change log", "Settings UI and audit log: Queued, waits for Live tenant migration",
+    "Audit customer data stores, Sonnet 5.6: Finished", "Trace request to database routing, Luna 6: Finished", "Region resolver interface, Opus 5.6: Finished",
+    "Live tenant migration, Opus 5.6: Needs you", "Regional object storage and presigned URLs, Sonnet 5.6: Working, Replay the change log",
+    "Background jobs, webhooks, exports, Luna 6: Working, Replay the change log", "Settings UI and audit log, Sonnet 5.6: Queued, waits for Live tenant migration",
   ])
   // They are only watched.
   expect(all(".agents button")).toEqual([])

@@ -6,13 +6,16 @@
   font: var(--small) / var(--line) var(--mono);
 }
 .agents-tree { position: relative; padding-bottom: var(--line); white-space: nowrap }
+.agents-lead { display: flex; gap: 1ch }
+/* The name is cut before the model and the state are. */
 .agent {
-  display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto; grid-auto-rows: var(--line); column-gap: 1ch; height: calc(var(--lines) * var(--line));
+  display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto auto; grid-auto-rows: var(--line); column-gap: 1ch; height: calc(var(--lines) * var(--line));
   padding-right: calc(var(--room) * 1ch + min(var(--room), 1) * 2ch);
 }
 .agent > .printed { grid-column: 2 / -1; color: var(--quiet) }
 /* Lower than the line, so two of them below each other stay apart. */
 .agent > .state { align-self: center; line-height: 16px }
+.agent-model { color: var(--quiet) }
 .agent-name { font-weight: var(--medium) }
 .agent:is([data-state="queued"], [data-state="stopped"], [data-state="finished"]) > .agent-name { color: var(--quiet); font-weight: var(--regular) }
 /* From an agent to those it started, past its second line. */

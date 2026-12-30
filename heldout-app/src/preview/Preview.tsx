@@ -50,7 +50,7 @@ function Desk({ appearance }: { appearance: Store<Appearance> }) {
         <button type="button" onClick={restart}><ArrowCounterClockwiseIcon />Restart</button>
         <button type="button" aria-pressed={slow} onClick={() => playback.slow.set(!slow)}>Half speed</button>
       </header>
-      <div className="frame" data-lights>
+      <div className="frame" data-lights style={{ maxWidth: scene?.width }}>
         <div className="lights" aria-hidden><i /><i /><i /></div>
         <Window key={session.id} app={app} />
       </div>

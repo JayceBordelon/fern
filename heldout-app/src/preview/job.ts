@@ -45,7 +45,7 @@ export class Agent {
   sent = 0
 
   // `parent` started it, if that was not the Orchestrator, and those in `after` have to finish first.
-  constructor(readonly key: string, readonly title: string, readonly parent = "", readonly after: readonly string[] = []) {}
+  constructor(readonly key: string, readonly title: string, readonly parent = "", readonly after: readonly string[] = [], readonly model = "claude-opus-5-6") {}
 }
 
 // How long a message is on its way to whoever gets it.
@@ -184,7 +184,7 @@ export class Job {
     Object.assign(agent, fields)
     const { state, id, title, now, share } = agent, starts = state !== before && ["working", "returned"].includes(state)
     if (now) host.steps[id] = [Math.round(share * 100), 100, now]
-    if (starts) host.row("agent", { agent_id: id, task_id: agent.key, parent_id: this.who(agent.parent)?.id ?? "lead", role: "implementer", model: "claude-opus-5-6", effort: "high", title, access: "full", workspace: "own" })
+    if (starts) host.row("agent", { agent_id: id, task_id: agent.key, parent_id: this.who(agent.parent)?.id ?? "lead", role: "implementer", model: agent.model, effort: "high", title, access: "full", workspace: "own" })
     if (state !== before || fields.criteria) this.show(agent)
     if (starts) host.row("event", { agent_id: id, kind: "agent_start", seq: ++host.seq, ts_ms: host.now() })
     if (state === "failed") host.row("event", { agent_id: id, kind: "agent_end", ok: false, seq: ++host.seq, ts_ms: host.now() })
@@ -196,7 +196,7 @@ export class Job {
     const { host } = this, { key, title, state, id, after, criteria, sent } = agent, over = ["failed", "finished"].includes(state), known = host.tasks.get(key)
     const task: Omit<TaskRow, "run_id"> = {
       ...known, task_id: key, title, state: states[state], position: this.agents.indexOf(agent), claimed_by: id || null, created_by: this.who(agent.parent)?.id ?? "lead",
-      parent_task_id: agent.parent || null, after: [...after], role: "implementer", model: "claude-opus-5-6", effort: "high", workspace: "own", full_access: true,
+      parent_task_id: agent.parent || null, after: [...after], role: "implementer", model: agent.model, effort: "high", workspace: "own", full_access: true,
       created_ms: known?.created_ms ?? host.now(), finished_ms: over ? host.now() : null, attempt: sent + 1,
       rubric: agent.parent ? null : {
         state: state === "finished" ? "accepted" : state === "reported" ? "grading" : "open", passed: criteria.filter(({ result }) => result === "pass").length, total: criteria.length,

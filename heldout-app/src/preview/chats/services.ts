@@ -41,29 +41,29 @@ const kept = "Signed with OpenSSL 1.1, and 5 of 5 test servers accept it."
 const old = "Keep the announced times", fresh = "Announce the new times"
 
 const list: Service[] = [
-  { key: "accounts", title: "Accounts", tests: 214, start: 1.4, slow: 0.6 },
-  { key: "billing", title: "Billing", tests: 388, start: 2.1, slow: 0.7 },
-  { key: "catalog", title: "Catalog", tests: 96, start: 0.9, slow: 0.8 },
+  { key: "accounts", title: "Accounts", model: "claude-sonnet-5-6", tests: 214, start: 1.4, slow: 0.6 },
+  { key: "billing", title: "Billing", model: "gpt-6.3-astra", tests: 388, start: 2.1, slow: 0.7 },
+  { key: "catalog", title: "Catalog", model: "gpt-6-luna", tests: 96, start: 0.9, slow: 0.8 },
   {
-    key: "exports", title: "Exports", tests: 74, start: 1.1, slow: 0.9,
+    key: "exports", title: "Exports", model: "claude-sonnet-5-6", tests: 74, start: 1.1, slow: 0.9,
     returned: {
       says: "**Exports** goes back, 2 of 3 checks pass. On Node 24, the download of a large file ends too early.", pause: 4,
       steps: [{ says: "Reading zip.js", takes: 2 }, { says: "Editing zip.js", takes: 3 }, { says: "Running 74 tests", takes: 3 }],
     },
   },
-  { key: "fraud", title: "Fraud checks", tests: 301, start: 2.4, slow: 3.4 },
+  { key: "fraud", title: "Fraud checks", model: "gpt-6.3-astra", tests: 301, start: 2.4, slow: 3.4 },
   { key: "gateway", title: "Gateway", tests: 188, start: 0.8, slow: 1.5, starts: { key: "tokens", steps: [{ says: "Running 188 tests", takes: 3 }] } },
-  { key: "health", title: "Health", tests: 41, start: 0.4, after: ["gateway"] },
-  { key: "images", title: "Image resizer", tests: 63, start: 1.9, slow: 1.3, starts: { key: "native", steps: [{ says: "Running 63 tests", takes: 3 }] } },
+  { key: "health", title: "Health", model: "gpt-6-luna", tests: 41, start: 0.4, after: ["gateway"] },
+  { key: "images", title: "Image resizer", model: "gemini-4-neon", tests: 63, start: 1.9, slow: 1.3, starts: { key: "native", steps: [{ says: "Running 63 tests", takes: 3 }] } },
 ]
 
 const helpers: Task[] = [
   {
-    key: "native", title: "Native build", parent: "images", delay: 0.2, checks: [], accepted: "",
+    key: "native", title: "Native build", model: "gemini-4-neon", parent: "images", delay: 0.2, checks: [], accepted: "",
     steps: [{ says: "Trying sharp 0.33", takes: 4 }, { says: "Editing package.json", takes: 3 }, { says: "Comparing 200 pictures", takes: 5 }],
   },
   {
-    key: "tokens", title: "Token test", parent: "gateway", delay: 0.2, checks: [], accepted: "",
+    key: "tokens", title: "Token test", model: "claude-sonnet-5-6", parent: "gateway", delay: 0.2, checks: [], accepted: "",
     steps: [{ says: "Writing the test", takes: 5 }, { says: "Running the test", takes: 5 }],
   },
 ]

@@ -24,6 +24,8 @@ export interface Member {
   after: readonly string[]
   state: AgentState
   title: string
+  // The short name of its model, or nothing if that is not known.
+  model: string
   // What it does right now.
   now: string
   // How much of its work is done, from 0 to 1. Nobody knows it before the agent has said so.
@@ -49,7 +51,7 @@ function doing({ state, status, asked, step, say }: Node) {
 function memberOf(node: Node, asking: ReadonlySet<string>): Member {
   const [done = 0, total = 0] = node.progress?.split("/").map(Number) ?? []
   return {
-    key: node.key, parent: node.parent?.key ?? lead, after: node.task?.after ?? [], state: stateOf(node, asking), title: node.title,
+    key: node.key, parent: node.parent?.key ?? lead, after: node.task?.after ?? [], state: stateOf(node, asking), title: node.title, model: node.runs,
     now: doing(node), share: node.state === "reported" ? 1 : total ? done / total : undefined,
   }
 }

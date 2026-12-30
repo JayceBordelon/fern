@@ -30,6 +30,8 @@ export interface Node {
   grade?: Grade
   family: Family | "pending"
   model: string
+  // Its own model, or nothing as long as nobody has said which one that is.
+  runs: string
   // Reached through Antigravity.
   via: boolean
   // How its model and effort were chosen.
@@ -69,7 +71,7 @@ export interface OutlineView {
 const identity = (model?: string, harness?: string) => {
   const known: Node["family"] = model ? family(model) : "pending"
   return {
-    family: known, model: modelName(model) || "No model chosen",
+    family: known, model: modelName(model) || "No model chosen", runs: modelName(model),
     via: !!model?.startsWith("agy:") || (harness === "agy" && known !== "gemini"),
   }
 }
