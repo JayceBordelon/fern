@@ -90,13 +90,19 @@ pub(crate) fn apply(
     // All rows come first, because each one that is done leaves the query.
     for (workspace, mut note) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
         let row = note.id;
-        let same = |file: &Note| file.at == note.at && (file.id == row || file.text == note.text);
+        let project = projects.get(&workspace).cloned();
+        let project = project.unwrap_or_else(|| Project::new("folder", None, &[&workspace]));
+        let same = |file: &Note| {
+            let home = file.place.project.as_deref();
+            file.at == note.at
+                && (file.id == row || file.text == note.text)
+                && file.everywhere == note.everywhere
+                && home.is_none_or(|home| project.holds(home))
+        };
         if !notes.iter().any(same) {
             if notes.iter().any(|file| file.id == row) {
                 note.id = files::next_id(&notes, note.at);
             }
-            let project = projects.get(&workspace).cloned();
-            let project = project.unwrap_or_else(|| Project::new("folder", None, &[&workspace]));
             folder.save(&mut note, &project)?;
             notes.push(note);
         }

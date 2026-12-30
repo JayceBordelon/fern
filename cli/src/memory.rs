@@ -30,6 +30,8 @@ use suggest::{Quote, Suggestion};
 /// Notes in one scope, and quotes in one workspace.
 const NOTES: usize = 100;
 const QUOTES: i64 = 200;
+/// The longest name of an author, in characters.
+const AUTHOR: usize = 100;
 /// Corrections read from one message, and the longest sentence worth keeping.
 const PER_MESSAGE: usize = 5;
 const QUOTE_LENGTH: usize = 240;
@@ -420,7 +422,8 @@ impl Memory<'_> {
         note.claims = claims::read(&note.text);
         note.everywhere = string(request, "scope")? == Some("everywhere");
         let author = string(request, "author")?.context("memory: a model needs its name")?;
-        note.author = Some(one_line(author)?.chars().take(100).collect());
+        let author: String = author.chars().take(AUTHOR).collect();
+        note.author = Some(named(&author)?);
         let notes = self.notes();
         if let Some(twin) = notes.iter().find(|peer| peer.repeats(&note)) {
             return Ok(json!({"item": twin.show(), "known": true}));
@@ -730,6 +733,14 @@ fn check(text: &str) -> Result<()> {
     ensure!(!claims::secret(text), SECRET);
     ensure!(recall::fits(text), LONG);
     Ok(())
+}
+
+/// Who saved a note, which a model reads beside it. Anybody can write that into a file too.
+fn named(author: &str) -> Result<String> {
+    let author = one_line(author)?;
+    ensure!(!claims::grants(&author), PERMISSION);
+    ensure!(!claims::secret(&author), SECRET);
+    Ok(author)
 }
 
 /// One line of visible text. Control characters and direction marks could disguise what gets sent.

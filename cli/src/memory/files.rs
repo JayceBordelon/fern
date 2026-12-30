@@ -3,7 +3,7 @@
 //!
 //! Every folder and file below the root is opened relative to its parent and never through a link, and
 //! no name comes from a request. So nothing outside the root is read or written.
-use super::{NOTES, Note, check, one_line};
+use super::{AUTHOR, NOTES, Note, check, named, one_line};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, NaiveDate, SecondsFormat};
 use rustix::{
@@ -258,7 +258,7 @@ impl Folder {
         private(&dir)?;
         // A crash can leave these, and nobody else writes now.
         for (name, _) in entries(&dir) {
-            if name.starts_with(TEMP) {
+            if unfinished(&name) {
                 unlinkat(&dir, name.as_str(), AtFlags::empty())?;
             }
         }
@@ -358,6 +358,12 @@ fn slug(text: &str) -> String {
 fn names(stem: &str) -> impl Iterator<Item = String> {
     let more = (2..).map(move |n| format!("{stem}-{n}.md"));
     std::iter::once(format!("{stem}.md")).chain(more)
+}
+
+/// Whether `put` made this name for a file that is not done yet. Any other belongs to the user.
+fn unfinished(name: &str) -> bool {
+    let id = name.strip_prefix(TEMP).unwrap_or_default();
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn below(parent: impl AsFd, name: &str) -> Result<OwnedFd> {
@@ -514,8 +520,8 @@ fn parse(text: &str, at: i64) -> Result<Note> {
                 "created" => created = Some(moment(key, &value)?),
                 "updated" => updated = Some(moment(key, &value)?),
                 "author" => {
-                    let author = one_line(&value)?;
-                    ensure!(author.chars().count() <= 100, "\"author\" is too long.");
+                    let author = named(&value)?;
+                    ensure!(author.chars().count() <= AUTHOR, "\"author\" is too long.");
                     note.author = Some(author).filter(|name| !matches!(&**name, "" | "user"));
                 }
                 "always" => note.always = flag()?,
