@@ -1,11 +1,10 @@
 // Every screen in every state, with an address of its own. The start page lists them, and tests/screens.test.ts opens each one.
-import type { CommandRow, ViewRequest } from "@app/bridge/data"
+import type { CommandRow } from "@app/bridge/data"
 import type { Log, Printout } from "@app/state/screens"
 import { Store } from "@app/state/store"
 import { strays } from "../chats/release"
 import type { Session } from "../session"
 import type { Trouble } from "./clients"
-import { projects } from "./documents"
 import { never, refuse, type Options } from "./made"
 
 export interface Scene {
@@ -43,8 +42,6 @@ const log = (state: string, label: string, list: Log, options?: Options, clicks?
 // Somebody comes back from the browser after a while, or nobody does.
 const google = "Continue with Google", soon = 4000, nobody = Infinity
 const welcome = (state: string, label: string, signedOut: number | string, ...clicks: readonly string[]): Scene => ({ state, label, options: { signedOut, first: true }, clicks })
-const file = (state: string, label: string, request?: ViewRequest, options?: Options, clicks?: readonly string[]): Scene =>
-  ({ state, label, play: ({ app: { screens } }) => screens.open("viewer", request), ...(options ? { options } : {}), ...(clicks ? { clicks } : {}) })
 
 const passed = (n: number) => ` \u001b[32m✓\u001b[39m tests/queue/${["claim", "retry", "dead", "listen", "switch"][n % 5]}.test.ts > case ${n + 1} ${(n * 7) % 43 + 2} ms`
 const failing = `$ vitest run
@@ -71,8 +68,6 @@ const printout = (state: string, label: string, row: Partial<CommandRow>, live =
   }
   next()
 } })
-
-const changed = "src/queue/claim.ts"
 
 const step = { id: "f1", text: "Then write down how to switch back, step by step.", status: "queued" }
 const pictures = { id: "f2", text: "The dashboard looks like this now. Is the drop at noon the switch?", images: 2, status: "queued" }
@@ -141,26 +136,9 @@ export const places: readonly { screen: string; label: string; scenes: readonly 
     change("record", "No briefing, open", { switches: { why: "Its weekly limit is used up until Friday, 9:00." } }, ...now, line + "record by Heldout"),
     change("failed", "It cannot start", { switches: { reason: "Its limit is used up until 18:00." }, waiting: { hold: "busy", items: [step] }, busy: false }, ...now),
   ] },
-  { screen: "viewer", label: "Files", scenes: [
-    file("", "Changes of the agents"), file("projects", "Changes in several projects", undefined, { answers: { code_files: () => projects } }), file("live", "A change arrives", { path: changed, agent: "w2", view: "diff" }, { live: true }), file("no-changes", "No changes yet", undefined, { empty: true }),
-    file("code", "Code", { path: changed, agent: "w2" }), file("lines", "Marked lines", { path: changed, agent: "w2", line: 31, endLine: 38 }), file("long", "4,000 lines", { path: "src/queue/events.ts", line: 2600 }),
-    file("wide", "In the whole window", { path: changed, agent: "w2" }, {}, ["Use the whole window"]),
-    file("markdown", "Markdown", { path: "docs/queue.md" }), file("html", "HTML", { path: "coverage/index.html" }), file("svg", "SVG", { path: "docs/queue.svg" }), file("image", "Image", { path: "bench/latency.png" }),
-    file("audio", "Audio", { path: "sounds/done.wav" }), file("video", "Video", { path: "bench/replay.webm" }), file("pdf", "PDF", { path: "docs/switch-over.pdf" }), file("font", "Font", { path: "fonts/GeistMono.woff2" }),
-    file("notebook", "Notebook", { path: "bench/latency.ipynb" }), file("table", "Table", { path: "bench/claims.csv" }), file("json", "JSON", { path: "package.json" }), file("archive", "Archive", { path: "release/queue.tar.gz" }), file("document", "Document", { path: "docs/brief.docx" }),
-    file("too-large", "Too large", { path: "dumps/redis.rdb" }), file("binary", "Binary", { path: "dumps/state.bin" }), file("private", "Private", { path: ".env" }), file("removed", "Removed", { path: "src/queue/old.ts" }),
-    file("loading", "Loading", { path: changed, agent: "w2", view: "diff" }, { answers: { view_load: never } }), file("error", "Error", { path: changed }, { answers: { view_load: refuse(silent) } }),
-    { state: "offer", label: "The Orchestrator offers a file", play: ({ app }) => {
-      void app.viewer.open({ path: "docs/queue.md" }).then(() => app.viewer.suggest({ path: "docs/switch-over.pdf" }))
-    } },
-    { state: "offer-writing", label: "The same while the user writes", options: { writing: true }, play: ({ app }) => void app.viewer.suggest({ path: "docs/switch-over.pdf" }) },
-    { state: "link", label: "Open a link?", play: ({ app }) => {
-      void app.viewer.open({ path: "docs/queue.md" })
-      app.follow("https://example.com/queue")
-    } },
-  ] },
   { screen: "output", label: "Output of a command", scenes: [
     printout("", "Failed", { code: 1, output: failing }), printout("running", "Running", { status: "running", code: null }, true), printout("empty", "No output", { command: "git diff --quiet" }),
     printout("cut", "Cut off", { output: failing, cut: 184_220, file: "~/.heldout/runs/r1/output/c1.txt" }), printout("stopped", "Stopped", { command: "pnpm bench --workers 512", status: "stopped", code: null, output: "Starting 512 workers\nclaimed 1000 jobs\n" }),
+    { state: "link", label: "Open a link?", play: ({ app }) => app.follow("https://example.com/queue") },
   ] },
 ]

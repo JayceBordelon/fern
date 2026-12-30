@@ -54,11 +54,6 @@ export const Problem = ({ text, children }: { text: string; children?: ReactNode
   <div className="problem" role="alert"><Sign state="failed" /><span>{text}</span>{children}</div>
 )
 
-// Says something, with what can be done about it.
-export const Strip = ({ text, children }: { text: string; children: ReactNode }) => (
-  <div className="strip"><p>{text}</p><span className="strip-end">{children}</span></div>
-)
-
 // Text with commands in it, which stand between backticks.
 export const Ticks = ({ text }: { text: string }) => placed(text.split("`")).map(({ item, place }) => (place % 2 ? <code key={place}>{item}</code> : item))
 

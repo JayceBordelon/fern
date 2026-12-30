@@ -20,8 +20,6 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-base64 = "0.22"
-flate2 = "1"
 libc = "0.2"
 heldout = { path = "../../cli" }
 rfd = "0.15"

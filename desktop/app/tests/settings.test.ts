@@ -237,7 +237,7 @@ describe("Connections", () => {
 test("Diffs load for the calls in view and follow changes in the folder of the Orchestrator", async () => {
   const { timers, pass } = handClock(), bridge = new FakeBridge(), edits = new Edits(bridge, timers)
   let text = "@@ -1 +1 @@\n-a\n+b\n"
-  bridge.answers.code_preview = () => text
+  bridge.answers.code_diff = () => text
   edits.reset("r")
   const a = edits.watch("/work/a.rs"), again = edits.watch("/work/a.rs"), b = edits.watch("b.rs")
   await tick()
@@ -256,7 +256,7 @@ test("Diffs load for the calls in view and follow changes in the folder of the O
   pass(100)
   await tick()
   expect([bridge.calls.length, a.edit.get() === drawn]).toEqual([4, false])
-  bridge.answers.code_preview = () => Promise.reject("Gone.")
+  bridge.answers.code_diff = () => Promise.reject("Gone.")
   edits.change()
   pass(100)
   await tick()

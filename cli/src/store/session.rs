@@ -41,7 +41,7 @@ pub(crate) struct Session {
     pub draft: String,
     /// Works without the tools for agents.
     pub solo: bool,
-    /// The workspace before the first message, for the diff viewer: a commit and the untracked files.
+    /// The workspace before the first message, for the diffs below its edits: a commit and the untracked files.
     pub base: Option<String>,
     pub untracked: Untracked,
     /// Those elsewhere in its repository, named from the root. None if nobody looked.

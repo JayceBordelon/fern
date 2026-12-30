@@ -1,7 +1,7 @@
 // What the window and the Rust shell say to each other. `tauri.ts` carries it, and tests hand the app another `Bridge`.
 import type {
-  AgentFailures, AgentMessage, Awake, ChangedFiles, ChatInfo, ClientStatus, Connections, DockIcon, Document, Failure, Harness, Impact, LedgerBody,
-  LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, StoredChat, ViewRequest,
+  AgentFailures, AgentMessage, Awake, ChatInfo, ClientStatus, Connections, DockIcon, Failure, Harness, Impact, LedgerBody,
+  LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, StoredChat,
 } from "./data"
 
 type Reply<Args, Result> = { args: Args; result: Result }
@@ -19,10 +19,11 @@ export interface Commands {
   session: Reply<{ body: SessionBody }, SessionResult>
   follow: Reply<{ run: string }, null>
   choose_workspace: Reply<undefined, string | null>
-  view_load: Reply<{ request: ViewRequest }, Document>
-  view_reveal: Reply<{ request: ViewRequest; browser: boolean }, null>
-  code_files: Reply<{ run: string; author: string | null }, ChangedFiles[]>
-  code_preview: Reply<{ run: string; author: string; path: string; side: "diff" | "file" | "base" }, string>
+  // What the Orchestrator has changed in a file.
+  code_diff: Reply<{ run: string; path: string }, string>
+  has_zed: Reply<undefined, boolean>
+  // Opens the folder of the author without a path. `quiet` leaves the focus to this window.
+  open_in_zed: Reply<{ run: string; author: string; path: string | null; line: number | null; quiet: boolean }, null>
   local_data: Reply<
     { workspace: string; area: "ledger"; body: LedgerBody } | { workspace: string; area: "memory"; body: MemoryBody },
     LocalResult

@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 mod copy;
 mod folder;
-pub(crate) use folder::{Crew, Folder, clean, delete, folders, repository, restore, worktree};
+pub(crate) use folder::{Crew, Folder, clean, delete, folders, restore, worktree};
 use folder::{garbage, put_back};
 
 const MARKER: &str = ".heldout-run";
@@ -1027,7 +1027,7 @@ mod tests {
                 },
                 "The agent resumed",
             ),
-            ("needed", 2, |_| bail!("Open in the viewer."), "Open in"),
+            ("needed", 2, |_| bail!("Task t2 needs it."), "Task t2"),
             (
                 "stuck",
                 1,

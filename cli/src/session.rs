@@ -334,11 +334,10 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
     let mut save = time::interval(Duration::from_secs(1));
     save.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     loop {
-        // Without a window nobody finishes an edit or looks at a worktree.
+        // Without a window nobody finishes an edit.
         if hub.windows.is_empty() {
             hub.editing.clear();
             hub.leave_join();
-            app.view_folder(None);
         }
         hub.flow().await;
         hub.mark();
@@ -747,12 +746,6 @@ impl Hub {
             "handoff" => self.handoff(&body).await,
             "route" => self.route(&body).await,
             "switch" => self.switch(&body).await,
-            "viewing" => {
-                let agent = body["agent"].as_str();
-                self.app
-                    .view_folder(agent.map(|agent| (&*self.session.run, agent)));
-                Ok(json!({}))
-            }
             "draft" => {
                 // An older one can arrive last, because each request has its own connection.
                 let number = body["number"].as_u64().unwrap_or(self.drafted + 1);
@@ -1108,8 +1101,7 @@ impl Hub {
             if kind == "usage" {
                 turn.empty = !used;
             }
-            let work =
-                "item delta plan approval questions view_request handoff_request steered included";
+            let work = "item delta plan approval questions handoff_request steered included";
             if kind == "usage" && used || work.split(' ').any(|k| k == kind) {
                 turn.again = None;
             }
@@ -1189,7 +1181,7 @@ impl Hub {
                     self.tell(event);
                 }
             }
-            "stopping" | "notice" | "view_request" => self.tell(event),
+            "stopping" | "notice" => self.tell(event),
             "interrupt_failed" => {
                 if let Some(turn) = &mut self.turn {
                     turn.stopping = false;

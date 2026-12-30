@@ -281,19 +281,6 @@ export interface SessionFrame extends Route {
   more: boolean
 }
 
-export interface ViewRequest {
-  run?: string
-  agent?: string
-  path?: string
-  // The path starts at the root of the repository, and not where the chat or the agent did.
-  rooted?: boolean
-  view?: "file" | "diff" | "render"
-  title?: string
-  line?: number
-  endLine?: number
-  hunk?: number
-}
-
 // A chat that the daemon holds: the open one, and those that /restart closed.
 export interface StoredChat {
   run: string
@@ -324,7 +311,6 @@ export type SessionEvent =
   | { type: "stopping" }
   | { type: "compaction"; state: string }
   | { type: "notice"; message: string; stopping?: boolean; approval?: boolean }
-  | { type: "view_request"; request?: ViewRequest | null; replay?: boolean }
 
 export interface Grant {
   text: string
@@ -514,40 +500,6 @@ export interface Awake {
   note?: string | null
 }
 
-export interface ChangedFiles {
-  // The folder of the repository, with as much of its path as tells it from the others. Its authors follow each other.
-  project: string
-  author: string
-  files: Record<string, string>
-  notice?: string | null
-  removed?: boolean
-}
-
-// A file as the viewer shows it. Which fields are there depends on the kind.
-export interface Document {
-  kind: string
-  title?: string
-  // From the root of the repository.
-  path?: string
-  // Leads from there to the folder where the chat or the agent started, as in "web/".
-  start?: string
-  agent?: string
-  reveal?: boolean
-  text?: string
-  encoding?: string
-  clipped?: boolean
-  size?: number
-  data?: string
-  hex?: string
-  type?: string
-  notice?: string
-  total?: number
-  partial?: boolean
-  // The rows of a spreadsheet.
-  rows?: string[][]
-  entries?: [name: string, size: number][]
-}
-
 export interface MemorySource {
   kind: string
   // The client and model that saved it, when kind is model.
@@ -687,5 +639,4 @@ export type SessionBody =
   | { op: "remove" | "again" | "split"; id: string }
   // `ids` starts a join, `text` takes the result as the message `id`, and `cancel` leaves the messages as they are.
   | { op: "join"; ids?: string[]; id?: string; text?: string; cancel?: boolean }
-  | { op: "viewing"; agent: string | null }
   | { op: "handoff"; request: number; client?: Harness | null; action: "approve" | "decline" | "stop" | "dismiss" }

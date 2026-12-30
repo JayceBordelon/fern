@@ -7,7 +7,7 @@ Rules and non-obvious details for coding agents working on Heldout.
 State a fact only in its home and link to it elsewhere.
 
 - `docs/index.md`: install, first run
-- `docs/app.md`: chat, agents, viewer, Settings
+- `docs/app.md`: chat, agents, Zed, Settings
 - `docs/learning.md`: what Heldout learns
 - `docs/how-it-works.md`: architecture
 - `docs/messages.md`: messages, events, client protocol

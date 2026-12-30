@@ -1,8 +1,7 @@
-// A file or the output of a command. It stands beside the chat, or in its place where it needs the room.
+// The output of a command. It stands beside the chat, or in its place where it needs the room.
 import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon } from "@phosphor-icons/react"
 import { useLayoutEffect, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react"
 import { saved } from "../../state/store"
-import { mac } from "../../lib/keys"
 import { IconButton } from "../../parts/Button"
 import { Close, Frame } from "./Frame"
 import { useRoom } from "./hooks"
@@ -13,7 +12,7 @@ interface PaneProps {
   beside: boolean
   inert: boolean
   wide: boolean
-  // What stands in the bar, before the buttons that every pane has.
+  // What stands in the bar, before the buttons.
   bar: ReactNode
   onWiden: () => void
   onClose: () => void
@@ -27,7 +26,7 @@ export function Pane({ label, beside, inert, wide, bar, onWiden, onClose, childr
       <>
         {bar}
         <span className="bar-end">
-          {room && <IconButton label={wide ? "Beside the chat" : "Use the whole window"} keys={mac ? "⇧⌘\\" : "Ctrl+Shift+\\"} icon={wide ? ArrowsInSimpleIcon : ArrowsOutSimpleIcon} tabIndex={0} onClick={onWiden} />}
+          {room && <IconButton label={wide ? "Beside the chat" : "Use the whole window"} icon={wide ? ArrowsInSimpleIcon : ArrowsOutSimpleIcon} tabIndex={0} onClick={onWiden} />}
           <Close alone={beside} onClick={onClose} />
         </span>
       </>

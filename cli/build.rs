@@ -25,7 +25,6 @@ fn prompt_version() {
         "prompts/worker.txt",
         "prompts/tools.json",
         "prompts/tools-orchestrator.json",
-        "prompts/show-tool.json",
         "prompts/handoff-tool.json",
         "defaults/roles.default.json",
     ] {

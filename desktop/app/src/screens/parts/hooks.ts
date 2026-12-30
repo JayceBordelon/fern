@@ -34,9 +34,9 @@ function focusFoot(app: App) {
   if (document.activeElement === document.body) document.querySelector<HTMLElement>(".sign-in, .earlier > button")?.focus({ focusVisible: false })
 }
 
-// What opens takes the focus, unless it opened by itself and `asked` is 0. Once it goes away with the focus in it, the focus is
+// What opens takes the focus. Once it goes away with the focus in it, the focus is
 // back where it was. By then the chat can be reached again.
-export function useEntrance(node: RefObject<HTMLElement | null>, asked = 1) {
+export function useEntrance(node: RefObject<HTMLElement | null>) {
   const app = useApp(), [before] = useState(() => document.activeElement)
   useEffect(() => () => {
     if (document.activeElement !== document.body) return
@@ -45,14 +45,8 @@ export function useEntrance(node: RefObject<HTMLElement | null>, asked = 1) {
   }, [app, before])
   useEffect(() => {
     // The keys scroll it at once. A ring around all of it would only say that something opened.
-    if (asked) node.current?.focus({ focusVisible: false })
-  }, [node, asked])
-}
-
-// What the window calls whoever changed a file.
-export function useNames() {
-  const names = useStore(useApp().agents.names)
-  return (agent: string) => (agent === "lead" ? "Orchestrator" : names[agent]?.title ?? agent)
+    node.current?.focus({ focusVisible: false })
+  }, [node])
 }
 
 // A field that opens takes the focus, and its text goes on at the end.

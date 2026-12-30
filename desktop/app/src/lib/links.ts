@@ -1,9 +1,8 @@
 // Which links in a reply may do something. Everything else stays text.
-export interface FileRequest { path: string, line?: number, endLine?: number }
+export interface FileRequest { path: string, line?: number }
 export interface Link { href: string, title: string, label: string, external: boolean }
 
-// Keep link labels and viewer coordinates in agreement. Rust verifies the resolved path,
-// including relative links from a rendered Markdown file.
+// The label of a link and the line that opens come from the same place. The shell checks the path.
 function fileReference(href: string) {
   const decoded = decodeURIComponent(href)
   const path = /^file:\/\/\//i.test(href) ? decoded.slice(7) : decoded
@@ -16,16 +15,11 @@ function fileReference(href: string) {
   return { name, line, end, column }
 }
 
-export function viewerLink(href: string, from = ""): FileRequest | undefined {
+export function fileLink(href: string): FileRequest | undefined {
   try {
     const file = fileReference(href)
     if (!file) return
-    const { name, line, end } = file
-    const folder = name.startsWith("/") ? "" : from.slice(0, from.lastIndexOf("/") + 1)
-    const request: FileRequest = { path: folder + name }
-    if (line) request.line = +line
-    if (end) request.endLine = +end
-    return request
+    return file.line ? { path: file.name, line: +file.line } : { path: file.name }
   } catch {
     return
   }

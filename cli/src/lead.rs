@@ -10,7 +10,6 @@ pub(crate) use agy::called as agy_called;
 pub(crate) use permissions::{identifier, unseen};
 pub(crate) use stderr::Tail;
 mod progress;
-mod show;
 mod stderr;
 mod stream;
 #[cfg(test)]
@@ -931,9 +930,6 @@ async fn conversation(
                                 write(&mut out,reply).await?;
                             }
                             if method=="item/fileChange/patchUpdated"{continue;}
-                            if method=="item/completed" && !stop && !stopping {
-                                show::completed(&p["item"],emit);
-                            }
                             if method=="item/completed" && p["item"]["server"]=="heldout" && p["item"]["tool"]=="handoff" && !stop && !stopping {
                                 emit(json!({"type":"handoff_request","source":msg}));
                             }

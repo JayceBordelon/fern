@@ -158,9 +158,6 @@ fn heldout_request(request: &Value) -> bool {
     let Some(tool) = request["tool_name"].as_str() else {
         return false;
     };
-    if tool == crate::view::TOOL {
-        return crate::view::acknowledge(&request["input"]).is_ok();
-    }
     if tool == crate::handoff::TOOL {
         return crate::handoff::acknowledge(&request["input"]).is_ok();
     }
@@ -591,7 +588,6 @@ pub(super) async fn drive(
         let mut unconfirmed = None;
         let mut progress = progress::Progress::default();
         let mut quiet = progress::Quiet::new();
-        let mut shown = show::Calls::default();
         let mut claude = claude::Decoder::default();
         let mut agy = agy::Decoder::default();
         let mut pending = HashMap::<u64, Value>::new();
@@ -753,9 +749,6 @@ pub(super) async fn drive(
                             emit(json!({"type":"notice","approval":true,"message":"Heldout declined a Claude permission request because it cannot show its full scope."}));
                         }
                         continue;
-                    }
-                    if !awaiting && !background && interrupt.is_none() {
-                        shown.observe(driver,session.as_deref(),&row,emit);
                     }
                     if (driver=="claude" && row["type"]=="assistant" && row["message"]["content"].as_array().is_some_and(|a|a.iter().any(|b|b["name"]==crate::handoff::TOOL)))
                         || (driver=="agy" && agy::main(session.as_deref(),&row) && agy::called(&row,"handoff").is_some()) {
@@ -1226,7 +1219,6 @@ mod tests {
             "mcp__heldout_extra__worker_send",
             "mcp__mail__send",
             crate::handoff::TOOL,
-            crate::view::TOOL,
         ] {
             assert!(!heldout_request(&request(tool)));
         }

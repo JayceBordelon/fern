@@ -114,39 +114,6 @@ pub async fn session(body: Value) -> Result<Value, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{chat::CLOSED, code::viewer::view_load};
-    use tauri::{Manager, async_runtime::block_on};
-
-    #[test]
-    fn the_viewer_opens_files_only_for_the_session_in_the_window() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = dir.path().canonicalize().unwrap();
-        std::fs::write(workspace.join("plan.md"), "# Plan").unwrap();
-        let app = tauri::test::mock_app();
-        app.manage(Chat::default());
-        app.manage(Code::default());
-        let load = |run: &str, path: &str, view: Option<&str>| {
-            let request = json!({"run":run,"path":path,"view":view});
-            let request = serde_json::from_value(request).unwrap();
-            block_on(view_load(app.state(), app.state(), request))
-        };
-        assert_eq!(load("r1", "plan.md", None), Err(CLOSED.into()));
-
-        let opened = json!({"type":"session","run":"r1","workspace":workspace});
-        *block_on(app.state::<Chat>().shown.lock()) = Shown::of(&opened);
-        assert_eq!(load("r2", "plan.md", None), Err(CLOSED.into()));
-        assert!(load("r1", "gone.md", None).is_err());
-        let page = load("r1", "plan.md", None).unwrap();
-        assert_eq!(
-            (&page["kind"], &page["agent"]),
-            (&json!("markdown"), &json!("lead"))
-        );
-        let source = load("r1", "plan.md", Some("file")).unwrap();
-        assert_eq!(
-            (&source["kind"], &source["text"]),
-            (&json!("source"), &json!("# Plan"))
-        );
-    }
 
     #[test]
     fn the_failure_history_gets_a_code_for_each_failure_and_no_text() {

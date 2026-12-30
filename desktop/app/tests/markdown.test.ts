@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 import { Markdown, Node, type Child } from "../src/lib/markdown"
-import { parseLink, viewerLink } from "../src/lib/links"
+import { fileLink, parseLink } from "../src/lib/links"
 import { lineText } from "../src/lib/highlight"
 
 type Tree = string | (string | undefined | number | boolean | Tree)[]
@@ -84,12 +84,12 @@ test("Malformed destinations and unsupported schemes never become links", () => 
   expect(tree(render(raw))).toEqual(["root", ["p", raw]])
 })
 
-test("Links resolve relative to their document and preserve line ranges", () => {
-  expect(viewerLink("src/a.ts:17:2")).toEqual({ path: "src/a.ts", line: 17 })
-  expect(viewerLink("file:///a%20b.js#L3-L5", "guide/a.md")).toEqual({ path: "/a b.js", line: 3, endLine: 5 })
-  expect(viewerLink("../a.md:3-9", "docs/start.md")).toEqual({ path: "docs/../a.md", line: 3, endLine: 9 })
+test("Links to files lead to their path and first line", () => {
+  expect(fileLink("src/a.ts:17:2")).toEqual({ path: "src/a.ts", line: 17 })
+  expect(fileLink("file:///a%20b.js#L3-L5")).toEqual({ path: "/a b.js", line: 3 })
+  expect(fileLink("../-n")).toEqual({ path: "../-n" })
   for (const bad of ["https://example.org", "file://remote/x", "//example.org/x", "x%00", "%", "a#L2-L1", "javascript:run()"]) {
-    expect(viewerLink(bad), bad).toBeUndefined()
+    expect(fileLink(bad), bad).toBeUndefined()
   }
 })
 

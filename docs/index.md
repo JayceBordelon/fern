@@ -105,7 +105,7 @@ To build the app yourself on either system, follow the [local builds](../desktop
 1. Open Heldout and [sign in](account.md#sign-in) with Google.
 2. Type what you want. **Settings** picks the model and effort.
 3. Press **Enter** and choose the folder to work in.
-4. Watch the agents on the left and open their changes in the viewer.
+4. Watch the agents on the left, and read their changes in [Zed](app.md#zed).
 
 Heldout keeps [one chat open](app.md#one-open-chat), so closing the window loses nothing.
 
@@ -137,7 +137,7 @@ Your settings and history [stay on your computer](config.md#where-things-live). 
 ## Guides
 
 - [How Heldout learns](learning.md): what it remembers and how to undo it.
-- [The app](app.md): the chat, approvals, agents, viewer and Settings.
+- [The app](app.md): the chat, approvals, agents, Zed and Settings.
 - [How it works](https://heldout.app/docs/how-it-works/): an interactive diagram of the processes.
 - [Tasks and models](multi-model.md): tasks, acceptance, model choice and file access.
 - [Agent messages](messages.md): questions, delivery and the client protocol.

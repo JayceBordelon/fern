@@ -56,7 +56,6 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 |---|---|---|
 | `tools.json` | Orchestrator and agent tools | `prompts.rs` |
 | `tools-orchestrator.json` | What only the Orchestrator gets, put over `tools.json` by name: everything about grading | `prompts.rs` |
-| `show-tool.json` | `show`, app only | `view.rs` |
 | `handoff-tool.json` | `handoff`, app only | `handoff.rs` |
 
 ## Handoffs

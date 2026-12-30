@@ -47,12 +47,13 @@ export const tables = [
       ["Agent tree", "`lib/tree.ts` `lib/outline.ts` `lib/flights.ts`", "`grow` `outline` `Flights`"],
       ["Conversation", "`state/conversation.ts` `lib/stream.ts`", "`Conversation` `Stream`"],
       ["User questions", "`state/questions.ts`", "`Questions`"],
-      ["Viewer", "`state/viewer.ts` `screens/viewer`", "`Viewer`"],
+      ["Zed", "`state/editor.ts`", "`Editor`"],
     ]},
     {folder: "desktop/src-tauri/src", rows: [
       ["Session client", "`session.rs`", "`session_open` `session`"],
       ["Agent events", "`live.rs`", "`follow` `roster`"],
-      ["Viewer", "`code.rs` `code/viewer.rs` `code/preview.rs`", "`code_files` `view_load`"],
+      ["Zed", "`code/zed.rs`", "`open_in_zed`"],
+      ["Diff below an edit", "`code.rs` `code/git.rs`", "`code_diff`"],
     ]},
     {folder: "cli/src", rows: [
       ["Session", "`session.rs` `store/session.rs`", "`run` `call` `session_write`"],

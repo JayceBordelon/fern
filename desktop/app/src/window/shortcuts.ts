@@ -24,14 +24,15 @@ function find(app: App, event: KeyboardEvent): (() => void) | undefined {
   // Nothing leads around a question.
   if (altKey || document.querySelector(".confirm")) return
   // An open menu or dialog has its own use for Escape.
-  if (key === "escape" && !shiftKey && !document.querySelector(".popup:not(.tip, .offer)")) return back(app, repeat)
+  if (key === "escape" && !shiftKey && !document.querySelector(".popup:not(.tip)")) return back(app, repeat)
   // Nor around the first start.
   if (screens.welcome.get()) return
   // Ctrl on both systems, as in a terminal.
   if (key === "o" && ctrlKey && !metaKey && !shiftKey) return () => (chats.reading.get()?.conversation ?? session.conversation).expand()
   if (mac ? !metaKey || ctrlKey : !ctrlKey) return
-  if (event.code === "Backslash") return repeat ? nothing : shiftKey ? screens.widen : screens.toggle
   if (shiftKey) return
+  // An earlier chat has no folder here.
+  if (event.code === "Backslash") return repeat || chats.reading.get() || !session.state.get().workspace ? nothing : () => void app.editor.open()
   if (key === "j") return () => {
     app.questions.reply()
     app.showChat()

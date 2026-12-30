@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 const HOUR: i64 = 3_600_000;
 
 pub(super) struct Folders {
-    /// The run and the agent whose folder the viewer shows.
-    shown: std::sync::Mutex<Option<(String, String)>>,
     /// The runs that a `/restart` closed. Their Orchestrator can still be connected for a moment.
     closed: std::sync::Mutex<HashSet<String>>,
     /// When each folder that stayed was last looked at. Held while one folder is cleaned up.
@@ -21,7 +19,6 @@ pub(super) struct Folders {
 impl Folders {
     pub(super) fn new() -> Self {
         Self {
-            shown: std::sync::Mutex::default(),
             closed: std::sync::Mutex::default(),
             looked: Mutex::default(),
             since: now_ms(),
@@ -81,11 +78,6 @@ impl Crew for Daemon {
         if let Some(agent) = self.workers.busy_in(dir) {
             anyhow::bail!("{agent} is not finished or has unread messages.");
         }
-        let shown = self.folders.shown.lock().unwrap().clone();
-        ensure!(
-            shown.is_none_or(|(r, agent)| r != run || agent != id),
-            "Open in the viewer."
-        );
         let tasks = self.store.tasks(None).await;
         let tasks = tasks.context("The task queue could not be read.")?;
         let lead = self.led(run) && !self.folders.closed.lock().unwrap().contains(run);
@@ -103,15 +95,8 @@ impl Crew for Daemon {
 }
 
 impl Daemon {
-    /// Tells which agent's folder the viewer shows now, if any.
-    pub(crate) fn view_folder(&self, folder: Option<(&str, &str)>) {
-        *self.folders.shown.lock().unwrap() =
-            folder.map(|(run, agent)| (run.to_owned(), agent.to_owned()));
-    }
-
-    /// After a `/restart` nobody looks at the folders of this run or grades its work.
+    /// After a `/restart` nobody grades the work of this run.
     pub(crate) fn leave_folders(&self, run: &str) {
-        self.view_folder(None);
         self.folders.closed.lock().unwrap().insert(run.to_owned());
     }
 

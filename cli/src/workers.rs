@@ -506,13 +506,7 @@ impl Workers {
             .unwrap()
             .values()
             .filter(|w| w.run == run && w.apart())
-            .map(|w| {
-                let mut row = w.location();
-                row["source"] = json!(w.source);
-                // The viewer compares the branch there when the folder is gone.
-                row["repo"] = json!(workspace::repository(std::path::Path::new(&w.cwd)));
-                (w.id.clone(), row)
-            })
+            .map(|w| (w.id.clone(), w.location()))
             .collect()
     }
 
@@ -2499,7 +2493,7 @@ mod tests {
         }
         assert_eq!(
             local::request("worktrees", json!({"run":"r"})).await?,
-            json!({"w2":{"path":"/runs/r/w2","branch":"heldout/r/w2","base":"original","source":"/project","repo":null}})
+            json!({"w2":{"path":"/runs/r/w2","branch":"heldout/r/w2","base":"original"}})
         );
         // An agent can queue tasks from its own folder, which is no project of the user.
         for (cwd, source) in [

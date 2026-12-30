@@ -107,7 +107,7 @@ pub(crate) fn offered(caller: Caller) -> Vec<Value> {
         _ => !agent,
     });
     if desktop {
-        tools.extend([crate::handoff::tool(), crate::view::tool()]);
+        tools.push(crate::handoff::tool());
     }
     tools
 }

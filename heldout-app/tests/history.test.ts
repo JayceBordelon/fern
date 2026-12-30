@@ -111,16 +111,6 @@ test("Earlier chats have their first message, folder and time, and one opens to 
   expect(asked()).toBeGreaterThan(before)
 })
 
-test("A file that covers the chat makes room for an earlier one, and the focus is there", async () => {
-  const { act, app, click, focused, layers, screens, sleep, texts } = await enter()
-  await act(() => app.viewer.open({ path: "docs/queue.md" }, true))
-  act(() => screens.open("history", { list: "chats" }))
-  await sleep(60)
-  click(texts(".earlier-chat")[0] ?? "")
-  await sleep(30)
-  expect([layers(), focused()]).toEqual([[], "Back to the open chat"])
-})
-
 test("Without earlier chats the list says so, and without an answer it says why and asks again", async () => {
   const none = await inside("chats", { empty: true })
   expect([none.texts(".screen .none"), none.all(".earlier-chat")]).toEqual([["No earlier chats."], []])

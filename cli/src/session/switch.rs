@@ -48,8 +48,7 @@ fn name(session: &Session) -> String {
 /// Whether this event shows that the model works.
 fn works(event: &Value) -> bool {
     match event["type"].as_str().unwrap_or_default() {
-        "item" | "delta" | "plan" | "approval" | "questions" | "view_request"
-        | "handoff_request" => true,
+        "item" | "delta" | "plan" | "approval" | "questions" | "handoff_request" => true,
         "progress" => matches!(event["phase"].as_str(), Some("thinking" | "writing")),
         "usage" => event["input"].as_i64() > Some(0) || event["output"].as_i64() > Some(0),
         "done" => event["status"] == "completed",

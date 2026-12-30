@@ -887,7 +887,7 @@ async fn a_turn_goes_on_without_a_window_and_the_next_window_shows_all_of_it() {
     let seqs: Vec<_> = window.rows().iter().map(|r| r["seq"].as_i64()).collect();
     assert_eq!(seqs, (1..=7).map(Some).collect::<Vec<_>>());
 
-    // The diff viewer compares with the workspace from before the first message.
+    // The diff below an edit compares with the workspace from before the first message.
     let run = window.first["run"].as_str().unwrap().to_owned();
     let trees = home.local(json!({"area":"worktrees","run":run}));
     let lead = &trees["data"]["lead"];

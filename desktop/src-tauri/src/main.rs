@@ -39,31 +39,21 @@ async fn recent_failures() -> serde_json::Value {
     diagnostics::recent().await
 }
 
-// The policy covers frames too. The viewer writes an HTML page into one and shows a PDF in
-// another, each from bytes it already holds.
 fn navigable(url: &tauri::Url) -> bool {
     url.scheme() == "tauri" && url.host_str() == Some("localhost")
-        || url.as_str() == "about:srcdoc"
-        || url.as_str().starts_with("data:application/pdf;base64,")
         || cfg!(dev) && url.scheme() == "http" && url.host_str() == Some("localhost")
 }
 
 #[test]
-fn only_the_app_and_its_own_previews_can_load() {
+fn only_the_app_can_load() {
     let open = |url: &str| navigable(&url.parse().unwrap());
-    for good in [
-        "tauri://localhost/index.html",
-        "about:srcdoc",
-        "data:application/pdf;base64,JVBERi0=",
-    ] {
-        assert!(open(good), "{good}");
-    }
+    assert!(open("tauri://localhost/index.html"));
     for bad in [
         "https://example.org",
         "tauri://other/index.html",
         "about:blank",
+        "about:srcdoc",
         "data:text/html,hi",
-        "data:application/pdfx;base64,a",
         "file:///etc/hosts",
         "blob:tauri://localhost/1",
         "http://localhost:1420/",
@@ -136,10 +126,9 @@ fn main() {
             translated::translated,
             translated::download_native,
             follow,
-            code::viewer::view_load,
-            code::viewer::view_reveal,
-            code::code_files,
-            code::code_preview,
+            code::code_diff,
+            code::zed::has_zed,
+            code::zed::open_in_zed,
             history::local_data,
             history::open_notes,
             history::discover_connections,
