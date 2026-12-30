@@ -7,7 +7,7 @@ import type { Viewer } from "./viewer"
 // One takes the place of another, so it is always a single step back to the chat.
 export const pages = [["settings", "Settings"], ["personalization", "Personalization"], ["history", "History"], ["connections", "Connections"]] as const
 export type Page = (typeof pages)[number][0]
-export type Log = "events" | "failures"
+export type Log = "events" | "failures" | "chats"
 
 // A command and what it prints. The store is the one of its row in the conversation.
 export interface Printout {

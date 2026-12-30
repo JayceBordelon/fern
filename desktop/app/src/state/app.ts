@@ -1,5 +1,6 @@
 // Puts the stores together. The screens get one `App` and read everything from it.
 import type { Bridge } from "../bridge/bridge"
+import type { StoredChat } from "../bridge/data"
 import type { openImage } from "../lib/images"
 import { parseLink, viewerLink } from "../lib/links"
 import { pageTimers, type Timers } from "../lib/clock"
@@ -49,14 +50,14 @@ export class App {
   readonly chats: Chats
   readonly screens: Screens
   readonly appearance: Store<Appearance>
-  // Search. Once it is closed, the focus is back where it was. Once it is left, the focus belongs to what opens instead.
-  readonly search = new Store<"closed" | "open" | "left">("closed")
   readonly confirmation = new Store<Confirmation | null>(null)
   private readonly bridge: Bridge
+  private readonly narrow: () => boolean
   private run = ""
 
   constructor({ bridge, hidden = () => document.hidden, narrow = () => innerWidth < 960, openImage, clock = pageClock, timers = pageTimers, appearance = new Store("dark") }: AppOptions) {
     this.bridge = bridge
+    this.narrow = narrow
     this.appearance = appearance
     this.account = new Account(bridge)
     this.clients = new Clients(bridge)
@@ -94,7 +95,7 @@ export class App {
     state.subscribe(() => {
       const { phase, model, driver, effort, run, online, empty } = state.get(), now = [run, online, empty].join()
       this.agents.setLead({ state: phase ? "working" : "idle", model, harness: driver, effort })
-      // The first message names the chat, and a new one puts the last one among the earlier ones.
+      // The first message names the chat, and starting over puts it among the earlier ones.
       if (now === known || !online) return
       known = now
       void this.chats.refresh()
@@ -105,7 +106,7 @@ export class App {
     }
     for (const store of [conversation.past, conversation.live, conversation.older]) store.subscribe(turns)
     this.session.open = (place) => {
-      if (place === "chat") this.newChat()
+      if (place === "restart") this.startOver()
       else if (place === "attach" || place === "model") this.session.composer.field?.[place]()
       else this.screens.open(place === "tools" ? "connections" : place)
     }
@@ -122,7 +123,6 @@ export class App {
     const first = !chats.length
     if (first && !welcome.get()) {
       this.screens.leave()
-      this.search.set("closed")
       this.confirmation.set(null)
     }
     welcome.set(first)
@@ -162,8 +162,15 @@ export class App {
     this.focusField()
   }
 
-  // The daemon holds one open chat, so a new one closes it. What still runs ends with it, and the user has to say so.
-  readonly newChat = () => {
+  // An earlier chat, to be read. A file that has the place of the chat would cover it.
+  readonly read = (chat: StoredChat) => {
+    this.screens.leave()
+    if (this.narrow() || this.viewer.state.get().wide) this.viewer.close()
+    void this.chats.open(chat)
+  }
+
+  // The daemon holds one open chat, so starting over closes it. What still runs ends with it, and the user has to say so.
+  readonly startOver = () => {
     const { session, agents } = this, { run, empty, phase, commands } = session.state.get()
     this.showChat()
     if (!run || empty) return
@@ -174,7 +181,7 @@ export class App {
     ].filter(Boolean)
     if (!work.length) return void session.restart()
     const what = new Intl.ListFormat("en").format(work as string[])
-    this.ask("Stop the work and start a new chat?", "This ends " + what + ". What agents have changed on disk is kept.", "Stop and start a new chat", () => session.restart(true))
+    this.ask("Stop the work and start over?", "This ends " + what + ". What agents have changed on disk is kept.", "Stop and start over", () => session.restart(true))
   }
 
   // The window goes to the background or closes, so what only it knows must not get lost.

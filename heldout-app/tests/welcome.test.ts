@@ -38,10 +38,10 @@ test("A sign-in that fails says why, and can start again", async () => {
 
 test("Nothing leads around the first start, and Escape only ends a sign-in that waits", async () => {
   const { app, says, click, press, sleep, layers } = await first(Infinity), { run } = app.session.state.get()
-  for (const key of ["k", "n", ","]) press(key, { ctrlKey: true })
+  press(",", { ctrlKey: true })
   press("Escape")
   await sleep(30)
-  expect([all(".palette"), layers(), app.session.state.get().run, !!one(".sign-in").closest("[inert]"), says()]).toEqual([[], [], run, true, ["", google]])
+  expect([layers(), app.session.state.get().run, !!one(".sign-in").closest("[inert]"), says()]).toEqual([[], run, true, ["", google]])
   click(google)
   press("Escape")
   await sleep(0)

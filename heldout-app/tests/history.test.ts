@@ -84,3 +84,52 @@ test.each([
   await sleep(30)
   expect(texts(".screen [role=alert]")).toEqual([])
 })
+
+test("Earlier chats have their first message, folder and time, and one opens to be read and leads back", async () => {
+  const { all, app, click, focused, host, layers, one, press, sleep, texts } = await inside("chats"), { calls } = host, asked = () => calls.filter(({ op }) => op === "chats").length
+  const rows = texts(".earlier-chat"), title = "The nightly export of all invoices has not finished since Tuesday. Find out why and fix it."
+  expect(rows).toHaveLength(6)
+  expect(rows.find((row) => row.startsWith(title))).toMatch(/web-dashboard · [A-Z][a-z]{2} \d{1,2}$/)
+  // The open one is not among them.
+  expect(rows.some((row) => row.startsWith(app.chats.list.get()?.find((chat) => chat.closed_ms === null)?.title ?? "-"))).toBe(false)
+  const chat = all(".earlier-chat").find(({ textContent }) => textContent.startsWith(title))
+  if (!chat) throw new Error("The chat is not in the list")
+  click(chat.textContent)
+  await sleep(30)
+  expect([layers(), texts(".chat h1"), focused()]).toEqual([[], [title], "Back to the open chat"])
+  press("Escape")
+  await sleep(30)
+  expect([layers(), document.activeElement]).toEqual([[], one("textarea")])
+  // It asks again whenever it opens. StrictMode does so twice.
+  const before = asked()
+  press(",", { ctrlKey: true })
+  await sleep(30)
+  click("History")
+  await sleep(30)
+  click("Earlier chats")
+  await sleep(30)
+  expect(asked()).toBeGreaterThan(before)
+})
+
+test("A file that covers the chat makes room for an earlier one, and the focus is there", async () => {
+  const { act, app, click, focused, layers, screens, sleep, texts } = await enter()
+  await act(() => app.viewer.open({ path: "docs/queue.md" }, true))
+  act(() => screens.open("history", { list: "chats" }))
+  await sleep(60)
+  click(texts(".earlier-chat")[0] ?? "")
+  await sleep(30)
+  expect([layers(), focused()]).toEqual([[], "Back to the open chat"])
+})
+
+test("Without earlier chats the list says so, and without an answer it says why and asks again", async () => {
+  const none = await inside("chats", { empty: true })
+  expect([none.texts(".screen .none"), none.all(".earlier-chat")]).toEqual([["No earlier chats."], []])
+  const { app, click, focused, host, sleep, texts } = none
+  host.refuse["chats"] = { message: "The daemon does not answer." }
+  await none.act(() => app.chats.refresh())
+  expect([texts(".screen [role=alert]"), texts(".screen .none")]).toEqual([["The daemon does not answer.Try again"], []])
+  host.refuse = {}
+  click("Try again")
+  await sleep(30)
+  expect([texts(".screen [role=alert]"), texts(".screen .none"), focused()]).toEqual([[], ["No earlier chats."], "History"])
+})

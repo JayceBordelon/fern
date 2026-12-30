@@ -1,3 +1,4 @@
+.veil { position: fixed; z-index: 20; inset: 0; background: var(--veil) }
 .confirm { position: fixed; z-index: 21; top: 24vh; left: 50%; width: min(440px, calc(100vw - 48px)); max-height: 70vh; padding: var(--space-xl); overflow-y: auto; transform: translateX(-50%) }
 .confirm-title { font-size: var(--body); line-height: var(--body-line); font-weight: var(--strong); overflow-wrap: anywhere }
 .confirm-text { margin-top: var(--space-s); color: var(--quiet); overflow-wrap: anywhere }

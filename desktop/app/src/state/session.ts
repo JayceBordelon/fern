@@ -99,7 +99,7 @@ interface Delivery {
   answer: QuotedAnswer | null
 }
 
-// How long stopping may take before the daemon is asked for a new chat all the same.
+// How long stopping may take before the daemon is asked to start over all the same.
 const patience = 10_000
 const wait = (timers: Timers, ms: number) => new Promise<void>((done) => void timers.later(ms, done))
 const codeOf = (reason: unknown) => (reason as { code?: string } | undefined)?.code
@@ -120,7 +120,7 @@ export interface SessionOptions {
   timers?: Timers
 }
 
-export type Place = "attach" | "model" | "settings" | "tools" | "chat"
+export type Place = "attach" | "model" | "settings" | "tools" | "restart"
 
 export class Session {
   readonly state = new Store<SessionState>(initial)
@@ -137,7 +137,7 @@ export class Session {
   readonly correcting = new Store<Correction | null>(null)
   // What was in the message field before a correction took its place.
   private aside = ""
-  // Set by the app: opens the file picker, the menu with the models, a screen or a new chat.
+  // Set by the app: opens the file picker, the menu with the models or a screen, or starts over.
   open: (place: Place) => void = () => {}
 
   private catalog: Model[] = []
@@ -188,7 +188,7 @@ export class Session {
       attach: { title: "Attach an image", run: () => this.open("attach") },
       settings: { title: "Open Settings", run: () => this.open("settings") },
       model: { title: "Choose the model and effort", run: () => this.open("model") },
-      restart: { title: "Start a new chat with an empty context", run: () => this.open("chat"), whole: true },
+      restart: { title: "Start over with an empty context", run: () => this.open("restart"), whole: true },
       tools: { title: "Open Connections", run: () => this.open("tools") },
       transcript: { title: "Expand or collapse tool calls", run: () => this.conversation.expand() },
     }, () => this.state.get().online, () => this.typed())
@@ -316,7 +316,7 @@ export class Session {
 
   private elsewhere() {
     const { workspace } = this.state.get()
-    if (this.asked && this.asked !== workspace) this.receipt("This session runs in " + workspace + ". Start a new chat to change the folder.")
+    if (this.asked && this.asked !== workspace) this.receipt("This session runs in " + workspace + ". Run /restart to change the folder.")
   }
 
   // Everything on the page comes from here and from the events that follow.
@@ -544,7 +544,7 @@ export class Session {
     const { refused, trouble } = this, held = refused ?? trouble
     if (!held) return this.state.patch({ blocked: null })
     const replace = { label: "Restart " + clientName(this.state.get().driver, product), run: () => void this.replace() }
-    const restart = { label: "Start a new chat", run: () => this.open("chat") }
+    const restart = { label: "Start over", run: () => this.open("restart") }
     this.state.patch({
       blocked: {
         message: held.message,
@@ -938,7 +938,7 @@ export class Session {
   }
 
   // Takes back what waits, so that nothing follows, and stops the turn, the commands and a handoff. The daemon says in the
-  // events when they have ended. If one does not, it refuses the new chat and names it.
+  // events when they have ended. If one does not, it refuses to start over and names it.
   private async end() {
     const { handoffs, queue, state, timers } = this
     for (const { id } of queue.state.get().rows) await queue.remove(id)

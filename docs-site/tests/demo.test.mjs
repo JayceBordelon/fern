@@ -206,9 +206,10 @@ test("the demo leaves the focus and the keys to the page",() => visit("/",{width
   await page.evaluate('document.querySelector(".primary").focus()')
   await key("Tab",9)
   assert.equal(await focus(),"Pause the demo")
-  // The app opens its Search with this key.
-  await key("k",75,4)
-  assert.equal(await page.evaluate('!!document.querySelector("iframe").contentDocument.querySelector("[role=dialog]")'),false)
+  // The app opens Settings with this key, which is Ctrl or Cmd by system, and loads them first.
+  for (const modifiers of [2,4]) await key(",",188,modifiers)
+  await page.evaluate("new Promise(done => setTimeout(done,500))")
+  assert.equal(await page.evaluate('!!document.querySelector("iframe").contentDocument.querySelector(".screen")'),false)
   await key("Tab",9)
   assert.equal(await focus(),"Privacy")
 }))

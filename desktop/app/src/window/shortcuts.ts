@@ -32,19 +32,11 @@ function find(app: App, event: KeyboardEvent): (() => void) | undefined {
   if (mac ? !metaKey || ctrlKey : !ctrlKey) return
   if (event.code === "Backslash") return repeat ? nothing : shiftKey ? screens.widen : screens.toggle
   if (shiftKey) return
-  if (key === "k") return () => app.search.set(app.search.get() === "open" ? "closed" : "open")
-  if (key === "n") return () => {
-    app.search.set("left")
-    app.newChat()
-  }
   if (key === "j") return () => {
     app.questions.reply()
     app.showChat()
   }
-  if (key === ",") return () => {
-    app.search.set("left")
-    screens.open("settings")
-  }
+  if (key === ",") return () => screens.open("settings")
   return
 }
 

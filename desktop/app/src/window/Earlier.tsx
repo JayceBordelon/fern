@@ -1,4 +1,5 @@
 import { useRef, useState } from "react"
+import { Button } from "../parts/Button"
 import { useStore } from "../state/use"
 import type { Reading } from "../state/chats"
 import type { Follower } from "../state/follow"
@@ -11,7 +12,7 @@ const day = (at: number) => new Date(at).toLocaleDateString("en-US", { month: "l
 // The daemon deletes a closed chat after this time.
 const kept = 30 * 24 * 60 * 60 * 1000
 
-// A chat that a new one has closed. It can only be read.
+// A chat that /restart has closed. It can only be read.
 export function Earlier({ reading: { chat, conversation, problem } }: { reading: Reading }) {
   const app = useApp(), [follower, setFollower] = useState<Follower | null>(null), foot = useRef<HTMLDivElement>(null)
   const { waiting, more } = useStore(conversation.older), closed = chat.closed_ms ?? chat.at_ms
@@ -25,7 +26,7 @@ export function Earlier({ reading: { chat, conversation, problem } }: { reading:
             <div className="status mono"><span role="status" className="quiet cut">{problem || (waiting || more ? "Loading older messages as you scroll up" : "")}</span>{follower && <Newest follower={follower} />}</div>
             <div className="earlier">
               <p className="quiet">This chat was closed on {day(closed)} and can only be read. It is deleted after {day(closed + kept)}.</p>
-              <button type="button" className="button main" ref={focus} onClick={app.chats.close}>Back to the open chat</button>
+              <Button className="button main" ref={focus} onClick={app.chats.close}>Back to the open chat</Button>
             </div>
           </div>
         </div>

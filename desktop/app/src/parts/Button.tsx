@@ -39,7 +39,7 @@ export function IconButton({ label, keys, icon: Icon, side = "bottom", className
 }
 
 // A control in the bar at the top. It shows its label where there is room. Its name can say more.
-// WebKit focuses a clicked button only if it has a `tabIndex`. Without one, the focus is lost when Search closes.
+// WebKit focuses a clicked button only if it has a `tabIndex`. Without one, the focus is lost when Settings closes.
 export function BarButton({ label, name = label, keys, icon: Icon, children, ...rest }: Labeled & { name?: string }) {
   return (
     <Tip label={name} keys={keys} side="bottom">

@@ -1,6 +1,6 @@
 // Every screen in every state, with an address of its own. The start page lists them, and tests/screens.test.ts opens each one.
 import type { CommandRow, ViewRequest } from "@app/bridge/data"
-import type { Printout } from "@app/state/screens"
+import type { Log, Printout } from "@app/state/screens"
 import { Store } from "@app/state/store"
 import { strays } from "../chats/release"
 import type { Session } from "../session"
@@ -24,8 +24,8 @@ export interface Scene {
 }
 
 const silent = "The daemon does not answer."
-const waits: Options = { answers: { awake: never, results: never, dock_icon: never, local_data: never, recent_failures: never, agent_failures: never } }
-const refuses: Options = { answers: { awake: refuse(silent), results: refuse(silent), local_data: refuse(silent), recent_failures: refuse(silent), agent_failures: refuse("Could not count the failures.") } }
+const waits: Options = { chats: never, answers: { awake: never, results: never, dock_icon: never, local_data: never, recent_failures: never, agent_failures: never } }
+const refuses: Options = { chats: refuse(silent), answers: { awake: refuse(silent), results: refuse(silent), local_data: refuse(silent), recent_failures: refuse(silent), agent_failures: refuse("Could not count the failures.") } }
 
 type Waits = NonNullable<Options["waiting"]>
 type Name = "settings" | "personalization"
@@ -38,7 +38,7 @@ const connections = (state: string, label: string, options: Options = {}): Scene
   for (const harness of ["claude", "codex", "agy"] as const) void session.connections.check(harness)
 } })
 const trouble = (state: Trouble, label: string) => connections(state, label, { trouble: state })
-const log = (state: string, label: string, list: "events" | "failures", options?: Options, clicks?: readonly string[]): Scene =>
+const log = (state: string, label: string, list: Log, options?: Options, clicks?: readonly string[]): Scene =>
   ({ state, label, play: ({ app: { screens } }) => screens.open("history", { list }), ...(options ? { options } : {}), ...(clicks ? { clicks } : {}) })
 // Somebody comes back from the browser after a while, or nobody does.
 const google = "Continue with Google", soon = 4000, nobody = Infinity
@@ -118,6 +118,7 @@ export const places: readonly { screen: string; label: string; scenes: readonly 
     log("", "Event log", "events"), log("empty", "Event log, empty", "events", { empty: true }), log("loading", "Event log, loading", "events", waits), log("error", "Event log, error", "events", refuses),
     log("delete", "Delete the events?", "events", {}, ["Delete…"]), log("failures", "Failure history", "failures"), log("no-failures", "Failure history, empty", "failures", { empty: true }),
     log("failures-loading", "Failure history, loading", "failures", waits), log("failures-error", "Failure history, error", "failures", refuses),
+    log("chats", "Earlier chats", "chats"), log("no-chats", "Earlier chats, empty", "chats", { empty: true }), log("chats-loading", "Earlier chats, loading", "chats", waits), log("chats-error", "Earlier chats, error", "chats", refuses),
   ] },
   { screen: "connections", label: "Connections", scenes: [
     connections("", "Usual"),

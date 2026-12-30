@@ -14,7 +14,7 @@ export interface Session {
   ready: Promise<void>
 }
 
-// What it starts with: a chat, or none for a new one, and the earlier ones.
+// What it starts with: a chat, or none for an empty one, and the earlier ones.
 export interface Start {
   chat: Chat | null
   earlier: readonly Chat[]

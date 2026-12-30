@@ -3,7 +3,7 @@ title: The app
 description: The chat, the agents, the viewer and Settings in the desktop app.
 ---
 
-The desktop app is one window: the chat with the Orchestrator in the middle, its agents on the left while they work and files on the right. It is dark unless you choose another appearance in Search or [Settings](#settings).
+The desktop app is one window: the chat with the Orchestrator in the middle, its agents on the left while they work and files on the right. It is dark unless you choose another appearance in [Settings](#settings).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/app-window-dark.svg">
@@ -15,10 +15,10 @@ The desktop app is one window: the chat with the Orchestrator in the middle, its
 - Heldout keeps one chat open. The daemon runs the Orchestrator and saves the conversation on this computer, so closing the window stops nothing.
 - Opening Heldout again shows the conversation. A second launch brings the open window forward.
 - The folder is fixed from the first message. The effort can change between turns, and [another model](#change-the-model) can take over at any time.
-- **New chat** and `/restart` close it and open an empty one with the same folder, client, model, effort and draft.
-- **Search** lists the open chat and the closed ones, by the first message in each. A closed chat opens to be read, and nothing can be sent in it. Heldout deletes it 30 days after it was closed.
-- While a turn, a handoff or [a command](#run-a-command) runs, a message waits or an agent or task is unfinished, Heldout says what a new chat would end and asks first. A task the Orchestrator claimed itself is cancelled without asking. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
-- A new chat also [removes the worktrees](multi-model.md#worktree-cleanup) of finished agents at once, unless something would be lost. It keeps the branches and says why a worktree stayed.
+- `/restart` closes it and opens an empty one with the same folder, client, model, effort and draft.
+- **Settings > History > Earlier chats** lists the closed ones, each with its first message, its folder and when it was last used. A closed chat opens to be read, and nothing can be sent in it. **Back to the open chat** or **Escape** leaves it. Heldout deletes it 30 days after it was closed.
+- While a turn, a handoff or [a command](#run-a-command) runs, a message waits or an agent or task is unfinished, Heldout says what `/restart` would end and asks first. A task the Orchestrator claimed itself is cancelled without asking. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
+- `/restart` also [removes the worktrees](multi-model.md#worktree-cleanup) of finished agents at once, unless something would be lost. It keeps the branches and says why a worktree stayed.
 - A daemon restart ends the running reply and unfinished agents, and the Orchestrator waits for your next message. See [what a restart does](messages.md#after-a-restart).
 - If the client no longer has its session, the next turn starts a new one, and the chat says that it does not know the earlier messages.
 - If the folder is gone, Heldout asks you to restore it or run `/restart`.
@@ -109,8 +109,6 @@ Agents cannot start a command this way. See [who can start one](account.md#who-c
 | Stop the reply and send now | Cmd+Enter | Ctrl+Enter |
 | Stop running commands, then the reply unless an approval or a question is open | Escape | Escape |
 | Run a [shell command](#run-a-command) | ! at the start | ! at the start |
-| Search chats and actions | Cmd+K | Ctrl+K |
-| New chat | Cmd+N | Ctrl+N |
 | Settings | Cmd+, | Ctrl+, |
 | Show or hide the viewer | Cmd+\ | Ctrl+\ |
 | Expand or restore the viewer | Cmd+Shift+\ | Ctrl+Shift+\ |
@@ -176,7 +174,7 @@ The viewer on the right shows files and diffs, read only. In a narrow window it 
 - The Orchestrator opens important files itself, one at a time: a critical change, a finished page or something you must judge. Ask it to open anything else.
 - It never replaces what you're reading. While you read a file, or type where the viewer would cover your message, it only offers the next one with **Show**.
 - Switch with **Diff** and **File**, or **Render** and **Source**. Back and forward return to earlier views.
-- Select the name of an agent in the chat and choose **View changes** to see what it changed. **Files and changes** in Search has the changes of everybody.
+- Select the name of an agent in the chat and choose **View changes** to see what it changed. `Cmd+\` (`Ctrl+\` on Linux) opens the viewer where you left it, at first with the changes of everybody.
 - The changed files stand under their project and the author who changed them. A project is a Git repository, named by the folder of its main checkout. Two folders with the same name also show enough of the path above them. Paths start at the root of the repository, also if the chat started in a subfolder.
 - Expand an edit in chat for the file's current diff.
 
@@ -198,7 +196,7 @@ How changes are measured:
 
 ## Settings
 
-The gear beside **Search** opens Settings, and so do `Cmd+,` and Search. **Settings**, **Personalization**, **History** and **Connections** are its tabs. They take the place of the chat, which goes on meanwhile, and **Escape** leads back to it with your draft unchanged.
+The gear at the top opens Settings, and so does `Cmd+,` (`Ctrl+,` on Linux). **Settings**, **Personalization**, **History** and **Connections** are its tabs. They take the place of the chat, which goes on meanwhile, and **Escape** leads back to it with your draft unchanged.
 
 | Group in Settings | What it holds |
 |---|---|
@@ -210,7 +208,7 @@ The gear beside **Search** opens Settings, and so do `Cmd+,` and Search. **Setti
 | About | [Privacy](privacy.md) and Terms in your browser, and stopping Heldout |
 
 - **Personalization** has the [notes and suggestions](learning.md#what-you-prefer).
-- **History** has the **Event log** of this project to search, export or delete, and the **Failure history**. That one counts the mistakes of agents and of the Orchestrator by model, and up to 100 grouped problems of the app with client, stage, code, time and count, never messages or paths.
+- **History** has the **Event log** of this project to search, export or delete, the **Failure history** and the [**Earlier chats**](#one-open-chat). The Failure history counts the mistakes of agents and of the Orchestrator by model, and up to 100 grouped problems of the app with client, stage, code, time and count, never messages or paths.
 - **Stop Heldout** ends the daemon, the Orchestrator and every agent, in every project. They stay stopped until you choose **Try again**, send a message or open the app again.
 
 ### Keep awake

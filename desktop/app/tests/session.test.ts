@@ -12,10 +12,10 @@ test.each<[string, (page: Page) => unknown, unknown]>([
   ["first", ({ state }) => [state().start, state().phase, state().blocked], [true, "", null]],
   ["working", ({ session }) => [session.conversation.status.get().label, session.composer.text.get()], ["Writing…", "Also check that webhooks keep their order"]],
   ["rebooted", ({ notes, app }) => [notes(), app.agents.outline.get()!.paused], [["The daemon restarted. It interrupted 3 agents: w4, w5, w6."], "Waiting for your next message"]],
-  ["foreign", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Start a new chat"]],
+  ["foreign", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Start over"]],
   ["unreadable", ({ state }) => /heldout\.db was damaged/.test(state().receipt), true],
   ["stuck", ({ session }) => [session.conversation.status.get().silent, /^No update from Claude Code for 1m 4s/.test(session.conversation.status.get().metrics)], [true, true]],
-  ["lost", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Restart Claude Code", "Start a new chat"]],
+  ["lost", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Restart Claude Code", "Start over"]],
   ["compacting", ({ session }) => session.conversation.status.get().label, "Compacting context…"],
   ["tidying", ({ state }) => [state().receipt, state().phase], [tidying, ""]],
   ["queued", ({ session }) => [session.queue.state.get().title, session.queue.state.get().status], ["2 follow-ups", "Queued for the next reply"]],
@@ -521,7 +521,7 @@ test("Launching the app again in another folder moves only an empty session", as
     }
     bridge.emit("launched-again", "/atlas")
     await wait()
-    expect([daemon.workspace, state().receipt]).toEqual(moved ? ["/atlas", ""] : [home, "This session runs in " + home + ". Start a new chat to change the folder."])
+    expect([daemon.workspace, state().receipt]).toEqual(moved ? ["/atlas", ""] : [home, "This session runs in " + home + ". Run /restart to change the folder."])
   }
 })
 

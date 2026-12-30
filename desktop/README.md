@@ -57,10 +57,10 @@ The script stages both executables, a desktop entry and an icon in `desktop/dist
                                       │         src/lib: Markdown, diffs, streaming, the tree of agents
                                   src/parts     Markdown, code, signs, buttons, tips
                                       │
-                         ┌────────────┼────────────┐
-                   src/window    src/palette   src/screens
-                   the chat and  Search        what opens over the chat,
-                   the agents                  and beside it
+                         ┌────────────┴────────────┐
+                   src/window                 src/screens
+                   the chat and               what opens over the chat,
+                   the agents                 and beside it
 ```
 
 - A component reads a store with `useStore`, which renders it again only when that store changes. A streaming answer has a store of its own, so the conversation around it stays as it is.

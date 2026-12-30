@@ -24,7 +24,7 @@ const model = (id: string, name: string, harness: Model["harness"]): Model => ({
 const models = [model("claude-opus-5-6", "Opus 5.6", "claude"), model("claude-sonnet-5-6", "Sonnet 5.6", "claude"), model("gpt-6.3-astra", "Astra 6.3", "codex"), model("gpt-6-luna", "Luna 6", "codex"), model("gemini-4-neon", "Neon", "agy")]
 const day = 86_400_000
 
-// The earlier chats in Search. Whoever opens one gets what its script said until then.
+// The earlier chats in History. Whoever opens one gets what its script said until then.
 const stored = (chat: Chat, days: number) => {
   const at = Date.now() - days * day
   return { run: chat.id, title: chat.request, workspace: "/work/" + chat.project, at_ms: at, closed_ms: at, get rows() {
@@ -82,7 +82,7 @@ export class Host extends Daemon implements Bridge {
     this.job.lead()
   }
 
-  // A new chat has no script.
+  // An empty chat has no script.
   override restart(body: { cancel?: boolean }) {
     const reply = super.restart(body)
     this.job.end()
