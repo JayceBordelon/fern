@@ -952,7 +952,12 @@ isolated_test!(
         run.end("w4", "idle").await;
         let read = fs::read_to_string("w4.input").unwrap();
         assert!(read.contains("also this"), "{read}");
-        run.answer("w3", asked, "This one").await.unwrap();
+        // Each end is saved on its own. Until that of w3 is, the daemon asks to write again.
+        while let Err(error) = run.answer("w3", asked, "This one").await {
+            let error = error.to_string();
+            assert!(error.contains("could not be saved yet"), "{error}");
+            sleep(Duration::from_millis(10)).await;
+        }
         run.end("w3", "idle").await;
         for id in ["w1", "w2", "w3", "w4"] {
             assert_eq!(run.done(id, 1).await.len(), 1, "{id}");
