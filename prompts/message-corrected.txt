@@ -1,0 +1,3 @@
+This message of the user replaces an earlier one of theirs, which began:
+HELDOUT_EARLIER
+Follow the new text where the two differ, also in work that already follows the earlier one.

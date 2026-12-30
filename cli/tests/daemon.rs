@@ -1401,6 +1401,86 @@ async fn a_waiting_message_can_change_until_it_leaves_and_outlives_the_daemon() 
     window.until("done").await;
 }
 
+#[tokio::test]
+async fn follow_ups_become_one_message_and_stay_if_the_model_fails() {
+    let home = Home::with_chat();
+    let daemon = home.daemon();
+    let mut window = Window::open(&home).await;
+    let ok = Ok(json!({}));
+    window.send("m1", "approve").await;
+    window.until("resolved").await;
+    let asked = window.until("approval").await;
+    window.send("m2", "Saw two").await;
+    window.send("m3", "Saw three").await;
+    let both = json!({"op":"join","ids":["m2","m3"]});
+    let state = async |window: &mut Window, state: &str| loop {
+        let event = window.until("waiting").await;
+        if event["join"]["state"] == state {
+            return event;
+        }
+    };
+
+    // The model cannot answer, so both stay as they are and the window gets the reason.
+    fs::write(home.path("join-fails"), "").unwrap();
+    assert_eq!(window.call(both.clone()).await, ok);
+    let failed = state(&mut window, "failed").await;
+    assert_eq!(failed["join"]["reason"], "Usage limit reached.");
+    assert_eq!(failed["hold"], "approval");
+    assert_eq!(failed["items"][1]["text"], "Saw three");
+    fs::remove_file(home.path("join-fails")).unwrap();
+
+    // It gets the two texts and nothing else. Meanwhile nothing goes out.
+    fs::write(home.path("join-waits"), "").unwrap();
+    assert_eq!(window.call(both.clone()).await, ok);
+    assert_eq!(state(&mut window, "writing").await["hold"], "joining");
+    let allow = json!({"op":"answer","request":asked["request"],"allow":true});
+    assert_eq!(window.call(allow).await, ok);
+    window.until("done").await;
+    fs::remove_file(home.path("join-waits")).unwrap();
+    let ready = state(&mut window, "ready").await;
+    assert_eq!(ready["join"]["text"], "Saw two and Saw three");
+    assert_eq!(ready["join"]["model"], "claude-haiku-5-5");
+    let got = fs::read_to_string(home.path("joined.json")).unwrap();
+    let got: Value = serde_json::from_str(&got).unwrap();
+    let messages = json!([{"text":"Saw two","images":0,"corrects":null},
+        {"text":"Saw three","images":0,"corrects":null}]);
+    assert_eq!(got["messages"], messages);
+    assert_eq!(got["files"], json!([]));
+    let args: Vec<_> = got["args"].as_array().unwrap().iter().collect();
+    let tools = args.iter().position(|arg| *arg == "--tools").unwrap();
+    assert_eq!(args[tools + 1], "");
+
+    // Its text goes out only once the user takes it.
+    let take = json!({"op":"join","id":"j1","text":"Saw both"});
+    assert_eq!(window.call(take).await, ok);
+    let turn = window.until("turn").await;
+    assert_eq!(
+        (&turn["text"], &turn["joined"]),
+        (&json!("Saw both"), &json!(2))
+    );
+    window.until("done").await;
+
+    // A joined message outlives the daemon, and so does the way back.
+    window.send("m4", "hold").await;
+    window.until("delta").await;
+    window.send("m5", "Saw five").await;
+    waits(&mut window, &["m5 steering"], json!("steering")).await;
+    window.send("m6", "Saw six").await;
+    window.send("m7", "Saw seven").await;
+    let join = json!({"op":"join","ids":["m6","m7"]});
+    assert_eq!(window.call(join).await, ok);
+    state(&mut window, "ready").await;
+    let take = json!({"op":"join","id":"j2","text":"Saw both"});
+    assert_eq!(window.call(take).await, ok);
+    drop(daemon);
+    let _daemon = home.daemon();
+    let mut window = Window::open(&home).await;
+    let split = json!({"op":"split","id":"j2"});
+    assert_eq!(window.call(split).await, ok);
+    let items = ["m5 unconfirmed", "m6 queued", "m7 queued"];
+    waits(&mut window, &items, json!("ended")).await;
+}
+
 /// The turns of the conversation: who began each one, and its messages.
 fn turns(window: &Window) -> Vec<(&str, &Value)> {
     let rows = window.rows().into_iter().filter(|r| r["type"] == "turn");

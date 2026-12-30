@@ -21,6 +21,15 @@ impl Hub {
         let results;
         (results, message.results) = self.results(wire.len()).await?;
         wire.insert_str(0, &results);
+        if let Some(earlier) = &message.corrects {
+            let lines: Vec<_> = earlier.lines().map(|line| format!("> {line}")).collect();
+            let note = crate::prompts::fill(
+                include_str!("../../../prompts/message-corrected.txt"),
+                &[("HELDOUT_EARLIER", &lines.join("\n"))],
+            );
+            let note = note.trim_end();
+            wire += &format!("\n\n<heldout source=\"correction\">\n{note}\n</heldout>");
+        }
         let run = self.session.run.clone();
         let referred = self.app.store.referred(run, quoted(&message.text)).await;
         let referred = referred.map_err(unsaved)?;

@@ -16,6 +16,17 @@ if sys.argv[1:] == ["--version"]:
 if sys.argv[1:2] == ["auth"]:
     print('{"loggedIn":true}')
     sys.exit(0)
+if "--no-session-persistence" in sys.argv and "--system-prompt" in sys.argv:
+    # One answer without tools: joins the messages it gets. Files in HELDOUT_HOME hold it back or make it fail.
+    home, messages = Path(os.environ["HELDOUT_HOME"]), json.load(sys.stdin)["messages"]
+    asked = dict(args=sys.argv[1:], messages=messages, files=os.listdir())
+    (home / "joined.json").write_text(json.dumps(asked))
+    while (home / "join-waits").exists():
+        time.sleep(0.02)
+    failed = (home / "join-fails").exists()
+    result = "Usage limit reached" if failed else " and ".join(message["text"] for message in messages)
+    print(json.dumps(dict(type="result", subtype="success", is_error=failed, result=result)))
+    sys.exit(0)
 thread = {"codex": "00000000-0000-4000-a000-000000000001", "claude": "00000000-0000-4000-a000-000000000002",
           "agy": "00000000-0000-4000-a000-000000000003"}[driver]
 turn = 0

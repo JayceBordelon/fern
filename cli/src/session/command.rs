@@ -242,6 +242,8 @@ impl Hub {
             paused: None,
             offered: false,
             command: Some(seq),
+            corrects: None,
+            parts: Vec::new(),
             replies: Vec::new(),
             results: Vec::new(),
         };

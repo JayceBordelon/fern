@@ -186,7 +186,82 @@ test("Every follow-up in an editor waits, and what was typed there is never lost
   daemon.next()
   daemon.back()
   await wait()
-  expect(text()).toBe("Half a thought\n\nDo not update the changelog.")
+  expect([text(), session.correcting.get()]).toEqual(["Do not update the changelog.", { id: "f1", earlier: "Then update the changelog.", late: true }])
+  await session.saveDraft()
+  expect(daemon.draft).toBe("Half a thought\n\nDo not update the changelog.")
+  session.leaveCorrection()
+  expect([text(), session.correcting.get()]).toEqual(["Half a thought\n\nDo not update the changelog.", null])
+})
+
+test("An edit that loses to the delivery goes out as a correction, and so does one of a message on its way", async () => {
+  const { session, daemon, text, sent, wait, said } = await openPage("queued"), { queue } = session
+  const gone = fault("gone", "The Orchestrator already has this message.")
+  daemon.draft = ""
+  session.composer.type("")
+  await queue.edit("f1")
+  queue.write("f1", "Leave the changelog alone.")
+  daemon.refuse.edit = gone
+  await queue.save("f1")
+  expect([text(), session.correcting.get()?.late, session.state.get().error]).toEqual(["Leave the changelog alone.", true, ""])
+  // It left at the same moment, so the daemon finds it in the chat.
+  daemon.refuse.edit = undefined
+  daemon.editing.clear()
+  daemon.finish()
+  await wait()
+  expect(said().at(-1)).toBe("Then update the changelog.")
+  void session.submit()
+  await wait()
+  expect([sent("send").at(-1), text(), session.correcting.get()]).toMatchObject([{ corrects: "f1", text: "Leave the changelog alone." }, "", null])
+
+  daemon.items[0]!.status = "steering"
+  daemon.waiting("steering")
+  const before = sent("edit").length
+  expect(queue.state.get().rows[0]!.can).toEqual({ again: false, edit: true, remove: false, split: false })
+  await queue.edit("f2")
+  expect([sent("edit").length, text(), session.correcting.get()]).toEqual([before, "And add the new flag to the settings page.", { id: "f2", earlier: "And add the new flag to the settings page.", late: false }])
+  // A daemon that knows no such message keeps the text in the field.
+  daemon.items = []
+  void session.submit()
+  await wait()
+  expect([session.state.get().error, text(), !!session.correcting.get()]).toEqual(["This chat does not hold the message to correct.", "And add the new flag to the settings page.", true])
+})
+
+test("Follow-ups wait while they are chosen and joined, and an answer in one of them still counts as sent", async () => {
+  const { session, daemon, send, sent, wait, text, said } = await openPage("queued"), { queue } = session, view = queue.state.get
+  daemon.draft = ""
+  await send("Third")
+  await queue.startJoin()
+  expect([view().join, view().rows.map(({ picked, can }) => [picked, can.edit])]).toEqual([{ stage: "picking", count: 3 }, [[true, false], [true, false], [true, false]]])
+  daemon.finish()
+  daemon.drop()
+  daemon.back()
+  await wait()
+  expect([daemon.live, view().join?.stage]).toEqual([null, "picking"])
+  // Without the first one, nothing holds it back any more.
+  queue.pick("f1", false)
+  daemon.writes = () => {}
+  await queue.joinPicked()
+  await wait()
+  expect([said().at(-1), view().join, view().rows.map(({ can }) => can.edit)]).toEqual(["Then update the changelog.", { stage: "writing", count: 2 }, [false, false]])
+  daemon.finish()
+  expect(daemon.live).toBe(null)
+  daemon.wrote({ model: "gpt-6-luna", text: "Add the flag, then do the third." })
+  expect(daemon.live).toBe(null)
+  queue.writeJoin("!rm")
+  expect(await queue.takeJoin()).toBe(false)
+  queue.writeJoin("Add the flag. Then the third.")
+  await queue.takeJoin()
+  expect([sent("join").at(-1)!.text, said().at(-1)]).toEqual(["Add the flag. Then the third.", "Add the flag. Then the third."])
+
+  // A text that the user changed stays if the join ends without it.
+  await send("Four")
+  await send("Five")
+  daemon.writes = () => daemon.wrote({ model: "gpt-6-luna", text: "Four and five" })
+  await queue.startJoin()
+  queue.writeJoin("Four, then five")
+  daemon.join = null
+  daemon.waiting()
+  expect(text()).toBe("Four, then five")
 })
 
 test("Stop pauses what waited, a held key stops only once, and Resume sends in order", async () => {

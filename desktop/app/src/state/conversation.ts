@@ -1,7 +1,7 @@
 // The conversation: turns with their messages, tool calls, plans and commands. A stored row and a live event
 // go through the same code. Every entry has a store of its own, so while text streams in, only the store of
 // that message changes.
-import type { CallStatus, Cause, CommandRow, Item, OutputEvent, Row, Step } from "../bridge/data"
+import type { CallStatus, Cause, CommandRow, Item, OutputEvent, Row, SaidRow, Step, TurnRow } from "../bridge/data"
 import {
   callDetails, callPreview, duration, imageCount, nextStatus, operation, outcomes, preview, summarize, updateCall, usageText,
   type Call, type Detail, type Operation,
@@ -35,7 +35,13 @@ export class Message {
   readonly state = new Store<MessageState>({ text: "", shown: "", version: 0, plain: false })
 
   // `label` says who speaks.
-  constructor(readonly key: string, readonly role: "user" | "assistant", readonly label: string) {}
+  constructor(readonly key: string, readonly role: "user" | "assistant", readonly label: string, readonly sent?: Sent) {}
+}
+
+// A message as the daemon knows it: its id, and what it did to earlier ones.
+export interface Sent {
+  id: string
+  about: string
 }
 
 export interface CallState {
@@ -206,6 +212,10 @@ export interface Options {
   timers?: Timers
 }
 
+const sentAs = ({ id = "", corrects, joined }: TurnRow | SaidRow): Sent => ({
+  id, about: [corrects && "Corrects “" + preview(corrects) + "”", joined && "Joined from " + joined + " follow-ups"].filter(Boolean).join(" · "),
+})
+
 export class Conversation {
   // What was already there when the window opened, and what has arrived since. A screen reader announces only
   // the second.
@@ -360,7 +370,7 @@ export class Conversation {
     switch (row.type) {
       case "turn": {
         const own = row.from === "user", text = own ? row.text || imageCount(row.images) : ""
-        if (own) this.put(track, { id: "user-" + row.id, role: "user", text })
+        if (own) this.put(track, { id: "user-" + row.id, role: "user", text }, false, sentAs(row))
         const from = { background: "after background work", command: "after your command" }[row.from as string]
         this.begin(track, own, own ? row.text : "", row.model, [effortName(row.effort), from].filter(Boolean).join(" · "), row.cause ?? [], row.at_ms ?? Date.now())
         track.startedAt = this.timers.now() - Math.max(0, Date.now() - (row.at_ms ?? Date.now()))
@@ -369,7 +379,7 @@ export class Conversation {
       }
       case "said":
         if (row.from === "command") this.note(track, "Added the result of " + preview(row.text) + " to this reply.")
-        else this.put(track, { id: "said-" + row.id, role: "user", text: row.text || imageCount(row.images) })
+        else this.put(track, { id: "said-" + row.id, role: "user", text: row.text || imageCount(row.images) }, false, sentAs(row))
         break
       case "item": this.put(track, row.item); break
       case "delta": this.put(track, { id: row.id, text: row.text, role: "assistant" }, true); break
@@ -502,13 +512,13 @@ export class Conversation {
     state.set({ steps, done, open: touched ? state.get().open : done < steps.length })
   }
 
-  private put(track: Track, item: Item, append = false) {
+  private put(track: Track, item: Item, append = false, sent?: Sent) {
     const { turn } = track, key = (turn?.prefix || "past/") + item.role + "/" + item.id
     if (item.role === "activity") return this.tool(track, key, item)
     let message = track.items.get(key) as Message | undefined
     if (!message) {
       const user = item.role === "user"
-      message = new Message(this.nextKey("message"), user ? "user" : "assistant", user ? "You" : turn?.model || product)
+      message = new Message(this.nextKey("message"), user ? "user" : "assistant", user ? "You" : turn?.model || product, sent)
       track.items.set(key, message)
       track.lastGroup = null
       if (!user) turn?.answers.push(message)

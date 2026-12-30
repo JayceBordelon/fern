@@ -8,7 +8,12 @@
 /* The text stands in line with the one in the message box. */
 .queue-row { display: flex; align-items: flex-start; gap: var(--space-m); padding: 0 var(--space-s) 0 var(--space-m) }
 .queue-row > .prompt { margin-top: calc((var(--control-l) - var(--ui-line)) / 2); background: var(--quiet) }
+.queue-row > input { margin-top: calc((var(--control-l) - 13px) / 2) }
+.queue-text > .quiet { display: block }
 .queue-text { flex: 1; min-width: 0; padding: calc((var(--control-l) - var(--ui-line)) / 2) 0 }
 .queue-said { display: -webkit-box; overflow: hidden; font-family: var(--mono); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
 .queue-end { display: flex; flex: none; align-items: center }
+.queue-failed { display: flex; align-items: flex-start; gap: var(--space-m); padding-right: var(--space-s); overflow-wrap: anywhere }
+.queue-failed > span { flex: 1; min-width: 0; padding: calc((var(--control-l) - var(--ui-line)) / 2) 0 }
+.queue-about { margin-top: var(--space-s) }
 .queue .field { margin: var(--space-xs) 0 }

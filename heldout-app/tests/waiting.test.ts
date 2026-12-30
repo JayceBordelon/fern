@@ -23,7 +23,7 @@ test("A waiting message can be edited with the keys of the message box and remov
   const edit = async (text: string, key: string, more?: KeyboardEventInit) => {
     click("Edit follow-up 1")
     await sleep(30)
-    expect([at(), texts(".queue [role=status]")]).toEqual([["textarea", "Edit follow-up 1"], ["Waiting for your edit"]])
+    expect([at(), texts(".queue-top [role=status]")]).toEqual([["textarea", "Edit follow-up 1"], ["Waiting for your edit"]])
     write(text)
     // A line of its own, and the Enter that opened the field and is still held.
     press("Enter", { shiftKey: true })
@@ -51,7 +51,7 @@ test("A waiting message can be edited with the keys of the message box and remov
 
 test("What may not have arrived is only sent again when the user says so", async () => {
   const { click, sleep, texts } = await enter({ waiting: { hold: "unconfirmed", items: [{ ...step, status: "unconfirmed" }] } })
-  expect(texts(".queue-text > p, .queue-end > *")).toEqual([step.text, "Delivery not confirmed. Check the session before sending it again.", "Send again", "", ""])
+  expect(texts(".queue-text > *, .queue-end > *")).toEqual([step.text, "Delivery not confirmed. Check the session before sending it again.", "Send again", "", ""])
   click("Send again, follow-up 1")
   await sleep(30)
   expect(texts(".queue li")).toEqual([])

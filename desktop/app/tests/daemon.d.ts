@@ -28,6 +28,9 @@ declare module "*/session-daemon.js" {
     store(row: Fields): Fields
     delta(id: string, text: string): void
     finish(status?: string, more?: Fields): void
+    waiting(hold?: string): void
+    writes(texts: readonly string[]): void
+    wrote(end: { model: string; text: string } | { reason: string }): void
     received(message: Fields): void
     request(event: Fields): void
     row(kind: string, data: Fields): void

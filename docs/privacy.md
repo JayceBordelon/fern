@@ -3,7 +3,7 @@ title: Privacy
 description: What leaves your computer, who gets it and how to stop it.
 ---
 
-Last changed: 29 December 2026
+Last changed: 30 December 2026
 
 Heldout is a free app that runs coding agents on your computer. This page says what leaves your computer, who gets it and how to stop it.
 
@@ -22,6 +22,8 @@ Heldout keeps the text of your conversation in a database on your computer, for 
 If you run a shell command in the chat with `!`, Heldout keeps it with its output as part of the conversation, and deletes both with it.
 
 Saved notes are files on your computer. Those that match go to your model provider with a message you tick them for, with the first message of a chat and when a model searches them. The Orchestrator can save notes itself, which the chat then says. Settings turns off both.
+
+If you join waiting messages into one, a small model writes that message from their text. It runs at the provider of your Orchestrator if a model for this can start there, and otherwise at Anthropic or OpenAI, whichever you are signed in to. The window names the model.
 
 Heldout has no server that takes this text.
 

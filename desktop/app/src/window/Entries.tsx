@@ -1,4 +1,4 @@
-import { CaretRightIcon, CopyIcon } from "@phosphor-icons/react"
+import { CaretRightIcon, CopyIcon, PencilSimpleIcon } from "@phosphor-icons/react"
 import { Fragment, memo, useEffect, useMemo, useState } from "react"
 import { duration } from "../lib/activity"
 import { agentWords, count, stepWords } from "../lib/words"
@@ -38,7 +38,7 @@ export function Entries({ conversation, list, closed }: EntriesProps) {
     return (
       <Fragment key={entry.key}>
         <Guard fallback={<p className="quiet note">An error hides this part of the conversation.</p>}>
-          <EntryView conversation={conversation} entry={entry} took={took} last={!closed && entry === last} grows={entry === growing} />
+          <EntryView conversation={conversation} entry={entry} took={took} last={!closed && entry === last} closed={closed} grows={entry === growing} />
         </Guard>
         {members && <Settled members={members} />}
       </Fragment>
@@ -72,13 +72,14 @@ interface EntryProps {
   // How long the work took that ends here.
   took: number | undefined
   last: boolean
+  closed: boolean
   // More of it can still arrive.
   grows: boolean
 }
 
-const EntryView = memo(function EntryView({ conversation, entry, took, last, grows }: EntryProps) {
+const EntryView = memo(function EntryView({ conversation, entry, took, last, closed, grows }: EntryProps) {
   switch (entry.type) {
-    case "message": return entry.role === "user" ? <Said message={entry} /> : <Reply message={entry} grows={grows} />
+    case "message": return entry.role === "user" ? <Said message={entry} closed={closed} /> : <Reply message={entry} grows={grows} />
     case "heading": return <Turn heading={entry} />
     case "tools": return <Tools conversation={conversation} group={entry} />
     case "plan": return <PlanView conversation={conversation} plan={entry} />
@@ -92,12 +93,19 @@ const EntryView = memo(function EntryView({ conversation, entry, took, last, gro
 })
 
 // What the user wrote, behind the prompt of the message field.
-const Said = ({ message }: { message: Message }) => (
-  <>
-    <h2 className="unseen">You</h2>
-    <div className="said"><span className="prompt" />{useStore(message.state).shown}</div>
-  </>
-)
+function Said({ message: { sent, state }, closed }: { message: Message; closed: boolean }) {
+  const { session } = useApp(), { shown } = useStore(state)
+  return (
+    <>
+      <h2 className="unseen">You</h2>
+      <div className="said">
+        <span className="prompt" />{shown}
+        {!closed && sent?.id && <IconButton label="Correct" icon={PencilSimpleIcon} tabIndex={0} aria-label="Correct this message" onClick={() => session.correct(sent.id, shown)} />}
+        {sent?.about && <p className="quiet small">{sent.about}</p>}
+      </div>
+    </>
+  )
+}
 
 // A screen reader waits until the text is complete.
 function Reply({ message, grows }: { message: Message; grows: boolean }) {

@@ -85,6 +85,12 @@ pub(crate) struct Waiting {
     /// The row of the command, if this is not a message of the user but the result of one.
     #[serde(default)]
     pub command: Option<i64>,
+    /// How the earlier message began that this one corrects.
+    #[serde(default)]
+    pub corrects: Option<String>,
+    /// The messages that were joined into this one, to take that back.
+    #[serde(default)]
+    pub parts: Vec<Waiting>,
     /// The questions this message replies to, chosen each time it is handed over.
     #[serde(skip)]
     pub replies: Vec<i64>,
@@ -269,6 +275,23 @@ impl Store {
         .await
     }
 
+    /// What the user wrote in the message with this ID, if the conversation holds it.
+    pub(crate) async fn session_said(&self, run: &str, id: &str) -> Result<Option<String>> {
+        let (run, id) = (run.to_owned(), id.to_owned());
+        self.call(move |db| {
+            Ok(db
+                .conn
+                .query_row(
+                    "SELECT row ->> '$.text' FROM session_log WHERE run = ?1 AND id = ?2
+                       AND type IN ('turn', 'said') AND ifnull(row ->> '$.from', 'user') = 'user'",
+                    params![run, id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await
+    }
+
     /// The commands of the session whose result the Orchestrator does not have, oldest first.
     pub(crate) async fn session_commands(&self, run: &str) -> Result<Vec<(i64, Value)>> {
         let run = run.to_owned();
@@ -439,6 +462,8 @@ mod tests {
             paused: (position == 0).then_some(Pause::Stopped),
             offered: false,
             command: None,
+            corrects: None,
+            parts: Vec::new(),
             replies: Vec::new(),
             results: Vec::new(),
         }

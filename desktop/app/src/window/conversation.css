@@ -11,6 +11,10 @@
   font: var(--medium) var(--ui) / var(--ui-line) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .said > .prompt { position: absolute; top: 0; left: 0 }
+/* The control to correct it shows once the reader points there or gets to it with the keys. */
+.said:has(> .icon-button) { padding-right: var(--control-l) }
+.said > .icon-button { position: absolute; top: calc((var(--ui-line) - var(--control-l)) / 2); right: 0; opacity: 0 }
+.said:hover > .icon-button, .said > .icon-button:focus-visible { opacity: 1 }
 .column > :first-child + .said, .column > [role="log"]:first-child > :first-child + .said { margin-top: var(--space-s) }
 .reply { max-width: 680px; font-size: var(--body); line-height: var(--body-line); overflow-wrap: anywhere }
 /* Text keeps the distance of a paragraph from other text, from the end of a turn and from an opened list. A folded line stays

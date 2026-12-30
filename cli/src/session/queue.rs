@@ -22,8 +22,21 @@ impl Flight {
     }
 }
 
-/// What the windows know about the list: each message with its status, and why none goes out.
-pub(super) type Listed = (Vec<(String, &'static str)>, Option<&'static str>);
+/// What the windows know about the list: each message with its status, why none goes out, and the join.
+pub(super) type Listed = (Vec<(String, &'static str)>, Option<&'static str>, Value);
+
+/// How a message begins, as the client reads it in a correction.
+const QUOTED: usize = 400;
+
+fn quote(text: &str) -> String {
+    let short: String = text.trim().chars().take(QUOTED).collect();
+    let more = if short.len() < text.trim().len() {
+        "…"
+    } else {
+        ""
+    };
+    short + more
+}
 
 impl Hub {
     pub(super) async fn send(&mut self, body: &Value) -> Answer {
@@ -34,11 +47,23 @@ impl Hub {
                 .map_err(|_| fault("invalid", "The images are not data URLs."))?,
         };
         let known = self.app.store.session_has(&self.session.run, &id).await;
-        if known.map_err(unsaved)? || self.waiting.iter().any(|m| m.id == id) {
+        let waits = |m: &Waiting| m.id == id || m.parts.iter().any(|part| part.id == id);
+        if known.map_err(unsaved)? || self.waiting.iter().any(waits) {
             return Ok(json!({}));
         }
         let wire = body["wire"].as_str().map(str::to_owned);
         self.check(&id, wire.as_ref().unwrap_or(&text), &images)?;
+        let corrects = match body["corrects"].as_str() {
+            Some(earlier) => {
+                let (said, waits) = self.earlier(earlier).await?;
+                // The client does not have that one after all, so it can still change.
+                if waits && images.is_empty() && wire.is_none() {
+                    return self.edit(&json!({"id":earlier,"text":text})).await;
+                }
+                Some(quote(&said))
+            }
+            None => None,
+        };
         if self.waiting.len() >= FULL {
             return Err(fault("full", "32 messages already wait. Remove one first."));
         }
@@ -59,6 +84,8 @@ impl Hub {
             paused: None,
             offered: body["offered"] == true,
             command: None,
+            corrects,
+            parts: Vec::new(),
             replies: Vec::new(),
             results: Vec::new(),
         };
@@ -76,6 +103,16 @@ impl Hub {
             self.halt(Action::Interrupt).await;
         }
         Ok(json!({}))
+    }
+
+    /// The text of an earlier message, and whether it still waits here.
+    async fn earlier(&self, id: &str) -> Result<(String, bool), Fault> {
+        if let Some(message) = self.waiting.iter().find(|m| m.id == id) {
+            return Ok((message.text.clone(), !self.flies(id)));
+        }
+        let said = self.app.store.session_said(&self.session.run, id).await;
+        let gone = || fault("gone", "This chat does not hold the message to correct.");
+        Ok((said.map_err(unsaved)?.ok_or_else(gone)?, false))
     }
 
     /// Notes what the workspace holds before the session changes anything there.
@@ -121,6 +158,11 @@ impl Hub {
         }
         if let Some(text) = body["text"].as_str() {
             self.check(&message.id, text, &message.images)?;
+            // The client can have the old text, so the new one goes out as its correction.
+            if message.sent {
+                message.corrects = Some(quote(&message.text));
+                message.sent = false;
+            }
             message.text = text.into();
             message.wire = None;
             self.store(vec![message.clone()]).await?;
@@ -175,10 +217,19 @@ impl Hub {
     }
 
     /// A message the user can still change.
-    fn find(&self, body: &Value) -> Result<usize, Fault> {
+    pub(super) fn find(&self, body: &Value) -> Result<usize, Fault> {
         let at = self.waiting.iter().position(|m| m.id == body["id"]);
-        at.filter(|&at| !self.flies(&self.waiting[at].id))
-            .ok_or_else(|| fault("gone", "The Orchestrator already has this message."))
+        let at = at.filter(|&at| !self.flies(&self.waiting[at].id));
+        let at = at.ok_or_else(|| fault("gone", "The Orchestrator already has this message."))?;
+        if self.joins(&self.waiting[at].id) {
+            return Err(fault("busy", "This follow-up is being joined."));
+        }
+        Ok(at)
+    }
+
+    /// Whether the user changes this message, alone or together with others.
+    fn held(&self, id: &str) -> bool {
+        self.editing.contains(id) || self.joins(id)
     }
 
     pub(super) async fn store(&mut self, waits: Vec<Waiting>) -> Result<(), Fault> {
@@ -209,8 +260,7 @@ impl Hub {
     /// the windows what waits.
     pub(super) async fn flow(&mut self) {
         let next = self.waiting.iter().position(|m| m.paused.is_none());
-        let next = next
-            .filter(|&at| !self.waiting[at].sent && !self.editing.contains(&self.waiting[at].id));
+        let next = next.filter(|&at| !self.waiting[at].sent && !self.held(&self.waiting[at].id));
         let takes =
             self.flight.is_none() && self.turn.as_ref().is_none_or(|turn| self.steerable(turn));
         if takes && let Some(at) = next {
@@ -280,6 +330,12 @@ impl Hub {
         if message.command.is_some() {
             row["from"] = "command".into();
         }
+        if let Some(earlier) = &message.corrects {
+            row["corrects"] = earlier.clone().into();
+        }
+        if !message.parts.is_empty() {
+            row["joined"] = message.parts.len().into();
+        }
         let seq = self.seq + 1;
         self.unsaved.insert(seq, row.clone());
         let change = Change {
@@ -339,6 +395,10 @@ impl Hub {
             return;
         };
         let mut message = self.waiting[at].clone();
+        // The client confirms a text that the user has changed since. The correction still has to go.
+        if !message.sent {
+            return;
+        }
         let stored = if taken {
             let entered = self.enter(&message, "said").await;
             if let Ok(row) = &entered {
@@ -395,6 +455,7 @@ impl Hub {
     // ---- what the windows see
 
     fn list(&mut self) {
+        self.end_join();
         if self.waiting.is_empty() && self.listed.is_none() {
             return;
         }
@@ -404,17 +465,18 @@ impl Hub {
             false => "queued",
         };
         let each = self.waiting.iter().map(|m| (m.id.clone(), status(m)));
-        let listed = (each.collect(), self.hold());
+        let join = self.join.as_ref().map(join::Join::wire);
+        let listed = (each.collect(), self.hold(), join.unwrap_or_default());
         if self.listed.as_ref() == Some(&listed) {
             return;
         }
         let items: Vec<_> = self.waiting.iter().map(|m| {
             json!({"id":m.id,"at_ms":m.at_ms,"text":m.text,"images":m.images.len(),"status":status(m),
-                "command":m.command.is_some()})
+                "command":m.command.is_some(),"corrects":m.corrects,"joined":m.parts.len()})
         }).collect();
         self.set(
             "waiting",
-            json!({"type":"waiting","items":items,"hold":listed.1}),
+            json!({"type":"waiting","items":items,"hold":listed.1,"join":listed.2}),
         );
         self.listed = Some(listed);
         if self.waiting.is_empty() {
@@ -434,6 +496,8 @@ impl Hub {
             Some("unconfirmed")
         } else if self.editing.contains(&next.id) {
             Some("editing")
+        } else if self.joins(&next.id) {
+            Some("joining")
         } else if self.turn.is_none() && self.flight.is_none() {
             None
         } else if self.open.is_empty() {
@@ -809,6 +873,180 @@ mod tests {
         codex.gets().await;
         assert_eq!(codex.text, "parser");
         app.store.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_correction_names_the_message_that_the_client_already_has() {
+        let note = |earlier: &str| {
+            let note = include_str!("../../../prompts/message-corrected.txt")
+                .replace("HELDOUT_EARLIER", earlier);
+            format!(
+                "\n\n<heldout source=\"correction\">\n{}\n</heldout>",
+                note.trim_end()
+            )
+        };
+        let write = async |codex: &mut Codex, id: &str, text: &str| {
+            let sent = codex.hub.send(&json!({"id":id,"text":text})).await;
+            assert!(sent.is_ok(), "{text}");
+        };
+        let mut codex = Codex::start().await;
+        codex.send("one").await;
+        codex.gets().await;
+        codex.starts("t1").await;
+        write(&mut codex, "f1", "Use port 80").await;
+        assert_eq!(codex.gets().await, ["Use port 80 joins"]);
+
+        // It is on its way, so the correction goes out behind it.
+        let correct =
+            |id: &str, earlier: &str, text: &str| json!({"id":id,"text":text,"corrects":earlier});
+        let body = correct("c1", "f1", "Use port 90");
+        assert!(codex.hub.send(&body).await.is_ok());
+        assert!(codex.gets().await.is_empty());
+        codex.answers(true).await;
+        codex.gets().await;
+        assert_eq!(codex.text, format!("Use port 90{}", note("> Use port 80")));
+        codex.answers(true).await;
+        // The conversation holds it, and a long one is cut.
+        let long = format!("Read\n{}", "x".repeat(500));
+        write(&mut codex, "f2", &long).await;
+        codex.gets().await;
+        codex.answers(true).await;
+        let body = correct("c2", "f2", "Write");
+        assert!(codex.hub.send(&body).await.is_ok());
+        codex.gets().await;
+        let begins = format!("> Read\n> {}…", "x".repeat(QUOTED - 5));
+        assert_eq!(codex.text, format!("Write{}", note(&begins)));
+        codex.answers(true).await;
+        let run = codex.hub.session.run.clone();
+        let (rows, _) = codex
+            .hub
+            .app
+            .store
+            .session_page(&run, i64::MAX)
+            .await
+            .unwrap();
+        assert_eq!(rows.last().unwrap()["corrects"], quote(&long));
+
+        // One that still waits only changes, and an unknown one is refused.
+        codex.hub.open.insert(1, json!({}));
+        write(&mut codex, "f3", "Then test").await;
+        let body = correct("c3", "f3", "Then lint");
+        assert!(codex.hub.send(&body).await.is_ok());
+        let waits: Vec<_> = codex
+            .hub
+            .waiting
+            .iter()
+            .map(|m| (&*m.id, &*m.text))
+            .collect();
+        assert_eq!(waits, [("f3", "Then lint")]);
+        assert_eq!(codex.hub.waiting[0].corrects, None);
+        let fault = codex.hub.send(&correct("c4", "none", "Text")).await;
+        assert_eq!(fault.unwrap_err().code, "gone");
+        codex.hub.open.clear();
+
+        // Nobody knows whether Codex has this one. A late word about it does not stop the correction.
+        assert_eq!(codex.gets().await, ["Then lint joins"]);
+        codex.ends().await;
+        codex.waits(LATE).await;
+        let body = json!({"id":"f3","text":"Then build"});
+        assert!(codex.hub.edit(&body).await.is_ok());
+        codex.answers(true).await;
+        assert_eq!(codex.gets().await.len(), 1);
+        assert_eq!(codex.text, format!("Then build{}", note("> Then lint")));
+        codex.hub.app.store.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn joined_messages_stay_until_the_user_takes_the_text_and_can_come_back() {
+        let mut codex = Codex::start().await;
+        codex.send("one").await;
+        codex.gets().await;
+        codex.starts("t1").await;
+        codex.hub.open.insert(1, json!({}));
+        for text in ["a", "b", "c"] {
+            codex.send(text).await;
+        }
+        let run = codex.hub.session.run.clone();
+        let shown = |hub: &Hub| {
+            let each = hub.waiting.iter().map(|m| m.text.clone());
+            (each.collect::<Vec<_>>().join(" "), hub.hold())
+        };
+        let texts = |text: &str, hold| (text.to_owned(), Some(hold));
+        let picked = json!({"op":"join","ids":["c","a"]});
+        for (ids, code) in [(json!(["a"]), "invalid"), (json!(["a", "z"]), "gone")] {
+            let fault = codex.hub.call(json!({"op":"join","ids":ids})).await;
+            assert_eq!(fault.unwrap_err().code, code, "{ids}");
+        }
+
+        // A failure changes nothing and lets the messages go.
+        assert!(codex.hub.call(picked.clone()).await.is_ok());
+        let number = |hub: &Hub| hub.join.as_ref().unwrap().number();
+        let at = number(&codex.hub);
+        assert_eq!(shown(&codex.hub), texts("a b c", "joining"));
+        for op in ["edit", "remove"] {
+            let fault = codex.hub.call(json!({"op":op,"id":"a"})).await;
+            assert_eq!(fault.unwrap_err().code, "busy", "{op}");
+        }
+        codex.hub.open.clear();
+        assert!(codex.gets().await.is_empty(), "nothing goes out meanwhile");
+        codex.hub.open.insert(1, json!({}));
+        codex.hub.wrote(&json!({"join":at,"reason":"No answer."}));
+        assert_eq!(shown(&codex.hub), texts("a b c", "approval"));
+        let join = codex.hub.join.as_ref().unwrap().wire();
+        assert_eq!(join["reason"], "No answer.");
+
+        // The text waits for the user, who can change it.
+        assert!(codex.hub.call(picked.clone()).await.is_ok());
+        let at = number(&codex.hub);
+        codex
+            .hub
+            .wrote(&json!({"join":at,"model":"m","text":"a and c"}));
+        codex.hub.open.clear();
+        assert!(codex.gets().await.is_empty(), "the user has not seen it");
+        codex.hub.open.insert(1, json!({}));
+        let take = json!({"op":"join","id":"j","text":"a, then c"});
+        assert!(codex.hub.call(take.clone()).await.is_ok());
+        assert!(codex.hub.call(take.clone()).await.is_ok(), "the same again");
+        assert_eq!(shown(&codex.hub), texts("a, then c b", "approval"));
+        codex.send("a").await;
+        assert_eq!(
+            codex.hub.waiting.len(),
+            2,
+            "a repeated part is no new message"
+        );
+        let split = json!({"op":"split","id":"j"});
+        let stored = codex.hub.app.store.session(first()).await.unwrap();
+        assert_eq!(stored.waiting, codex.hub.waiting);
+        assert!(codex.hub.call(split.clone()).await.is_ok());
+        assert_eq!(shown(&codex.hub), texts("a b c", "approval"));
+        let stored = codex.hub.app.store.session(first()).await.unwrap();
+        assert_eq!(stored.waiting, codex.hub.waiting);
+
+        // Delivered, it is one message, and it cannot come back.
+        assert!(codex.hub.call(picked).await.is_ok());
+        let at = number(&codex.hub);
+        codex
+            .hub
+            .wrote(&json!({"join":at,"model":"m","text":"a and c"}));
+        assert!(codex.hub.call(take).await.is_ok());
+        codex.hub.open.clear();
+        assert_eq!(codex.gets().await, ["a, then c joins"]);
+        assert_eq!(codex.hub.call(split).await.unwrap_err().code, "gone");
+        codex.answers(true).await;
+        assert_eq!(codex.gets().await, ["b joins"]);
+        let (rows, _) = codex
+            .hub
+            .app
+            .store
+            .session_page(&run, i64::MAX)
+            .await
+            .unwrap();
+        let said = rows.iter().find(|row| row["id"] == "j").unwrap();
+        assert_eq!(
+            (&said["text"], &said["joined"]),
+            (&json!("a, then c"), &json!(2))
+        );
+        codex.hub.app.store.close().await.unwrap();
     }
 
     /// The tests of both windows send these messages.

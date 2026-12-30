@@ -8,7 +8,7 @@ import { places } from "../src/preview/screens/scenes"
 import { all, enter, visit } from "./screen"
 
 const labels = (node: HTMLElement) => [...document.querySelectorAll(`[id="${node.getAttribute("aria-labelledby")}"], label[for="${node.id}"]`)].map(({ textContent }) => textContent).join("")
-const named = (node: HTMLElement) => node.getAttribute("aria-label") ?? (labels(node) || node.title || node.textContent)
+const named = (node: HTMLElement) => node.getAttribute("aria-label") ?? (labels(node) || node.closest("label")?.textContent || node.title || node.textContent)
 
 test.each(places)("$label: each state looks like no other, and all controls have a name and can be reached", async ({ screen, scenes }) => {
   const told = vi.spyOn(console, "error"), seen = new Map<string, string>(), wrong: string[] = []

@@ -152,6 +152,10 @@ mod tests {
             &["HELDOUT_QUESTIONS"],
         ),
         (
+            include_str!("../../prompts/message-corrected.txt"),
+            &["HELDOUT_EARLIER"],
+        ),
+        (
             include_str!("../../prompts/question-sent.txt"),
             &["HELDOUT_SEQ", "HELDOUT_RECIPIENT"],
         ),
