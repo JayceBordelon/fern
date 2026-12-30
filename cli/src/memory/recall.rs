@@ -12,7 +12,7 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The line above the notes in a message. Learning stops reading there, so a note never becomes evidence.
-pub(super) const HEADING: &str = "My saved notes:";
+pub(crate) const HEADING: &str = "My saved notes:";
 /// How many notes go into one answer, and their size with the heading.
 pub(super) struct Limit {
     items: usize,

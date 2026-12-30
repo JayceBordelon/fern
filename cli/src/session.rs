@@ -90,6 +90,8 @@ type Frame = Arc<Value>;
 pub(crate) enum Ask {
     Open(Value, oneshot::Sender<mpsc::Receiver<Frame>>),
     Call(Value, oneshot::Sender<Answer>),
+    /// A line of Fern for the chat of this run.
+    Note(String, String),
 }
 
 /// The way in. Requests wait here until the session runs.
@@ -167,6 +169,18 @@ impl Gate {
         Some(
             json!({"path":session.workspace.as_ref()?,"base":session.base,"untracked":session.untracked}),
         )
+    }
+
+    /// The client and model of the session, if this is its run.
+    pub(crate) fn leader(&self, run: &str) -> Option<(String, String)> {
+        let open = self.open.lock().unwrap();
+        let session = open.as_ref().filter(|s| s.run == run)?;
+        Some((session.driver.clone(), session.model.clone()))
+    }
+
+    /// Adds a line to the chat. False if this run has no chat in the app.
+    pub(crate) async fn note(&self, run: &str, text: String) -> bool {
+        self.leader(run).is_some() && self.asks.send(Ask::Note(run.into(), text)).await.is_ok()
     }
 
     pub(crate) async fn open(&self, body: Value) -> Option<mpsc::Receiver<Frame>> {
@@ -311,6 +325,10 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
                 Ask::Call(body, reply) => {
                     let _ = reply.send(hub.call(body).await);
                 }
+                Ask::Note(run, text) if run == hub.session.run => {
+                    hub.add(json!({"type":"note","text":text}));
+                }
+                Ask::Note(..) => {}
             },
             Some((number, event)) = heard.recv() => {
                 // What an earlier client still had to say belongs to no turn. Only its handoffs still
@@ -394,6 +412,7 @@ async fn unreadable(
                     }
                 }
             }
+            Ask::Note(..) => {}
             Ask::Call(_, reply) => {
                 let _ = reply.send(Err(fault("store", trouble)));
             }

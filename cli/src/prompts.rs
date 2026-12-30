@@ -94,7 +94,7 @@ pub(crate) fn offered(caller: Caller) -> Vec<Value> {
     tools.retain(|tool| match tool["name"].as_str() {
         Some("roles_list" | "milestones") => true,
         Some("commit" | "say" | "worker_state" | "tell_parent" | "tell_worker") => agent && run,
-        Some("task_done") => run,
+        Some("task_done" | "note_search") => run,
         Some(
             "task_queue" | "task_list" | "task_release" | "task_retry" | "task_cancel"
             | "task_claim" | "worker_status" | "routing_guide",
@@ -102,7 +102,7 @@ pub(crate) fn offered(caller: Caller) -> Vec<Value> {
         Some("worker_wait") => !agent && run && !push,
         Some(
             "report_failure" | "queue_extend" | "refer_to_user" | "task_grade" | "task_amend"
-            | "rubric_guide",
+            | "rubric_guide" | "note_save" | "note_delete",
         ) => !agent && run,
         _ => !agent,
     });
@@ -143,6 +143,7 @@ mod tests {
             &["FERN_FROM", "FERN_SEQ"],
         ),
         (include_str!("../../prompts/reply-answer.txt"), &["FERN_RE"]),
+        (include_str!("../../prompts/notes.txt"), &["FERN_NOTES"]),
         (
             include_str!("../../prompts/questions-replied.txt"),
             &["FERN_QUESTIONS"],

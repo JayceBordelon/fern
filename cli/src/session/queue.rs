@@ -249,9 +249,14 @@ impl Hub {
     /// Opens a turn with a message. The client and the windows get it once it is on disk.
     async fn start(&mut self, mut message: Waiting) -> Result<(), Fault> {
         signed_in().await?;
-        let wire = self.address(&mut message).await?;
+        let mut wire = self.address(&mut message).await?;
+        let notes = self.opening(&message).await;
         let row = self.enter(&message, "turn").await?;
         self.begin(row);
+        if let Some((text, line)) = notes {
+            wire = format!("{wire}\n\n{text}");
+            self.add(json!({"type":"note","text":line}));
+        }
         let images = message.images.clone();
         if let Some(turn) = &mut self.turn {
             turn.said = Some(message);
@@ -760,6 +765,50 @@ mod tests {
             assert_eq!(codex.referred().await, left, "{case}");
             app.store.close().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_chat_starts_with_the_notes_that_fit_and_names_a_new_one() {
+        let mut codex = Codex::start().await;
+        let (app, run) = (codex.hub.app.clone(), codex.hub.session.run.clone());
+        *app.session.open.lock().unwrap() = Some(codex.hub.session.clone());
+        let author = json!({"text":"Run the parser tests with make check.","scope":"project"});
+        let saved = app.note_call(&run, "note_save", &author).await.unwrap();
+        assert_eq!(saved["saved"]["author"], "Codex, gpt-6.3-astra");
+        let mut inbox = app.session.inbox.lock().unwrap().take().unwrap();
+        let Some(Ask::Note(to, line)) = inbox.recv().await else {
+            panic!("the chat gets a line")
+        };
+        assert_eq!(to, run);
+        assert!(
+            line.contains("“Run the parser tests with make check.”"),
+            "{line}"
+        );
+        for text in ["Fix parser bugs first.", "Never commit generated files."] {
+            app.notes(&run, json!({"op":"save","text":text}))
+                .await
+                .unwrap();
+        }
+
+        // The user picked one of the two that fit, so only the other one is added.
+        let text = "Fix the parser\n\nMy saved notes:\n- Fix parser bugs first.";
+        let body = json!({"id":"first","text":text});
+        assert!(codex.hub.send(&body).await.is_ok());
+        codex.gets().await;
+        let note = include_str!("../../../prompts/notes.txt").replace(
+            "FERN_NOTES",
+            "- Run the parser tests with make check. (saved by Codex, gpt-6.3-astra)",
+        );
+        let note = format!("<fern source=\"notes\">\n{}\n</fern>", note.trim_end());
+        assert_eq!(codex.text, format!("{text}\n\n{note}"));
+        let rows = codex.hub.unsaved.values();
+        assert_eq!(rows.filter(|row| row["type"] == "note").count(), 1);
+        codex.starts("t1").await;
+        codex.ends().await;
+        codex.send("parser").await;
+        codex.gets().await;
+        assert_eq!(codex.text, "parser");
+        app.store.close().await.unwrap();
     }
 
     #[tokio::test]

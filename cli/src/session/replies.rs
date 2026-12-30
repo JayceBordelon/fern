@@ -15,14 +15,7 @@ impl Hub {
         let mut wire = message.wire.as_ref().unwrap_or(&message.text).clone();
         message.replies.clear();
         message.results.clear();
-        // The result of a command answers no question.
-        if message.command.is_some() {
-            return Ok(wire);
-        }
-        // Claude Code runs a command such as /compact itself, and a note would change it.
-        let command = message.text.split_whitespace().next().unwrap_or_default();
-        let command = command.strip_prefix('/').is_some_and(|c| !c.contains('/'));
-        if command && self.session.driver == "claude" {
+        if self.bare(message) {
             return Ok(wire);
         }
         let results;
@@ -48,6 +41,35 @@ impl Hub {
         }
         wire += &format!("<fern source=\"questions\">\n{note}\n</fern>");
         Ok(wire)
+    }
+
+    /// Whether a message goes out exactly as it is.
+    fn bare(&self, message: &Waiting) -> bool {
+        // Claude Code runs a command such as /compact itself, and a note would change it.
+        let command = message.text.split_whitespace().next().unwrap_or_default();
+        let command = command.strip_prefix('/').is_some_and(|c| !c.contains('/'));
+        // The result of a command of the user answers no question.
+        message.command.is_some() || command && self.session.driver == "claude"
+    }
+
+    /// The notes that fit the first message of a chat, for the client, and a line that names them.
+    pub(super) async fn opening(&self, message: &Waiting) -> Option<(String, String)> {
+        if !self.empty || self.bare(message) {
+            return None;
+        }
+        // Notes that the user picked are in the message and must not find more of themselves.
+        let words = message.text.split(crate::memory::HEADING).next()?;
+        let request = json!({"op":"recall","query":words,"stage":"chat"});
+        let found = self.app.notes(&self.session.run, request).await;
+        let found = found
+            .inspect_err(|error| eprintln!("fern: could not read the notes: {error:#}"))
+            .ok()?;
+        let (text, notes) = crate::daemon::notes::given(&found["items"], &message.text)?;
+        let line = format!(
+            "Notes that went along with this message: {}",
+            notes.join(", ")
+        );
+        Some((text, line))
     }
 
     /// The client has this message of the user.

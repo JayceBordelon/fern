@@ -21,6 +21,7 @@ mod suggest;
 use claims::Claim;
 pub(crate) use files::Project;
 use files::{Folder, Skipped};
+pub(crate) use recall::HEADING;
 use recall::{Limit, Ranker, Selective};
 use suggest::{Quote, Suggestion};
 
