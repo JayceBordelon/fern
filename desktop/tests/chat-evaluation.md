@@ -78,7 +78,7 @@ On macOS, build without `--self-test`, open **Fern Chat Benchmark** at the print
 1. With Codex, send `demo`. Look for Thinking, two plan steps, overlapping read and command calls, one answer, one code block and one table. Then send `/restart` and repeat.
 2. Send `demo` with Claude Code and Antigravity, with `/restart` before each. Check the title, token counts, tool details and Markdown.
 3. With Codex, send `review` twice, declining once and allowing once. Look for the permission above the message box and a visible declined command. Send `hold`, press Escape and restore the draft.
-4. Send `retry`, `fail` and `malformed`. Check **Settings > History > Failure history**, then recovery with the next message.
+4. Send `retry`, `fail` and `malformed`. Check **History > Failure history**, then recovery with the next message.
 5. With Codex, send `formats`, then `json`. Check short source links, nested bullets, the divider, a patch, a fraction and an exact 20-digit number.
 
 Rebuild with the regular scripts before packaging.
