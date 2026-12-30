@@ -310,6 +310,7 @@ async fn run() -> Result<i32> {
             }
             if area == "memory" {
                 request["stage"] = "chat".into();
+                request["folder"] = env::current_dir()?.to_str().into();
             } else {
                 request["limit"] = 100.into();
                 request["after"] = args.get("after").unwrap_or("0").parse::<u64>()?.into();

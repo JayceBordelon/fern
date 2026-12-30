@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use crate::memory::{Project, moved};
 use anyhow::{Context, Result, anyhow, ensure};
 use rusqlite::types::{Type, Value as Sql, ValueRef};
 use rusqlite::{
@@ -108,13 +109,22 @@ pub struct Store {
 impl Store {
     /// Opens the database at `path` on a dedicated thread. Returns once the schema is current.
     /// A database with a schema version newer than this build is refused and left unchanged.
+    /// The notes are in the folder `memory` beside it.
     pub async fn open(path: &Path) -> Result<Self> {
+        let notes = match path.parent() {
+            Some(home) if path != Path::new(MEMORY_PATH) => home.join("memory"),
+            _ => crate::memory_dir(),
+        };
+        Self::open_with(path, notes).await
+    }
+
+    async fn open_with(path: &Path, notes: PathBuf) -> Result<Self> {
         let path = path.to_path_buf();
         let (jobs, inbox) = mpsc::channel(QUEUE_DEPTH);
         let (ready, opened) = oneshot::channel();
         thread::Builder::new()
             .name("fern-store".to_owned())
-            .spawn(move || match Db::open(&path) {
+            .spawn(move || match Db::open(&path, notes) {
                 Ok(db) => {
                     let _ = ready.send(Ok(()));
                     serve(db, inbox);
@@ -132,9 +142,9 @@ impl Store {
     /// Opens the daemon's database. A damaged one is moved aside, and a new one takes its place.
     /// Returns where the old one is then. Only for the daemon: its lock proves that no other daemon
     /// has the file open.
-    pub async fn open_or_replace(path: &Path) -> Result<(Self, Option<PathBuf>)> {
+    pub async fn open_or_replace(path: &Path, notes: PathBuf) -> Result<(Self, Option<PathBuf>)> {
         let opened = match check(path).await {
-            Ok(()) => Self::open(path).await,
+            Ok(()) => Self::open_with(path, notes.clone()).await,
             Err(error) => Err(error),
         };
         let error = match opened {
@@ -144,7 +154,7 @@ impl Store {
         };
         let aside = set_aside(path)?;
         eprintln!("fern: {error:#}. The database is now {}", aside.display());
-        Ok((Self::open(path).await?, Some(aside)))
+        Ok((Self::open_with(path, notes).await?, Some(aside)))
     }
 
     async fn call<T, F>(&self, op: F) -> Result<T>
@@ -246,6 +256,11 @@ impl Store {
 
     /// Runs one memory request on the same writer and returns its reply.
     pub async fn memory(&self, request: Value) -> Result<Value> {
+        // Without the folder, its ID still finds the notes.
+        let folder = match request["folder"].as_str() {
+            Some(cwd) => projects::Folder::of(cwd).await.ok(),
+            None => None,
+        };
         self.call(move |db| {
             let (workspace, _) = crate::ledger::scope(&request)?;
             match request["op"].as_str() {
@@ -253,10 +268,40 @@ impl Store {
                 Some("impact_record") => {
                     crate::impact::record(&db.conn, &request, workspace, crate::now_ms())
                 }
-                _ => db.local(request, crate::memory::apply),
+                _ => {
+                    let project = match folder {
+                        Some(folder) => folder.notes(),
+                        None => Project::new("folder", None, &[workspace]),
+                    };
+                    let notes = db.notes.clone();
+                    db.local(request, |conn, request| {
+                        crate::memory::apply(conn, &notes, &project, request)
+                    })
+                }
             }
         })
         .await
+    }
+
+    /// Turns the notes of earlier versions into files. Does nothing when they all are.
+    pub(crate) async fn move_notes(&self) -> Result<()> {
+        let Some(places) = self.call(|db| moved::pending(&db.conn)).await? else {
+            return Ok(());
+        };
+        let mut projects = std::collections::BTreeMap::new();
+        for moved::Place { id, path, name } in places {
+            let folder = match path.as_deref().and_then(Path::to_str) {
+                Some(path) => projects::Folder::of(path).await.ok(),
+                None => None,
+            };
+            let project = match folder {
+                Some(folder) => folder.notes(),
+                None => Project::new(name.as_deref().unwrap_or("folder"), None, &[&id]),
+            };
+            projects.insert(id, project);
+        }
+        self.call(move |db| moved::apply(&db.conn, &db.notes, &projects))
+            .await
     }
 
     /// Deletes telemetry older than `RETENTION_MS` and runs that started before the cutoff,
@@ -378,10 +423,12 @@ struct Db {
     unsaved_reads: std::collections::HashMap<String, (i64, i64)>,
     conn: Connection,
     path: PathBuf,
+    /// The folder with the notes.
+    notes: PathBuf,
 }
 
 impl Db {
-    fn open(path: &Path) -> Result<Self> {
+    fn open(path: &Path, notes: PathBuf) -> Result<Self> {
         if path != Path::new(MEMORY_PATH) {
             protect(path)?;
         }
@@ -408,6 +455,7 @@ impl Db {
             conn,
             unsaved_reads: Default::default(),
             path: path.to_path_buf(),
+            notes,
         })
     }
 
@@ -419,7 +467,7 @@ impl Db {
     fn local(
         &mut self,
         request: Value,
-        apply: fn(&mut Connection, Value) -> Result<Value>,
+        apply: impl FnOnce(&mut Connection, Value) -> Result<Value>,
     ) -> Result<Value> {
         let erases = matches!(
             request["op"].as_str(),
@@ -1380,7 +1428,11 @@ PRAGMA user_version = 7;
         // A newer version can still read its own.
         let newer = format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1);
         Connection::open(&path)?.execute_batch(&newer)?;
-        assert!(Store::open_or_replace(&path).await.is_err());
+        assert!(
+            Store::open_or_replace(&path, "memory".into())
+                .await
+                .is_err()
+        );
         assert_eq!(schema_version(&path)?, SCHEMA_VERSION + 1);
         assert_eq!(names(), [""; 0]);
 
@@ -1389,13 +1441,13 @@ PRAGMA user_version = 7;
         fs::write(sidecar(&path, "-wal"), "its log")?;
         assert_eq!(set_aside(&path)?, sidecar(&path, ".broken-1"));
         fs::write(&path, &garbage)?;
-        let (store, aside) = Store::open_or_replace(&path).await?;
+        let (store, aside) = Store::open_or_replace(&path, "memory".into()).await?;
         let aside = aside.expect("a new name");
         assert_eq!(aside, sidecar(&path, ".broken-2"));
         assert_eq!(fs::read_to_string(&aside)?, garbage);
         store.close().await?;
 
-        let (store, aside) = Store::open_or_replace(&path).await?;
+        let (store, aside) = Store::open_or_replace(&path, "memory".into()).await?;
         assert_eq!(aside, None);
         let all = [
             "fern.db.broken-1",
@@ -1432,7 +1484,7 @@ PRAGMA user_version = 7;
             let mut bytes = fs::read(&whole)?;
             bytes[(page - 1) * size..page * size].fill(0xA5);
             fs::write(&path, &bytes)?;
-            let (store, aside) = Store::open_or_replace(&path).await?;
+            let (store, aside) = Store::open_or_replace(&path, "memory".into()).await?;
             let aside = aside.unwrap_or_else(|| panic!("{name} stays"));
             assert_eq!(fs::read(aside)?, bytes, "{name}");
             assert!(store.tasks(None).await?.is_empty());

@@ -78,7 +78,7 @@ test("Every action sends a request the daemon knows, and deletions ask first", a
   memory.reset()
   list = lists[0]!
   await choose("Everything")
-  expect(changes().map(({ op, id, scope }) => [op, id ?? scope])).toEqual([["confirm", "s1"], ["save", "n3"], ["save", "n3"], ["reject", "s3"], ["settings", undefined], ["forget", "n3"], ["reset", "corrections"], ["reset", "all"]])
+  expect(changes().map(({ op, id, scope }) => [op, id ?? scope])).toEqual([["confirm", "s1"], ["save", helpful.id], ["save", helpful.id], ["reject", "s3"], ["settings", undefined], ["forget", helpful.id], ["reset", "corrections"], ["reset", "all"]])
   expect(state().status.text).toBe("Deleted everything.")
 })
 

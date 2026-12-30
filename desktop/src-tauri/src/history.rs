@@ -46,6 +46,10 @@ pub async fn local_data(
     ) {
         return Err("Unsupported local operation.".into());
     }
+    if area == "memory" {
+        // The notes of a repository also count in its worktrees, which only the folder tells.
+        body["folder"] = workspace.to_str().into();
+    }
     scoped(workspace, &mut body)?;
     if !fern::local::ready().await && !ensure_service(&find()?).await? {
         return Err("Wait for agents to finish before updating the Fern engine.".into());

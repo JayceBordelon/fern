@@ -1040,7 +1040,7 @@ impl Hub {
             return;
         }
         let request = json!({"op":"feedback","kind":"correction","stage":"chat","text":text,
-            "session":self.session.run,"workspace_id":workspace,"profile_id":"local"});
+            "session":self.session.run,"workspace_id":workspace,"folder":root,"profile_id":"local"});
         let saved = self.app.store.memory(request).await;
         if saved.is_ok_and(|reply| reply["recorded"].as_i64() > Some(0)) {
             self.tell(json!({"type":"learned"}));

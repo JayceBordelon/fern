@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     failures::{git, normalize_remote},
     local::workspace_id,
+    memory::Project,
 };
 
 /// Older versions ignore these tables, so they need no new schema version.
@@ -27,6 +28,7 @@ CREATE INDEX IF NOT EXISTS project_folders_project ON project_folders (project_i
 pub(crate) struct Folder {
     /// The `workspace_id` of the main checkout, then of the folder where the work starts.
     ids: [String; 2],
+    main: PathBuf,
     name: String,
     remote: Option<String>,
 }
@@ -58,13 +60,21 @@ impl Folder {
                 None => main.display().to_string(),
             },
             remote: origin.ok().and_then(|url| normalize_remote(&url)),
+            main,
         })
+    }
+
+    /// The same project for the notes on disk.
+    pub(super) fn notes(&self) -> Project {
+        let ids = self.ids.each_ref().map(String::as_str);
+        Project::new(&self.name, Some(&self.main), &ids)
     }
 
     #[cfg(test)]
     pub(super) fn fixed(ids: [&str; 2], remote: Option<&str>) -> Self {
         Self {
             ids: ids.map(Into::into),
+            main: "/shop".into(),
             name: "shop".into(),
             remote: remote.map(Into::into),
         }

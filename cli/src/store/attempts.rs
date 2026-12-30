@@ -371,8 +371,7 @@ mod tests {
         let db = Connection::open(&path)?;
         db.execute_batch(
             "DROP TABLE task_attempts; DROP TABLE project_folders; DROP TABLE projects;
-             INSERT INTO memory_notes (profile_id, workspace_id, stage, text, always, enabled, learned, at_ms)
-                 VALUES ('local', 'ws-old', 'any', 'Use pnpm.', 0, 1, 0, 1);",
+             CREATE TABLE memory_notes (text TEXT); INSERT INTO memory_notes VALUES ('Use pnpm.');",
         )?;
         let before: Vec<i64> = column(&path, TABLES);
         let row = |id: &str, result: &str, at: i64| {

@@ -19,6 +19,7 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export FERN_HOME="$tmp/home"
+unset FERN_MEMORY
 mkdir -p "$FERN_HOME" "$tmp/bin" "$tmp/check" dist
 if [ "$triple" = "$host" ]; then
   cargo build --locked --release --bin fern

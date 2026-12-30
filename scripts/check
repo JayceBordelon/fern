@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export FERN_HOME="$tmp/home"
+unset FERN_MEMORY
 mkdir "$FERN_HOME"
 lint() {
   cargo fmt --all --check

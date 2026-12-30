@@ -1090,7 +1090,13 @@ fn leave_start() -> Result<()> {
         }
     }
     // Relative folders were meant from there.
-    for name in ["FERN_HOME", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+    for name in [
+        "FERN_HOME",
+        "FERN_MEMORY",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+    ] {
         if let Some(dir) = std::env::var_os(name).filter(|dir| !dir.is_empty()) {
             // SAFETY: as above.
             unsafe { std::env::set_var(name, std::path::absolute(dir)?) };
@@ -1113,7 +1119,7 @@ pub async fn run() -> Result<()> {
         crate::transport::clear_stopped();
         let api = crate::local::listen_api(&home)?;
         let local = crate::local::listen(&home)?;
-        let opened = Store::open_or_replace(&home.join("fern.db")).await?;
+        let opened = Store::open_or_replace(&home.join("fern.db"), crate::memory_dir()).await?;
         anyhow::Ok((lock, api, local, opened))
     };
     let (windows, files) = tokio::join!(windows, files);
@@ -1133,6 +1139,11 @@ pub async fn run() -> Result<()> {
     let result = async {
         let restore = async {
             let _restoring = restoring;
+            if let Err(error) = app.store.move_notes().await {
+                eprintln!(
+                    "fern: some notes are not files yet, the next start tries again: {error:#}"
+                );
+            }
             app.initialize_workers().await
         };
         let browser = Router::new()

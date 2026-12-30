@@ -13,8 +13,21 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// The line above the notes in a message. Learning stops reading there, so a note never becomes evidence.
 pub(super) const HEADING: &str = "My saved notes:";
-const ITEMS: usize = 3;
-const TOKENS: usize = 300;
+/// How many notes go into one answer, and their size with the heading.
+pub(super) struct Limit {
+    items: usize,
+    tokens: usize,
+}
+/// For a message.
+pub(super) const OFFER: Limit = Limit {
+    items: 3,
+    tokens: 300,
+};
+/// For a model that asks for notes itself.
+pub(super) const SEARCH: Limit = Limit {
+    items: 10,
+    tokens: 1000,
+};
 
 // What each reason adds to a score. A word counts for less when several notes share it.
 const WORD: i64 = 12;
@@ -197,8 +210,14 @@ fn terms(text: &str) -> BTreeMap<String, String> {
     terms
 }
 
-/// Up to three notes that fit the budget, with the reasons for each and for the ones left out.
-pub(super) fn offer(notes: &[Note], message: &str, stage: &str, ranker: &dyn Ranker) -> Value {
+/// The notes that fit the budget, with the reasons for each and for the ones left out.
+pub(super) fn offer(
+    notes: &[Note],
+    message: &str,
+    stage: &str,
+    ranker: &dyn Ranker,
+    limit: &Limit,
+) -> Value {
     let mut usable: Vec<&Note> = notes
         .iter()
         .filter(|note| note.enabled && (note.stage == "any" || note.stage == stage))
@@ -225,9 +244,9 @@ pub(super) fn offer(notes: &[Note], message: &str, stage: &str, ranker: &dyn Ran
     let mut total = overhead();
     for (note, found) in ranked {
         let cost = cost(&note.text);
-        let reason = if items.len() == ITEMS {
+        let reason = if items.len() == limit.items {
             "limit"
-        } else if total + cost > TOKENS {
+        } else if total + cost > limit.tokens {
             "tokens"
         } else {
             total += cost;
@@ -245,13 +264,13 @@ pub(super) fn offer(notes: &[Note], message: &str, stage: &str, ranker: &dyn Ran
         "items": items,
         "skipped": skipped,
         "heading": HEADING,
-        "limit": {"items": ITEMS, "tokens": TOKENS},
+        "limit": {"items": limit.items, "tokens": limit.tokens},
     })
 }
 
 /// A note too long to be offered on its own could never be offered at all.
 pub(super) fn fits(text: &str) -> bool {
-    overhead() + cost(text) <= TOKENS
+    overhead() + cost(text) <= OFFER.tokens
 }
 
 /// The blank line and the heading that come with any note.

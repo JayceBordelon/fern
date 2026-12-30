@@ -112,6 +112,15 @@ pub fn config_dir() -> PathBuf {
 pub fn state_dir() -> PathBuf {
     dir("XDG_STATE_HOME", ".local/state")
 }
+/// Where the notes are that every model shares.
+pub fn memory_dir() -> PathBuf {
+    #[cfg(test)]
+    return state_dir().join("memory");
+    #[cfg(not(test))]
+    env("FERN_MEMORY")
+        .or_else(|| Some(env("FERN_HOME")?.join("memory")))
+        .unwrap_or_else(|| home().join(".heldout/memory"))
+}
 #[cfg(test)]
 fn dir(_: &str, _: &str) -> PathBuf {
     // Every current-thread test gets a private home without mutating the process environment, and
@@ -125,16 +134,20 @@ fn dir(_: &str, _: &str) -> PathBuf {
     HOME.with(|h| h.path().to_owned())
 }
 #[cfg(not(test))]
+fn env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|s| !s.is_empty())
+        .map(|dir| std::path::absolute(&dir).unwrap_or(dir.into()))
+}
+#[cfg(not(test))]
+fn home() -> PathBuf {
+    env("HOME").expect("fern: HOME is not set")
+}
+#[cfg(not(test))]
 fn dir(xdg: &str, default: &str) -> PathBuf {
-    let env = |k: &str| {
-        std::env::var_os(k)
-            .filter(|s| !s.is_empty())
-            .map(|dir| std::path::absolute(&dir).unwrap_or(dir.into()))
-    };
     if let Some(dir) = env("FERN_HOME") {
         return dir;
     }
-    let home = || env("HOME").expect("fern: HOME is not set");
     env(xdg)
         .filter(|_| !(cfg!(target_os = "macos") && xdg == "XDG_STATE_HOME"))
         .unwrap_or_else(|| {
