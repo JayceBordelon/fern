@@ -4,18 +4,6 @@ use super::*;
 use anyhow::bail;
 use serde_json::json;
 
-// A peer message owns its deadline. Deleting the ledger entry also drops
-// it from the rate counters and escalation queue.
-pub(super) const PEERS: &str = "
-CREATE TABLE peer_messages (
-    seq INTEGER PRIMARY KEY REFERENCES events(seq) ON DELETE CASCADE,
-    run_id TEXT NOT NULL,
-    due_ms INTEGER
-);
-CREATE INDEX peers_run ON peer_messages(run_id);
-CREATE INDEX peers_due ON peer_messages(due_ms) WHERE due_ms IS NOT NULL;
-";
-
 /// How long a peer has to answer before the Orchestrator hears of the question.
 const ANSWER_MS: i64 = 120_000;
 
@@ -64,33 +52,29 @@ pub(super) fn copy_for_lead(tx: &Transaction<'_>, msg: &Value, seq: i64) -> Resu
     Ok(Some(json!({"msg":note})))
 }
 
-/// Finds the few messages of a run among its telemetry and file rows. SQLite uses it only for a query
-/// that says `message IS NOT NULL` itself. It is made at every open and is no schema version of its
-/// own, because an older Fern refuses a newer version but keeps this index up to date.
-pub(super) const INDEX: &str = "CREATE INDEX IF NOT EXISTS events_messages
-    ON events(run_id, kind, seq) WHERE message IS NOT NULL";
-
+/// `events_messages` finds the few messages of a run among its telemetry and file rows. SQLite uses it
+/// only for a query that says `message IS NOT NULL` itself.
+///
+/// Deleting a message, also through workspace erasure and retention, deletes what depends on it: the
+/// deadline of a question to a peer, one delivery per recipient, and what resumes an agent. An empty
+/// inbox does not end a session, so that belongs to the latest start of the agent.
 pub(super) const SCHEMA: &str = "
-ALTER TABLE events ADD COLUMN message TEXT;
-ALTER TABLE events ADD COLUMN delivered_ms INTEGER;
+CREATE INDEX events_messages ON events(run_id, kind, seq) WHERE message IS NOT NULL;
 CREATE INDEX events_inbox ON events(run_id, delivered_ms, seq)
     WHERE message IS NOT NULL AND json_extract(message, '$.to') = 'lead';
-";
-
-// One delivery per recipient. Deletion of the parent message (including
-// workspace erasure and retention) also erases its local resume information.
-pub(super) const WORKER_INBOX: &str = "
+CREATE TABLE peer_messages (
+    seq INTEGER PRIMARY KEY REFERENCES events(seq) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    due_ms INTEGER
+);
+CREATE INDEX peers_run ON peer_messages(run_id);
+CREATE INDEX peers_due ON peer_messages(due_ms) WHERE due_ms IS NOT NULL;
 CREATE TABLE worker_inbox (
     seq INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
     run_id TEXT NOT NULL, agent_id TEXT NOT NULL, resume TEXT NOT NULL,
     PRIMARY KEY(seq, agent_id)
 );
 CREATE INDEX worker_pending ON worker_inbox(run_id, agent_id, seq);
-";
-
-// An empty inbox does not end a session. Tie its private checkpoint to the
-// latest start event so retention and workspace erasure also remove it.
-pub(super) const WORKER_SESSIONS: &str = "
 CREATE TABLE worker_sessions (
     seq INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
     run_id TEXT NOT NULL, agent_id TEXT NOT NULL, resume TEXT NOT NULL,
@@ -994,89 +978,9 @@ mod tests {
         store.close().await
     }
 
-    /// What 1.0.2 left behind: a question with two answers, one whose answer was still on its way,
-    /// one answered through its copy, and one nobody answered. No row names what it replies to.
-    #[tokio::test]
-    async fn an_old_ledger_keeps_its_questions_and_their_first_answers() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        Store::open(&path).await?.close().await?;
-        let old = Connection::open(&path)?;
-        let version = user_version(&old)?;
-        let add =
-            |seq: i64, msg: Value, inboxes: &[&str]| -> Result<()> {
-                let agent = match msg["from"].as_str() {
-                    Some("lead") => &msg["to"],
-                    _ => &msg["from"],
-                };
-                old.execute(
-                "INSERT INTO events (seq,source,run_id,agent_id,kind,ts_ms,recv_ms,message,dkey)
-                 VALUES (?1,'message','r',?2,?3,1,1,?4,?5)",
-                params![seq, agent.as_str(), msg["kind"].as_str(), msg, format!("k{seq}")],
-            )?;
-                for id in inboxes {
-                    old.execute(
-                    "INSERT INTO worker_inbox (seq,run_id,agent_id,resume) VALUES (?1,'r',?2,?3)",
-                    params![seq, id, json!({"id":id,"session":"s","delivered_seq":3})],
-                )?;
-                }
-                Ok(())
-            };
-        let msg = |row: Value| row["msg"].clone();
-        let mut copy = msg(sent("w1", "lead", "question"));
-        copy["escalated_from"] = 6.into();
-        let mut by_user = msg(answer("lead", "w1", 1));
-        by_user["by"] = "user".into();
-        add(1, msg(asked("w1", "lead")), &[])?;
-        add(2, by_user, &[])?;
-        add(3, msg(answer("lead", "w1", 1)), &[])?;
-        add(4, msg(asked("w1", "lead")), &["w1"])?;
-        add(5, msg(answer("lead", "w1", 4)), &["w1"])?;
-        add(6, msg(asked("w1", "w2")), &["w1"])?;
-        add(7, copy, &[])?;
-        add(8, msg(answer("lead", "w1", 7)), &["w1"])?;
-        add(9, msg(asked("w1", "lead")), &["w1"])?;
-        add(10, msg(asked("w3", "lead")), &["w3"])?;
-        add(11, msg(sent("w3", "lead", "done")), &[])?;
-        drop(old);
-
-        let store = Store::open(&path).await?;
-        assert_eq!(user_version(&Connection::open(&path)?)?, version);
-        for (from, re, first) in [
-            ("lead", 1, "the user in #2"),
-            ("lead", 4, "the Orchestrator in #5"),
-            ("lead", 7, "the Orchestrator in #8"),
-            ("w2", 6, "the Orchestrator in #8"),
-        ] {
-            let error = refused(&store, answer(from, "w1", re)).await;
-            assert!(error.contains(first), "{error}");
-        }
-        let ended = refused(&store, answer("lead", "w3", 10)).await;
-        assert!(ended.contains("closed"), "{ended}");
-        // Both answers still arrive, and only the unanswered question is still open.
-        let pending = store.worker_pending("r".into()).await?;
-        let mut waiting: Vec<_> = pending
-            .iter()
-            .filter(|(info, _)| info["id"] == "w1")
-            .map(|(_, msg)| msg["seq"].as_i64().unwrap())
-            .collect();
-        assert_eq!(waiting, [5, 8, 9]);
-        read(&store, "w1", 8).await;
-        write(&store, answer("lead", "w1", 9)).await?;
-        waiting.clear();
-        for (info, msg) in store.worker_pending("r".into()).await? {
-            if info["id"] == "w1" {
-                waiting.push(msg["seq"].as_i64().unwrap());
-            }
-        }
-        assert_eq!(waiting, [12]);
-        store.close().await
-    }
-
     /// Fills run `r` with `rows` rows shaped like a long session: almost all file changes, 100
     /// answered questions, half of them through a copy to the Orchestrator, after 22 that are still
-    /// open in inboxes. A fifth of the rows belong to another run. It has no message index, like any
-    /// ledger 1.0.2 left behind. Returns the open questions.
+    /// open in inboxes. A fifth of the rows belong to another run. Returns the open questions.
     fn long_session(path: &Path, rows: i64) -> Result<Vec<i64>> {
         let mut ledger = Connection::open(path)?;
         let tx = ledger.transaction()?;
@@ -1133,7 +1037,6 @@ mod tests {
             }
             files("other", rows / 5)?;
         }
-        tx.execute_batch("DROP INDEX events_messages")?;
         tx.commit()?;
         Ok(open)
     }
@@ -1210,8 +1113,6 @@ mod tests {
         let took = message_queries(&store, &open).await?;
         let total: Duration = took.iter().map(|(_, time)| *time).sum();
         assert!(total < Duration::from_millis(500), "{took:?}");
-        // 1.0.2 refuses a ledger with a higher version.
-        assert_eq!(user_version(&Connection::open(&path)?)?, 18);
         store.close().await
     }
 

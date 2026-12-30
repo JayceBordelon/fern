@@ -186,7 +186,8 @@ async fn attempts() {
         start(&lead, "wait", "linger", false).await;
         let stop = crate::client()
             .post(format!("{base}/stop"))
-            .header("x-fern-stop", "1");
+            .header("x-fern-stop", "1")
+            .header("x-fern-home", crate::transport::home());
         assert_eq!(stop.send().await.unwrap().status(), 204);
         until("the ledger line for the user's stop", || {
             SAVED.lock().unwrap().last().unwrap()["source"] == "user"

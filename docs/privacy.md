@@ -34,7 +34,7 @@ Your chats, files, tasks and the output of commands you run with `!` go straight
 | Your email address and the ID of your Google account | To know the account is yours | Until your account is deleted |
 | Sign-in times, IP address and the program you used | To run and protect the sign-in | With your account. Supabase's logs name your email address too and can keep a copy longer. Write to me and I will tell you how long |
 
-Heldout asks Google for no name and no picture. Versions up to 1.1.0 did get them, and I delete those that were stored. Your email address never goes to a model provider.
+Heldout asks Google for no name and no picture. Your email address never goes to a model provider.
 
 Heldout never gets your Google password and cannot read your mail or files. It uses Google data only for what this page describes, following the Google API Services User Data Policy, including Limited Use.
 

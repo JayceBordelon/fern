@@ -178,7 +178,7 @@ export class Crew {
       if (next.effort != null) agent.effort = line(next.effort, 64)
       if (next.title != null) agent.title = line(next.title, maxText)
       if (Object.hasOwn(next, "effort_source"))
-        agent.effortSource = ["default", "explicit", "climbed"].includes(next.effort_source!) ? next.effort_source! : ""
+        agent.effortSource = ["default", "explicit"].includes(next.effort_source!) ? next.effort_source! : ""
       if (Object.hasOwn(next, "access")) agent.full = next.access === "full"
       return { id }
     }

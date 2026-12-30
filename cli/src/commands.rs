@@ -136,7 +136,7 @@ pub async fn pref(args: &[String], clear: bool, share: bool) -> Result<()> {
     if clear || !args.is_empty() {
         return set_pref(args, clear).await;
     }
-    let current = crate::account::load_pref(true)
+    let current = crate::account::load_pref()
         .await
         .map_err(|error| error.to_string());
 
@@ -256,7 +256,7 @@ fn preference(harness: Option<&str>, model: Option<&str>) -> Value {
 /// Print daemon, account, quota, and provider harness status.
 pub async fn status() -> Result<()> {
     let (pref, session, health, daemon, usage) = tokio::join!(
-        crate::account::load_pref(true),
+        crate::account::load_pref(),
         sign_in_state(),
         fetch_json(format!("{}/health", crate::daemon_url())),
         fetch_json(format!("{}/status", crate::daemon_url())),
@@ -1640,7 +1640,7 @@ mod tests {
         for args in [&[][..], &["on".to_owned()], &["off".to_owned()]] {
             pref(args, false, true).await.unwrap();
         }
-        assert_eq!(crate::account::load_pref(false).await.unwrap(), None);
+        assert_eq!(crate::account::load_pref().await.unwrap(), None);
     }
 
     #[test]

@@ -377,15 +377,6 @@ export class Daemon {
         this.store({type:"note",text:"Claude Code was stopped. The next message resumes its session in a new process. Agents keep running."})
         return {}
       case "restart": return this.restart(body)
-      case "adopt": {
-        const adopted = this.empty
-        if (adopted) {
-          const {run,workspace,driver,model,effort} = body
-          Object.assign(this,{run,workspace,driver,model,effort,empty:false})
-          this.store({type:"note",text:"This session continues your last chat from before the update."})
-        }
-        return {adopted}
-      }
       default: return {}
     }
   }

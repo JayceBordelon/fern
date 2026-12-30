@@ -6,18 +6,12 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 const MS: i64 = 86_400_000;
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS recall_daily (
+pub(crate) const SCHEMA: &str = "CREATE TABLE recall_daily (
   profile_id TEXT NOT NULL, workspace_id TEXT NOT NULL, day INTEGER NOT NULL,
   offered INTEGER NOT NULL, included INTEGER NOT NULL, skipped INTEGER NOT NULL,
   helpful INTEGER NOT NULL, unhelpful INTEGER NOT NULL, tokens INTEGER NOT NULL,
   PRIMARY KEY(profile_id,workspace_id,day)
 ) WITHOUT ROWID;";
-
-pub(crate) fn init(conn: &Connection) -> Result<()> {
-    conn.execute_batch(SCHEMA)?;
-    prune(conn, crate::now_ms())?;
-    Ok(())
-}
 
 pub(crate) fn prune(conn: &Connection, now: i64) -> Result<()> {
     conn.execute("DELETE FROM recall_daily WHERE day <= ?1", [now / MS - 28])?;
@@ -93,7 +87,7 @@ pub(crate) fn report(conn: &Connection, workspace: Option<&str>, now: i64) -> Re
     Ok(json!({"learning":true,"weeks":weeks}))
 }
 
-/// The read-only CLI never starts a daemon or migrates an installation.
+/// The read-only CLI never starts a daemon or creates a database.
 pub fn inspect(path: &Path, workspace: Option<&str>) -> Result<Value> {
     ensure!(path.is_file(), "No local history found.");
     let db = Connection::open_with_flags(
@@ -113,8 +107,8 @@ mod tests {
     #[test]
     fn cold_start_budget_views_and_expiration() -> Result<()> {
         let db = Connection::open_in_memory()?;
-        init(&db)?;
-        crate::memory::init(&db)?;
+        db.execute_batch(SCHEMA)?;
+        db.execute_batch(crate::memory::SCHEMA)?;
         let now = MS * 40;
         let note = json!({"outcome":"used","tokens":21,"text":"DO_NOT_STORE"});
         assert_eq!(record(&db, &note, "a", now)?["recorded"], false);

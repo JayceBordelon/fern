@@ -112,24 +112,14 @@ Heldout keeps [one chat open](app.md#one-open-chat), so closing the window loses
 ## Upgrade
 
 1. Finish active work, choose **Stop Heldout** in **Settings**, then quit. The daemon stays stopped until you open Heldout again. In a terminal, quit the app and run `fern stop` instead. The app [brings `fern`](config.md#command-line).
-2. Back up `fern.db` and, if they exist, `fern.db-wal` and `fern.db-shm` ([where they are](config.md#where-things-live)). You need them to go back. Your [notes](learning.md#notes-are-files) are files in a folder of their own.
-3. On a Mac, move the old app out of **Applications** and keep it, in case you want to go back.
+2. To keep a backup, copy `fern.db` and, if they exist, `fern.db-wal` and `fern.db-shm` ([where they are](config.md#where-things-live)). Your [notes](learning.md#notes-are-files) are files in a folder of their own.
+3. On a Mac, delete the old app from **Applications**.
 4. Install the new version with the steps above.
 5. Update a standalone `fern` command too. Run `curl -fsSL https://fern-agent.com/install | sh`, or `brew upgrade fern` if it came from Homebrew. On Linux, the app has already replaced the one in `~/.local/bin`.
 
-If a compatible older daemon is still busy, the new window opens its session so you can answer waiting agents. If the older daemon lacks the private API, finish its agents and run `fern stop` with the older CLI before reopening the app.
+If the daemon of the last version is still busy, the new window opens its session so you can answer waiting agents.
 
 The [changelog](../CHANGELOG.md) says when an upgrade changes your data.
-
-### Go back
-
-An older version may open the newer database, but it ignores what the newer version added. Restore the backup you made before the upgrade. Anything newer is missing from it. Version 1.1.0 and older read notes from the database only, so it has those from before they became files.
-
-1. If you chose **Also with the lid closed** in Settings, choose another option, because an older version may not remove the [Mac service](app.md#keep-awake).
-2. Stop Heldout and quit, as in step 1 of the upgrade.
-3. Move `fern.db`, `fern.db-wal` and `fern.db-shm` to another folder, whichever exist. Then copy the backup to their place.
-4. On a Mac, delete the new app and put back the one you kept. On Linux, unpack the archive of [the older release](https://github.com/JayceBordelon/heldout/releases) as you did the new one.
-5. For a standalone `fern`, name the version: `curl -fsSL https://fern-agent.com/install | FERN_VERSION=1.0.2 sh`.
 
 ## Remove
 

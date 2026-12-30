@@ -90,7 +90,6 @@ test("An agent says who chose its model, and what set its effort only when that 
   for (const [chosen_by, source, expected] of [
     ["lead", "explicit", ["Model chosen by the Orchestrator", "high effort"]],
     ["w2", "default", ["Model chosen by w2", "high effort (the model's default)"]],
-    [null, "climbed", ["high effort (raised after a failure)"]],
     [undefined, undefined, ["high effort"]],
   ] as const) {
     const crew = new Crew(run)

@@ -53,7 +53,7 @@ pub(crate) struct Project {
 
 impl Project {
     /// The path of the main folder makes the key, so it outlives a restored backup, which changes every
-    /// `workspace_id`. Those find the notes from before anybody knew the path.
+    /// `workspace_id`.
     pub(crate) fn new(name: &str, path: Option<&Path>, workspaces: &[&str]) -> Self {
         let path = path.map(|path| {
             let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
@@ -67,10 +67,6 @@ impl Project {
             name: name.to_owned(),
             keys: path.into_iter().chain(ids).collect(),
         }
-    }
-
-    pub(super) fn keys(&self) -> &[String] {
-        &self.keys
     }
 
     pub(super) fn holds(&self, folder: &str) -> bool {

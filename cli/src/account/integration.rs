@@ -165,20 +165,6 @@ async fn old() -> Result<Session> {
     Ok(session)
 }
 
-#[tokio::test]
-async fn a_sign_in_of_1_1_0_stays_and_loses_its_name() -> Result<()> {
-    let old = json!({"access_token":"holds a name","refresh_token":"refresh","expires_at":1,
-        "user_id":"user","email":EMAIL,"notice_version":3,"name":"A Name","picture":"p"});
-    fs::write(session_path(), old.to_string()).await?;
-    let session = load_session().await?.unwrap();
-    assert_eq!((session.email.as_str(), session.checked_ms), (EMAIL, 0));
-    let text = fs::read_to_string(session_path()).await?;
-    assert!(!text.contains("name") && !text.contains("picture") && !text.contains("access"));
-    let mode = fs::metadata(session_path()).await?.permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
-    Ok(())
-}
-
 /// As long as this lives, this process can create files but not write to them, as on a full disk.
 struct Full(libc::rlimit);
 
@@ -220,19 +206,6 @@ async fn a_full_disk_never_replaces_the_session() -> Result<()> {
     assert!(save_session(&next).await.is_err());
     drop(full);
     assert_eq!(load_session().await?, Some(session));
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_sign_in_of_1_1_0_holds_until_its_name_can_be_removed() -> Result<()> {
-    let old = json!({"refresh_token":"refresh","email":EMAIL,"name":"A Name"}).to_string();
-    fs::write(session_path(), &old).await?;
-    let full = Full::new();
-    assert_eq!(load_session().await?.unwrap().email, EMAIL);
-    assert_eq!(fs::read_to_string(session_path()).await?, old);
-    drop(full);
-    load_session().await?;
-    assert!(!fs::read_to_string(session_path()).await?.contains("name"));
     Ok(())
 }
 

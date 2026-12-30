@@ -34,7 +34,7 @@ echo 'int main(void) { return 0; }' > fixture.c
 printf '#!/bin/sh\nexit 0\n' > cargo
 chmod +x cargo
 cp cargo npm
-PATH="$tmp:$PATH" CARGO_TARGET_DIR="$tmp" FERN_PREVIEW_LEDGER=0 "$desktop/scripts/build-macos.sh"
+PATH="$tmp:$PATH" CARGO_TARGET_DIR="$tmp" "$desktop/scripts/build-macos.sh"
 
 # A running app can hide an incorrect Finder icon. Check the signed bundle alone.
 icon=$(plutil -extract CFBundleIconFile raw -o - "$app/Contents/Info.plist")

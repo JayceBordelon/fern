@@ -433,9 +433,15 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
     };
     let stop = || {
         let url = format!("{}/stop", fern::daemon_url());
-        fern::local::http().post(url).header("x-fern-stop", "1")
+        fern::local::http()
+            .post(url)
+            .header("x-fern-stop", "1")
+            .header(
+                "x-fern-home",
+                home.canonicalize().unwrap().to_str().unwrap(),
+            )
     };
-    // An earlier engine can answer desktop requests but has no private API.
+    // A daemon can answer on its port while its private API is out of reach.
     assert!(start().await);
     let api = home.join("ipc/api.sock");
     let hidden = home.join("ipc/hidden.sock");
@@ -458,7 +464,7 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
     for (end, again) in [
         ("killed", true),
         ("replaced by an update", true),
-        ("stopped by an earlier fern", false),
+        ("stopped over HTTP", false),
         ("fern stop", false),
         ("fern stop, but it had crashed", false),
     ] {
@@ -480,7 +486,7 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
                 let idle = stop().header("x-fern-if-idle", fern::VERSION);
                 idle.send().await.unwrap();
             }
-            "stopped by an earlier fern" => {
+            "stopped over HTTP" => {
                 stop().send().await.unwrap();
             }
             "fern stop" => fern(),
@@ -942,62 +948,6 @@ async fn a_turn_goes_on_without_a_window_and_the_next_window_shows_all_of_it() {
 }
 
 #[tokio::test]
-async fn the_first_start_after_the_update_goes_on_with_the_last_chat() {
-    let home = Home::with_chat();
-    let daemon = home.daemon();
-    let session = Session::new(home.dir.path());
-    // The stand-in insists on this one when it resumes.
-    let thread = "00000000-0000-4000-a000-000000000002";
-    let chat = json!({"op":"adopt","run":"r-old","thread":thread,"workspace":home.dir.path(),
-        "driver":"claude","model":"claude-opus-3","effort":"low",
-        "read":{"seq":null,"gaps":[],"answered":[]}});
-    let with = |key: &str, value: Value| {
-        let mut chat = chat.clone();
-        chat[key] = value;
-        chat
-    };
-    for (key, value) in [
-        ("run", json!("../r")),
-        ("thread", json!("last")),
-        ("driver", json!("cursor")),
-        ("workspace", json!(home.path("missing"))),
-        ("read", json!({"seq":"9"})),
-    ] {
-        let refused = session.call(&with(key, value)).await.unwrap_err();
-        assert_eq!(refused["code"], "invalid", "{key}: {refused}");
-    }
-    // The app asks again if it did not hear the answer. An earlier chat comes too late.
-    let other = with("run", json!("r-older"));
-    for (chat, adopted) in [(&chat, true), (&chat, true), (&other, false)] {
-        let answer = session.call(chat).await;
-        assert_eq!(answer, Ok(json!({"adopted":adopted})));
-    }
-    drop(daemon);
-    let _daemon = home.daemon();
-    let mut window = Window::open(&home).await;
-    let first = &window.first;
-    assert_eq!(
-        (&first["run"], &first["empty"]),
-        (&chat["run"], &json!(false))
-    );
-    // The old model is gone from the catalog, but not its client.
-    let model = first["model"].as_str().unwrap();
-    assert!(
-        model.starts_with("claude-") && model != "claude-opus-3",
-        "{model}"
-    );
-    assert_eq!(first["effort"], "low");
-    assert_eq!(types(window.rows()), ["note"]);
-    let note = window.rows()[0]["text"].as_str().unwrap();
-    assert!(
-        note.contains(&format!("claude --resume {thread}")),
-        "{note}"
-    );
-    window.send("m1", "resumed").await;
-    assert_eq!(window.until("done").await["status"], "completed");
-}
-
-#[tokio::test]
 async fn a_daemon_goes_on_without_the_run_whose_shell_started_it() {
     let home = Home::with_chat();
     symlink(home.path("chat/claude"), home.path("agy")).unwrap();
@@ -1203,6 +1153,10 @@ async fn a_handoff_and_its_result_stay_until_the_user_sends_or_dismisses_it() {
         .api()
         .post(format!("http://127.0.0.1:{}/stop", home.ports[0]))
         .header("x-fern-stop", "1")
+        .header(
+            "x-fern-home",
+            home.dir.path().canonicalize().unwrap().to_str().unwrap(),
+        )
         .header("x-fern-if-idle", fern::VERSION);
     assert_eq!(update.send().await.unwrap().status(), 409);
     let refused = window.call(json!({"op":"restart"})).await.unwrap_err();

@@ -346,7 +346,7 @@ test("Escalating a peer question clears its peer status and preserves a complete
 test("Reading an alias never adds a worker, and s1 and s2 hold as agents join", () => {
   const crew = new Crew(run)
   const join = (id: string, seq: number) => {
-    crew.row({ agent: { agent_id: id, run_id: run, specialist: "general-purpose" } })
+    crew.row({ agent: { agent_id: id, run_id: run, role: "general-purpose" } })
     crew.row({ event: { agent_id: id, run_id: run, kind: "agent_start", seq } })
   }
   join("afdd8e1eb5321a4c", 1)

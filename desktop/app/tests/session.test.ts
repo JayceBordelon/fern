@@ -355,31 +355,6 @@ test.each<[string, (page: Page) => void, string[]]>([
   expect([opened(), state().blocked, sent("send").map(({ text }) => text)]).toEqual([2, null, messages])
 })
 
-const run = "r" + "b".repeat(32), thread = "00000000-0000-4000-a000-000000000001"
-const stored = {
-  "fern.threads.v1": [{ thread, run, workspace: "/old", driver: "claude", model: "claude-opus-5-6", effort: "high" }, { thread: "older", run, workspace: "/older" }],
-  "fern.lead.v1": [{ run: "other", seq: 1 }, { run, seq: 40, gaps: [38], answered: [12] }],
-}
-test.each([
-  ["taken over", "first", null, 0, true], ["not needed, the session has messages", "finished", null, 0, true],
-  ["refused, so the next start tries again", "first", fault("store", "The session store is read only."), 1, true],
-  ["unanswered", "first", fault("offline", "The Fern daemon did not start."), 1, false],
-] as const)("The newest chat of an older version is %s", async (_, scene, refusal, again, opened) => {
-  const { sent, bridge } = await openPage(scene, { stored, before: (daemon) => void (refusal && (daemon.refuse.adopt = refusal)) })
-  expect(sent("adopt")).toEqual([{ op: "adopt", run, thread, workspace: "/old", driver: "claude", model: "claude-opus-5-6", effort: "high", read: { seq: 40, gaps: [38], answered: [12] } }])
-  expect(bridge.calls.some(({ name }) => name === "session_open")).toBe(opened)
-  const kept = Object.fromEntries(Object.entries({ ...localStorage }).map(([key, value]) => [key, JSON.parse(value as string)]))
-  expect(kept).toMatchObject(stored)
-  expect((await openPage("first", { stored: kept })).sent("adopt")).toHaveLength(again)
-})
-
-test.each([
-  ["first", true, "claude-sonnet-5-6"], ["first", false, "claude-opus-5-6"], ["finished", true, "claude-opus-5-6"],
-])("An empty session starts with the model the person chose before, a running one keeps its own: %s, %s", async (scene, revised, wanted) => {
-  const { state, daemon } = await openPage(scene, { stored: { "fern.defaultRoute.v1": { model: "claude-sonnet-5-6", effort: "high", revised } } })
-  expect([state().model, daemon.model]).toEqual([wanted, wanted])
-})
-
 test("The model changes between turns and the folder only while the session is empty", async () => {
   const { session, daemon, state, send, chat } = await openPage("first")
   await session.setModel("gpt-6-luna")

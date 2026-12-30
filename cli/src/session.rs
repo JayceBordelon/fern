@@ -711,7 +711,6 @@ impl Hub {
             "answer" => self.answer(&body).await,
             "handoff" => self.handoff(&body).await,
             "route" => self.route(&body).await,
-            "adopt" => self.adopt(&body).await,
             "viewing" => {
                 let agent = body["agent"].as_str();
                 self.app
@@ -858,65 +857,6 @@ impl Hub {
             "workspace":s.workspace}),
         );
         Ok(json!({}))
-    }
-
-    /// Goes on with a chat from before the update, as long as this session holds nothing.
-    async fn adopt(&mut self, body: &Value) -> Answer {
-        let run = text(&body["run"]);
-        if self.seq > 0 {
-            return Ok(json!({"adopted":run == self.session.run}));
-        }
-        let invalid = |message: &str| fault("invalid", message);
-        let thread = text(&body["thread"]).parse().ok();
-        let driver = text(&body["driver"]);
-        let models = lead::models();
-        let mut models = models.iter().filter(|m| m["harness"] == *driver);
-        let first = models.next();
-        let route = first.map(|first| models.find(|m| m["id"] == body["model"]).unwrap_or(first));
-        let (Some(thread), Some(route), true) = (thread, route, crate::workspace::valid_run(&run))
-        else {
-            return Err(invalid("The saved chat is not valid."));
-        };
-        let root = body["workspace"].as_str().and_then(folder);
-        let root = root.ok_or_else(|| invalid("The project of the saved chat does not exist."))?;
-        let read = serde_json::from_value(body["read"].clone())
-            .map_err(|_| invalid("The read marks of the saved chat are not valid."))?;
-        let efforts = route["efforts"].as_array();
-        let effort = efforts.and_then(|all| all.iter().find(|e| **e == body["effort"]));
-        let (base, untracked) = base::base(&root, &run).await;
-        let next = Session {
-            run,
-            workspace: Some(root),
-            driver: driver.clone(),
-            model: text(&route["id"]),
-            effort: text(effort.unwrap_or(&route["defaultEffort"])),
-            thread: Some(thread),
-            base,
-            untracked,
-            ..self.session.clone()
-        };
-        let resume = match &*driver {
-            "claude" => "claude --resume",
-            "codex" => "codex resume",
-            _ => "agy --conversation",
-        };
-        let note = format!(
-            "This session continues your last chat from before the update. Its earlier messages are \
-             stored by {}. Run {resume} {thread} in a terminal to read them.",
-            crate::commands::driver_name(&driver)
-        );
-        let note = json!({"type":"note","text":note});
-        let adopted = self.app.store.session_adopt(next.clone(), note, read);
-        let adopted = adopted.await.map_err(unsaved)?;
-        if adopted {
-            *self.app.session.open.lock().unwrap() = Some(next.clone());
-            (self.session, self.seq, self.empty) = (next, 1, false);
-            self.disconnect();
-            self.mail = Some(time::Instant::now());
-            // A window that is open already opens the session again.
-            self.windows.clear();
-        }
-        Ok(json!({"adopted":adopted}))
     }
 
     // ---- the client

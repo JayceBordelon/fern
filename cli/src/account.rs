@@ -132,9 +132,8 @@ async fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     result
 }
 
-/// The saved session, and whether the file holds more than that. Version 1.1.0 kept an access token,
-/// which carries the name and picture of the Google account.
-async fn read_session() -> Result<Option<(Session, bool)>> {
+/// Nobody is signed in without one. How long ago the server confirmed it never matters.
+pub async fn load_session() -> Result<Option<Session>> {
     let path = session_path();
     let text = match fs::read_to_string(&path).await {
         Ok(text) => text,
@@ -148,36 +147,11 @@ async fn read_session() -> Result<Option<(Session, bool)>> {
             path.display()
         )
     };
-    let value: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
-    let session = Session::deserialize(&value).map_err(|_| invalid())?;
+    let session: Session = serde_json::from_str(&text).map_err(|_| invalid())?;
     if session.email.trim().is_empty() || session.refresh_token.trim().is_empty() {
         return Err(invalid());
     }
-    let more = value != serde_json::to_value(&session)?;
-    Ok(Some((session, more)))
-}
-
-/// Nobody is signed in without one. How long ago the server confirmed it never matters.
-pub async fn load_session() -> Result<Option<Session>> {
-    static TOLD: std::sync::Once = std::sync::Once::new();
-    let Some((session, more)) = read_session().await? else {
-        return Ok(None);
-    };
-    if !more {
-        return Ok(Some(session));
-    }
-    let rewritten = with_session_lock(|| async {
-        let session = read_session().await?.map(|(session, _)| session);
-        if let Some(session) = &session {
-            save_session(session).await?;
-        }
-        Ok(session)
-    });
-    // The sign-in holds all the same, and the next look at it tries again.
-    rewritten.await.or_else(|error| {
-        TOLD.call_once(|| eprintln!("fern: could not shorten the saved sign-in yet: {error}"));
-        Ok(Some(session))
-    })
+    Ok(Some(session))
 }
 
 /// Refuses what only somebody who is signed in can start.
@@ -223,7 +197,7 @@ pub async fn renew_session() -> Result<()> {
 
 async fn renew_at(host: &str) -> Result<()> {
     with_session_lock(|| async move {
-        let Some((session, _)) = read_session().await? else {
+        let Some(session) = load_session().await? else {
             return Ok(());
         };
         if crate::now_ms() - session.checked_ms < RENEW_MS {
@@ -264,33 +238,12 @@ pub async fn logout() -> Result<bool> {
     with_session_lock(forget_session).await
 }
 
-fn is_legacy_pref(value: &Value) -> bool {
-    value.as_object().is_some_and(|object| {
-        object.len() == 2 && object.contains_key("harness") && object.contains_key("model")
-    })
-}
-
-fn upgrade_pref(value: &Value) -> Option<Value> {
-    if !is_legacy_pref(value) {
-        return None;
-    }
-    Some(json!({
-        "version": PREF_VERSION,
-        "harness": value.get("harness").cloned().unwrap_or(Value::Null),
-        "model": value.get("model").cloned().unwrap_or(Value::Null),
-    }))
-}
-
 pub fn parse_pref(input: &Value) -> Result<Value> {
     let object = input
         .as_object()
         .ok_or_else(|| anyhow!("fern: preferences.json: expected a JSON object"))?;
     for key in object.keys() {
-        // Up to 1.1.0 it also held whether failures are shared.
-        if !matches!(
-            key.as_str(),
-            "version" | "harness" | "model" | "share_failures"
-        ) {
+        if !matches!(key.as_str(), "version" | "harness" | "model") {
             bail!("fern: preferences.json: unknown field {key}");
         }
     }
@@ -321,7 +274,7 @@ pub fn parse_pref(input: &Value) -> Result<Value> {
     }))
 }
 
-pub async fn load_pref(upgrade: bool) -> Result<Option<Value>> {
+pub async fn load_pref() -> Result<Option<Value>> {
     let path = pref_path();
     let text = match fs::read_to_string(&path).await {
         Ok(text) => text,
@@ -330,13 +283,6 @@ pub async fn load_pref(upgrade: bool) -> Result<Option<Value>> {
     };
     let raw: Value = serde_json::from_str(&text)
         .map_err(|error| anyhow!("fern: {} is not valid JSON: {error}", path.display()))?;
-    if let Some(upgraded) = upgrade_pref(&raw) {
-        let clean = parse_pref(&upgraded)?;
-        if upgrade {
-            save_pref(&clean).await?;
-        }
-        return Ok(Some(clean));
-    }
     parse_pref(&raw).map(Some)
 }
 
@@ -540,19 +486,11 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn preferences_round_trip_and_forget_sharing() -> Result<()> {
-        assert!(load_pref(false).await?.is_none());
+    async fn preferences_round_trip() -> Result<()> {
+        assert!(load_pref().await?.is_none());
         let pref = json!({"version":2,"harness":"codex","model":"gpt-test"});
-        for old in [
-            json!({"harness":"codex","model":"gpt-test"}),
-            json!({"version":2,"harness":"codex","model":"gpt-test","share_failures":true}),
-        ] {
-            fs::write(pref_path(), old.to_string()).await?;
-            assert_eq!(load_pref(false).await?, Some(pref.clone()));
-            assert_eq!(fs::read_to_string(pref_path()).await?, old.to_string());
-        }
         save_pref(&pref).await?;
-        assert_eq!(load_pref(true).await?, Some(pref));
+        assert_eq!(load_pref().await?, Some(pref));
         let mode = fs::metadata(pref_path()).await?.permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         for bad in [

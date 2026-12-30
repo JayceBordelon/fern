@@ -749,11 +749,8 @@ isolated_test!(
 
         // Too early, open in the viewer, and seen by a daemon that does not know the agent.
         app.clean_finished(now_ms() + HOUR - 60_000).await.unwrap();
+        app.store.session(chat("r")).await.unwrap();
         let session = tokio::spawn(crate::session::run(app.clone()));
-        let chat = json!({"op":"adopt","run":"r","thread":uuid::Uuid::nil(),
-            "workspace":env::current_dir().unwrap(),"driver":"claude","model":"claude-opus-5-6",
-            "effort":"high","read":{"seq":0,"gaps":[],"answered":[]}});
-        assert!(app.session.call(chat).await.unwrap().is_ok());
         let window = app.session.open(json!({"op":"open"})).await.unwrap();
         let viewing = json!({"op":"viewing","agent":"w1"});
         assert!(app.session.call(viewing).await.unwrap().is_ok());
@@ -1629,24 +1626,28 @@ isolated_test!(erasing_a_workspace_removes_child_task_rows, async {
     assert!(app.store.tasks(None).await.unwrap().is_empty());
 });
 
+/// A chat of the app without a message.
+fn chat(run: &str) -> crate::store::session::Session {
+    crate::store::session::Session {
+        run: run.into(),
+        workspace: None,
+        driver: "claude".into(),
+        model: String::new(),
+        effort: String::new(),
+        thread: None,
+        draft: String::new(),
+        solo: false,
+        base: None,
+        untracked: Default::default(),
+        process: None,
+    }
+}
+
 isolated_test!(
     deleting_the_event_log_leaves_the_open_session_whole,
     async {
         let app = open("session.db").await;
-        let current = crate::store::session::Session {
-            run: "now".into(),
-            workspace: None,
-            driver: "claude".into(),
-            model: String::new(),
-            effort: String::new(),
-            thread: None,
-            draft: String::new(),
-            solo: false,
-            base: None,
-            untracked: Default::default(),
-            process: None,
-        };
-        app.store.session(current).await.unwrap();
+        app.store.session(chat("now")).await.unwrap();
         let runs = ["earlier", "now"];
         let _leads = runs.map(|run| connect(&app, run));
         let mut asked = json!(null);

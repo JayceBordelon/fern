@@ -6,8 +6,6 @@ mod dock;
 mod history;
 mod live;
 mod paths;
-#[cfg(feature = "preview-ledger")]
-mod prices;
 mod session;
 mod settings;
 mod translated;

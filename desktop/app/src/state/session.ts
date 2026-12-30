@@ -10,7 +10,6 @@ import type { openImage } from "../lib/images"
 import { clientName } from "../lib/models"
 import type { Clock } from "../lib/stream"
 import { product, renamed } from "../product"
-import { adopt, adoptRoute } from "./adopt"
 import { Approvals } from "./approvals"
 import { Composer } from "./composer"
 import { Connections } from "./connections"
@@ -271,7 +270,6 @@ export class Session {
         if (!online && !this.trouble && !receipt) this.receipt("Connecting to the daemon…")
       })
     try {
-      await adopt((body) => this.request(body))
       await this.options.bridge.invoke("session_open")
     } catch (reason) {
       this.receipt("")
@@ -335,7 +333,6 @@ export class Session {
     if (first && !this.composer.text.get()) this.write(frame.draft)
     else void this.saveDraft()
     if (this.viewing) this.request({ op: "viewing", agent: this.viewing }).catch(() => {})
-    if (first) adoptRoute((route) => this.state.get().empty && this.catalog.some(({ id }) => id === route.model) && void this.changeRoute(route))
     this.render()
     if (other) this.composer.field?.focus()
     const again = this.resubmit && !other

@@ -612,11 +612,12 @@ async fn tasks_prints_the_queue_of_one_run() {
     stored(&home, async |_| Ok(())).await;
     // Written directly, because `task_queue` takes a task only for a client that is installed.
     let file = rusqlite::Connection::open(home.path("fern.db")).unwrap();
-    let rows = "INSERT INTO tasks (run_id, task_id, created_by, title, brief, kind, full_access,
+    let rows =
+        "INSERT INTO tasks (run_id, task_id, created_by, title, brief, kind, model, full_access,
         after, held, position, state, attempt, created_ms, updated_ms, extra)
-        VALUES ('r1', 't1', 'lead', 'Read the parser', 'Read it.', 'explore', 1,
+        VALUES ('r1', 't1', 'lead', 'Read the parser', 'Read it.', 'explore', 'claude-haiku-5-5', 1,
             '[]', 1, 1, 'queued', 0, 1, 1, '{}'),
-        ('r2', 't1', 'lead', 'Another run', 'Read it.', 'explore', 1,
+        ('r2', 't1', 'lead', 'Another run', 'Read it.', 'explore', 'claude-haiku-5-5', 1,
             '[]', 1, 1, 'queued', 0, 1, 1, '{}')";
     file.execute_batch(rows).unwrap();
     drop(file);

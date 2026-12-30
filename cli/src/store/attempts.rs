@@ -11,9 +11,8 @@ use serde_json::json;
 const KEPT_MS: i64 = 180 * 24 * 60 * 60 * 1000;
 const KEPT: i64 = 2000;
 
-/// Older versions ignore this table, so it needs no new schema version.
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS task_attempts (
+pub(super) const SCHEMA: &str = "
+CREATE TABLE task_attempts (
     id             INTEGER PRIMARY KEY,
     project_id     INTEGER REFERENCES projects (id) ON DELETE CASCADE,
     run_id         TEXT    NOT NULL,
@@ -36,47 +35,9 @@ CREATE TABLE IF NOT EXISTS task_attempts (
     finished_ms    INTEGER,
     UNIQUE (run_id, task_id, attempt)
 );
-CREATE INDEX IF NOT EXISTS task_attempts_project ON task_attempts (project_id, kind, started_ms);
-CREATE INDEX IF NOT EXISTS task_attempts_age ON task_attempts (started_ms);
+CREATE INDEX task_attempts_project ON task_attempts (project_id, kind, started_ms);
+CREATE INDEX task_attempts_age ON task_attempts (started_ms);
 ";
-
-/// Adds the tables at the first open. The finished tasks of 1.1.0 become the first attempts, of which
-/// only the latest prompt is known.
-pub(super) fn prepare(conn: &mut Connection) -> Result<()> {
-    let tx = conn.transaction()?;
-    let new = !has_table(&tx, "task_attempts")?;
-    tx.execute_batch(projects::SCHEMA)?;
-    tx.execute_batch(SCHEMA)?;
-    if new {
-        let folders = tx
-            .prepare(
-                "SELECT DISTINCT json_extract(extra, '$.workspace_id') AS id FROM tasks
-                 WHERE id IS NOT NULL AND state IN ('done','failed','cancelled')",
-            )?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
-        for id in folders {
-            // The ID is a hash, so the name is unknown until work starts there again.
-            let now = crate::now_ms();
-            let project = projects::create(&tx, "Folder from an earlier version", now)?;
-            projects::link(&tx, &id, project, now)?;
-        }
-        tx.execute(
-            "INSERT INTO task_attempts (project_id, run_id, task_id, attempt, kind, role, model,
-                 effort, prompt, prompt_version, result, started_ms, finished_ms)
-             SELECT f.project_id, t.run_id, t.task_id, max(t.attempt, 1), t.kind, t.role, t.model,
-                 t.effort, t.brief, '1.1.0',
-                 CASE t.state WHEN 'done' THEN 'ungraded' ELSE t.state END, t.claimed_ms, t.finished_ms
-             FROM tasks t LEFT JOIN project_folders f
-                 ON f.workspace_id = json_extract(t.extra, '$.workspace_id')
-             WHERE t.state IN ('done','failed','cancelled') AND t.model IS NOT NULL
-                 AND t.claimed_ms IS NOT NULL AND t.claimed_by IS NOT 'lead'",
-            [],
-        )?;
-        projects::forget(&tx)?;
-    }
-    Ok(tx.commit()?)
-}
 
 pub(super) fn prune(tx: &Transaction<'_>, now: i64) -> Result<()> {
     tx.execute(
@@ -334,78 +295,6 @@ mod tests {
         let mut rows = conn.prepare(sql).unwrap();
         let rows = rows.query_map([], |row| row.get(0)).unwrap();
         rows.collect::<rusqlite::Result<_>>().unwrap()
-    }
-
-    #[tokio::test]
-    async fn finished_tasks_of_1_1_0_become_attempts_once_and_nothing_else_changes() -> Result<()> {
-        const TABLES: &str =
-            "SELECT count(*) FROM tasks UNION ALL SELECT count(*) FROM memory_notes
-            UNION ALL SELECT count(*) FROM runs";
-        const ROWS: &str =
-            "SELECT json_array(task_id, attempt, result, prompt_version, prompt, model,
-                started_ms, p.name) FROM task_attempts LEFT JOIN projects p ON p.id = project_id
-            ORDER BY task_id";
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        let store = Store::open(&path).await?;
-        let mut tasks = Vec::new();
-        for (id, state, started, by) in [
-            ("t1", State::Done, Some(1), Some("w1")),
-            ("t2", State::Failed, Some(2), None),
-            ("t3", State::Cancelled, Some(3), Some("w3")),
-            // No agent has finished one of these.
-            ("t4", State::InProgress, Some(4), Some("w4")),
-            ("t5", State::Cancelled, None, None),
-            ("t6", State::Done, Some(6), Some("lead")),
-        ] {
-            let mut task = task("r", id, 0);
-            (task.state, task.claimed_ms, task.claimed_by) = (state, started, by.map(Into::into));
-            task.model = Some("claude-sonnet-5-6".into());
-            task.extra.workspace_id = Some("ws-old".into());
-            tasks.push(task);
-        }
-        let run = json!({"run":{"run_id":"r","harness":"claude","started_ms":1}});
-        store.write_with(vec![run], tasks).await?;
-        store.close().await?;
-        // 1.1.0 has every other table.
-        let db = Connection::open(&path)?;
-        db.execute_batch(
-            "DROP TABLE task_attempts; DROP TABLE project_folders; DROP TABLE projects;
-             CREATE TABLE memory_notes (text TEXT); INSERT INTO memory_notes VALUES ('Use pnpm.');",
-        )?;
-        let before: Vec<i64> = column(&path, TABLES);
-        let row = |id: &str, result: &str, at: i64| {
-            let project = "Folder from an earlier version";
-            json!([
-                id,
-                1,
-                result,
-                "1.1.0",
-                "Fix the parser.",
-                "claude-sonnet-5-6",
-                at,
-                project
-            ])
-            .to_string()
-        };
-        let rows = [
-            row("t1", "ungraded", 1),
-            row("t2", "failed", 2),
-            row("t3", "cancelled", 3),
-        ];
-        for _ in 0..2 {
-            Store::open(&path).await?.close().await?;
-            assert_eq!(column::<String>(&path, ROWS), rows);
-            assert_eq!(column::<i64>(&path, TABLES), before);
-        }
-
-        // The project gets its name when work starts there again, also from another worktree.
-        let store = Store::open(&path).await?;
-        let seen = folder(["ws-main", "ws-old"], None);
-        start(&store, &task("r", "t7", 7), seen).await?;
-        let names: Vec<String> = column(&path, "SELECT name FROM projects");
-        assert_eq!(names, ["shop"]);
-        store.close().await
     }
 
     #[tokio::test]

@@ -216,16 +216,8 @@ async fn roster(
     let connection = |status: &str| emit("live-connection", json!({"run":run,"status":status}));
     connection("connecting");
     if let Some(mut lines) = open(request).await {
-        #[cfg(feature = "preview-ledger")]
-        let mut prices = crate::prices::Prices::default();
         while let Some((line, replay)) = lines.next(&|| connection("live")).await {
             if let Some(row) = parse_row(&line, run, &mut after) {
-                #[cfg(feature = "preview-ledger")]
-                let row = {
-                    let mut row = row;
-                    prices.annotate(run, &mut row).await;
-                    row
-                };
                 emit("live-row", row);
             } else if let Some(msg) = parse_msg(&line, run) {
                 // Delivery and question updates repeat the original sequence.

@@ -33,8 +33,8 @@ export function family(model: unknown): Family {
   return "other"
 }
 
-export function roleName(item: { specialist?: unknown; role?: unknown }, previous: string) {
-  const key = line(item.specialist || item.role, 48).toLowerCase()
+export function roleName(item: { role?: unknown }, previous: string) {
+  const key = line(item.role, 48).toLowerCase()
   if (!key) return previous
   return Object.hasOwn(roles, key) ? roles[key]! : key[0]!.toUpperCase() + key.slice(1)
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use crate::memory::{Project, moved};
+use crate::memory::Project;
 use anyhow::{Context, Result, anyhow, ensure};
 use rusqlite::types::{Type, Value as Sql, ValueRef};
 use rusqlite::{
@@ -24,8 +24,9 @@ pub(crate) mod session;
 pub(crate) mod tasks;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
-const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 18;
+/// How long finished tasks, closed sessions and databases that were set aside stay.
+const HISTORY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const SCHEMA_VERSION: i64 = 1;
 const QUEUE_DEPTH: usize = 64;
 const CHECK: Duration = Duration::from_millis(1500);
 const MEMORY_PATH: &str = ":memory:";
@@ -38,16 +39,21 @@ PRAGMA secure_delete = ON;
 PRAGMA foreign_keys = ON;
 ";
 
-/// The v9 tables. `crate::ledger` adds the v10 columns to them for new and old databases alike.
+/// The tables of runs, agents and events. `create` adds the others from the modules that use them.
+/// An event is telemetry, a row of the ledger, a message or a file change.
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
-CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, specialist TEXT, PRIMARY KEY (run_id, agent_id));
-CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT, estimated_usd REAL);
-CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
-CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms);
-CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, task_id TEXT NOT NULL, payload TEXT NOT NULL, created_ms INTEGER NOT NULL, UNIQUE (user_id, task_id));
-CREATE INDEX IF NOT EXISTS outbox_created ON outbox (created_ms);
-CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id);
+CREATE TABLE runs (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
+CREATE TABLE agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT,
+    effort TEXT, effort_source TEXT, access TEXT, first_ms INTEGER, parent_id TEXT, task_id TEXT,
+    PRIMARY KEY (run_id, agent_id));
+CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT,
+    session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE,
+    tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT,
+    error_code TEXT, estimated_usd REAL, source TEXT NOT NULL DEFAULT 'telemetry',
+    source_seq INTEGER, event_id TEXT, parent_id TEXT, turn_id TEXT, attempt_id TEXT, model TEXT,
+    status TEXT, scope INTEGER, message TEXT, delivered_ms INTEGER, file_path TEXT);
+CREATE INDEX events_run ON events (run_id, seq);
+CREATE INDEX events_ts ON events (ts_ms);
 ";
 
 const UPSERT_RUN: &str = "INSERT INTO runs (run_id, harness, started_ms) VALUES (?1, ?2, ?3) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness";
@@ -83,8 +89,8 @@ const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?
 const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source, parent_id, task_id FROM agents";
 const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source, parent_id, task_id FROM agents WHERE run_id = ?1";
 // Only daemon telemetry, relative file changes and agent messages may be replayed to the viewer.
-const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR (?3 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
-const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR (?4 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
+const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'telemetry' OR message IS NOT NULL OR (?3 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
+const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'telemetry' OR message IS NOT NULL OR (?4 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
 
 /// The rows of `events` that the open session works with: all messages between its agents, and what
 /// resumes them. Its unread messages and open questions are among them.
@@ -283,27 +289,6 @@ impl Store {
         .await
     }
 
-    /// Turns the notes of earlier versions into files. Does nothing when they all are.
-    pub(crate) async fn move_notes(&self) -> Result<()> {
-        let Some(places) = self.call(|db| moved::pending(&db.conn)).await? else {
-            return Ok(());
-        };
-        let mut projects = std::collections::BTreeMap::new();
-        for moved::Place { id, path, name } in places {
-            let folder = match path.as_deref().and_then(Path::to_str) {
-                Some(path) => projects::Folder::of(path).await.ok(),
-                None => None,
-            };
-            let project = match folder {
-                Some(folder) => folder.notes(),
-                None => Project::new(name.as_deref().unwrap_or("folder"), None, &[&id]),
-            };
-            projects.insert(id, project);
-        }
-        self.call(move |db| moved::apply(&db.conn, &db.notes, &projects))
-            .await
-    }
-
     /// Deletes telemetry older than `RETENTION_MS` and runs that started before the cutoff,
     /// have none left, and are not in `keep`. Returns the removed run ids. What resumes an agent stays
     /// while its run is in `keep` or has an open task.
@@ -442,15 +427,8 @@ impl Db {
         );
         conn.execute_batch(PRAGMAS)?;
         if version < SCHEMA_VERSION {
-            migrate(&mut conn, version)?;
+            create(&mut conn)?;
         }
-        conn.execute_batch(messages::INDEX)?;
-        tasks::prepare(&mut conn)?;
-        session::prepare(&conn)?;
-        failures::prepare(&conn)?;
-        attempts::prepare(&mut conn)?;
-        crate::memory::init(&conn)?;
-        crate::impact::init(&conn)?;
         Ok(Self {
             conn,
             unsaved_reads: Default::default(),
@@ -598,7 +576,7 @@ impl Db {
         // A run with open tasks, or that somebody still works in, keeps what resumes its agents and what
         // they still wait on.
         tx.execute(
-            "DELETE FROM events WHERE ((ts_ms < ?1 AND source IN ('garden','file')) OR ts_ms < ?3) AND NOT (
+            "DELETE FROM events WHERE ((ts_ms < ?1 AND source IN ('telemetry','file')) OR ts_ms < ?3) AND NOT (
                (run_id IN (SELECT run_id FROM tasks WHERE state IN ('queued','in_progress'))
                  OR run_id IN (SELECT run FROM sessions WHERE closed_ms IS NULL)
                  OR run_id IN (SELECT value FROM json_each(?2)))
@@ -612,15 +590,15 @@ impl Db {
         )?;
         crate::ledger::prune(&tx, now)?;
         crate::impact::prune(&tx, now)?;
-        tasks::prune(&tx, now - OUTBOX_RETENTION_MS)?;
-        session::prune(&tx, now - OUTBOX_RETENTION_MS)?;
+        tasks::prune(&tx, now - HISTORY_MS)?;
+        session::prune(&tx, now - HISTORY_MS)?;
         failures::prune(&tx, now)?;
         attempts::prune(&tx, now)?;
         let expired = {
             let mut stmt = tx.prepare(
                 "DELETE FROM runs WHERE started_ms < ?1
                  AND run_id NOT IN (SELECT value FROM json_each(?2))
-                 AND NOT EXISTS (SELECT 1 FROM events WHERE events.run_id = runs.run_id AND events.source = 'garden')
+                 AND NOT EXISTS (SELECT 1 FROM events WHERE events.run_id = runs.run_id AND events.source = 'telemetry')
                  AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.run_id = runs.run_id AND tasks.state IN ('queued','in_progress'))
                  RETURNING run_id",
             )?;
@@ -634,7 +612,7 @@ impl Db {
         )?;
         tx.commit()?;
         self.compact()?;
-        if let Err(error) = forget_aside(&self.path, now - OUTBOX_RETENTION_MS) {
+        if let Err(error) = forget_aside(&self.path, now - HISTORY_MS) {
             eprintln!("fern: could not delete an old database: {error}");
         }
         Ok(expired)
@@ -719,7 +697,7 @@ fn forget_aside(path: &Path, cutoff: i64) -> Result<()> {
 }
 
 /// Keeps the database private to its owner. SQLite copies the mode of the database to new sidecars, so the
-/// file is created here first. Files that an older version left readable are tightened.
+/// file is created here first. Files that others can read are tightened.
 fn protect(path: &Path) -> Result<()> {
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         fs::DirBuilder::new()
@@ -762,127 +740,25 @@ fn user_version(conn: &Connection) -> Result<i64> {
     Ok(version)
 }
 
-fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
+fn create(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
-    match from {
-        0 => tx.execute_batch(SCHEMA)?,
-        7 | 8 => {
-            if from == 7 {
-                tx.execute_batch("ALTER TABLE agents ADD COLUMN specialist TEXT")?;
-            }
-            tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
-        }
-        9..=17 => {}
-        _ => upgrade(&tx)?,
-    }
-    if from < 10 {
-        tx.execute_batch(crate::ledger::SCHEMA)?;
-    }
-    if from < 11 {
-        tx.execute_batch(messages::SCHEMA)?;
-    }
-    if from < 12 {
-        tx.execute_batch(messages::WORKER_INBOX)?;
-    }
-    if from < 13 {
-        tx.execute_batch(files::SCHEMA)?;
-    }
-    if from < 14 {
-        tx.execute_batch(
-        "UPDATE agents SET role=specialist WHERE specialist IS NOT NULL;
-        ALTER TABLE agents DROP COLUMN specialist;
-        UPDATE worker_inbox SET resume = json_remove(
-            json_set(resume, '$.role', coalesce(json_extract(resume, '$.specialist'),json_extract(resume, '$.role'))),
-            '$.specialist') WHERE json_type(resume,'$.specialist') IS NOT NULL;",
-    )?;
-    }
-    if from < 15 {
-        tx.execute_batch(messages::PEERS)?;
-    }
-    if from < 16 {
-        tx.execute_batch("ALTER TABLE agents ADD COLUMN effort_source TEXT")?;
-    }
-    if from < 17 {
-        tx.execute_batch(messages::WORKER_SESSIONS)?;
-    }
-    if from < 18 {
-        tx.execute_batch(tasks::SCHEMA)?;
-        tx.execute_batch(tasks::SEED)?;
+    for schema in [
+        SCHEMA,
+        crate::ledger::SCHEMA,
+        messages::SCHEMA,
+        files::SCHEMA,
+        tasks::SCHEMA,
+        session::SCHEMA,
+        failures::SCHEMA,
+        projects::SCHEMA,
+        attempts::SCHEMA,
+        crate::memory::SCHEMA,
+        crate::impact::SCHEMA,
+    ] {
+        tx.execute_batch(schema)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Rebuilds the v1 to v6 tables into the v9 shape, keeping rows and any columns both versions share.
-fn upgrade(tx: &Transaction<'_>) -> Result<()> {
-    // Drop removed tables and old evaluation outbox rows so they can never be posted to /v1/failures.
-    tx.execute_batch(
-        "DROP TABLE IF EXISTS memory_sync;
-         DROP TABLE IF EXISTS meta;
-         DROP TABLE IF EXISTS outbox;
-         DROP INDEX IF EXISTS events_agent;",
-    )?;
-    if has_table(tx, "runs")? {
-        tx.execute_batch(
-            "CREATE TABLE runs_new (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
-             INSERT INTO runs_new (run_id, harness, started_ms) SELECT run_id, harness, started_ms FROM runs;
-             DROP TABLE runs;
-             ALTER TABLE runs_new RENAME TO runs;",
-        )?;
-    }
-    if has_table(tx, "agents")? {
-        let title = if has_column(tx, "agents", "title")? {
-            "title"
-        } else {
-            "NULL"
-        };
-        tx.execute_batch(&format!(
-            "CREATE TABLE agents_new (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, specialist TEXT, PRIMARY KEY (run_id, agent_id));
-             INSERT INTO agents_new (run_id, agent_id, role, title, family, model, effort, access, first_ms) SELECT run_id, agent_id, role, {title}, family, model, effort, access, first_ms FROM agents;
-             DROP TABLE agents;
-             ALTER TABLE agents_new RENAME TO agents;"
-        ))?;
-    }
-    if has_table(tx, "events")? {
-        let harness_version = if has_column(tx, "events", "harness_version")? {
-            "harness_version"
-        } else {
-            "NULL"
-        };
-        let error_code = if has_column(tx, "events", "error_code")? {
-            "error_code"
-        } else {
-            "NULL"
-        };
-        tx.execute_batch(&format!(
-            "CREATE TABLE events_new (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT, estimated_usd REAL);
-             INSERT INTO events_new (seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code) SELECT seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, {harness_version}, {error_code} FROM events;
-             DROP TABLE events;
-             ALTER TABLE events_new RENAME TO events;"
-        ))?;
-    }
-    tx.execute_batch(SCHEMA)?;
-    Ok(())
-}
-
-fn has_table(tx: &Transaction<'_>, name: &str) -> Result<bool> {
-    let found = tx
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [name],
-            |_| Ok(()),
-        )
-        .optional()?;
-    Ok(found.is_some())
-}
-
-fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> Result<bool> {
-    let mut stmt = tx.prepare(&format!("PRAGMA table_info({table})"))?;
-    let names = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(names.iter().any(|name| name == column))
+    Ok(tx.commit()?)
 }
 
 fn upsert_run(tx: &Transaction<'_>, run: &Value) -> Result<()> {
@@ -1017,92 +893,6 @@ mod tests {
     const NOW: i64 = 2_000_000_000_000;
     const DAY: i64 = 24 * 60 * 60 * 1000;
 
-    /// A v1 database as the first store wrote it, `cli/store.ts` at 5f32eae.
-    const V1: &str = "
-CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, profile TEXT, label TEXT, started_ms INTEGER, ended_ms INTEGER, tok_in INTEGER DEFAULT 0, tok_out INTEGER DEFAULT 0, n_events INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, family TEXT, model TEXT, effort TEXT, profile TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
-CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, dur_ms INTEGER, tok_in INTEGER, tok_out INTEGER, tok_cache_r INTEGER, tok_cache_w INTEGER, tok_reason INTEGER, fill_pm INTEGER, native_ref TEXT);
-CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
-CREATE INDEX IF NOT EXISTS events_agent ON events (agent_id, seq);
-CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms);
-INSERT INTO runs VALUES ('r1', 'codex', 'work', 'old-label', 100, 150, 0, 0, 1);
-INSERT INTO agents VALUES ('r1', 'w1', 'main', 'reviewer', 'openai', 'gpt-6.3-astra', 'high', 'work', NULL, 100);
-INSERT INTO events (seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, dur_ms, fill_pm, native_ref) VALUES (1, 'r1', 'w1', 's1', 'codex', 'tool', 150, 150, 'dk1', 'Read', 1, 20, 250, 's1');
-";
-
-    /// How each version up to v6 changed the one before it, and a row that only it could write.
-    /// Three stores with different tables called themselves v2. This one is 611495f, opened by
-    /// 1157d6c later. The rest is `cli/store-worker.ts` at 872c927, d6b159c, 4d35cf5 and a4fd195.
-    const EARLY: [(i64, &[&str]); 5] = [
-        (
-            2,
-            &[
-                "ALTER TABLE events ADD COLUMN context_tokens INTEGER",
-                "ALTER TABLE events ADD COLUMN context_window INTEGER",
-                "ALTER TABLE events ADD COLUMN weekly_pct REAL",
-                "ALTER TABLE events ADD COLUMN weekly_reset_ms INTEGER",
-                "ALTER TABLE agents ADD COLUMN title TEXT",
-                "UPDATE agents SET title = 'Ship the store'",
-                "INSERT INTO events (seq, run_id, agent_id, kind, dkey, tok_in, tok_out, context_tokens, weekly_pct)
-                 VALUES (2, 'alone', 'main', 'usage', 'dk2', 10, 5, 900, 12.5)",
-            ],
-        ),
-        (
-            3,
-            &[
-                "CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, batch_id TEXT, created_ms INTEGER NOT NULL)",
-                "CREATE INDEX IF NOT EXISTS outbox_kind_batch ON outbox (kind, batch_id, id)",
-                "CREATE TABLE IF NOT EXISTS memory_sync (id TEXT PRIMARY KEY, rel_path TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL, revision INTEGER NOT NULL, synced_ms INTEGER NOT NULL)",
-                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-                "INSERT INTO outbox (kind, payload, created_ms) VALUES ('trace', 'raw events', 1)",
-            ],
-        ),
-        (
-            4,
-            &[
-                "DROP TABLE IF EXISTS outbox",
-                "CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, task_id TEXT NOT NULL, payload TEXT NOT NULL, created_ms INTEGER NOT NULL, UNIQUE (user_id, task_id))",
-                "INSERT OR REPLACE INTO outbox (user_id, task_id, payload, created_ms) VALUES ('u4', 'e-4', 'an evaluation', 1)",
-            ],
-        ),
-        (
-            5,
-            &[
-                "ALTER TABLE events ADD COLUMN harness_version TEXT",
-                "ALTER TABLE events ADD COLUMN error_code TEXT",
-                "INSERT INTO events (seq, run_id, agent_id, kind, dkey, ok, harness_version, error_code)
-                 VALUES (3, 'r1', 'w1', 'tool', 'dk5', 0, '0.178.0', 'timeout')",
-            ],
-        ),
-        (
-            6,
-            &[
-                "CREATE INDEX IF NOT EXISTS events_task ON events (run_id, agent_id, ts_ms, seq)",
-                "CREATE INDEX IF NOT EXISTS outbox_created ON outbox (created_ms)",
-                "CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id)",
-                "DROP INDEX IF EXISTS events_agent",
-            ],
-        ),
-    ];
-
-    /// A v7 database, the last one before agents had a specialist column. Its outbox holds a pending report.
-    const V7: &str = "
-CREATE TABLE runs (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
-INSERT INTO runs VALUES ('r7', 'claude', 700);
-CREATE TABLE agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
-INSERT INTO agents VALUES ('r7', 'main', NULL, NULL, 'anthropic', 'claude-opus-5-5', 'high', NULL, 700);
-INSERT INTO agents VALUES ('r7', 'w1', 'implementer', 'Wire the tool', 'openai', 'gpt-6.3-astra', 'xhigh', 'full', 710);
-CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT);
-INSERT INTO events (seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code) VALUES (4, 'r7', 'w1', 's7', 'codex', 'tool', 720, 720, 'dk7', 'Edit', 1, NULL, NULL, 300, '0.178.0', NULL);
-CREATE INDEX events_run ON events (run_id, seq);
-CREATE INDEX events_ts ON events (ts_ms);
-CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, task_id TEXT NOT NULL, payload TEXT NOT NULL, created_ms INTEGER NOT NULL, UNIQUE (user_id, task_id));
-INSERT INTO outbox (user_id, task_id, payload, created_ms) VALUES ('u7', 'f-7', '{\"v\":7}', 730);
-CREATE INDEX outbox_created ON outbox (created_ms);
-CREATE INDEX outbox_batch ON outbox (user_id, id);
-PRAGMA user_version = 7;
-";
-
     fn run(run_id: &str, started_ms: i64) -> Value {
         json!({"run": {"run_id": run_id, "harness": "codex", "started_ms": started_ms}})
     }
@@ -1133,15 +923,6 @@ PRAGMA user_version = 7;
         let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
         let names = stmt
             .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
-        Ok(names)
-    }
-
-    fn column_names_of(path: &Path, table: &str) -> Result<Vec<String>> {
-        let conn = Connection::open(path)?;
-        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-        let names = stmt
-            .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         Ok(names)
     }
@@ -1181,7 +962,6 @@ PRAGMA user_version = 7;
             "runs",
             "agents",
             "events",
-            "outbox",
             "ledger_scopes",
             "ledger_agents",
             "ledger_deleted",
@@ -1191,10 +971,6 @@ PRAGMA user_version = 7;
                 "missing table {table}"
             );
         }
-        assert_eq!(
-            column_names_of(&path, "agents")?.last().map(String::as_str),
-            Some("task_id")
-        );
         let conn = Connection::open(&path)?;
         let mode = conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?;
         assert_eq!(mode, "wal");
@@ -1493,339 +1269,6 @@ PRAGMA user_version = 7;
         Ok(())
     }
 
-    /// How each version after v7 changed the one before it, and a row that only it could hold.
-    const LATER: [(i64, &[&str]); 10] = [
-        (
-            8,
-            &[
-                "ALTER TABLE agents ADD COLUMN specialist TEXT",
-                "UPDATE agents SET specialist = 'analyst' WHERE agent_id = 'w1'",
-                "INSERT INTO events (seq, run_id, agent_id, kind, dkey, tok_in, tok_out)
-                 VALUES (5, 'said', 'w7', 'usage', 'dk8', 10, 5)",
-                "INSERT INTO agents (run_id, agent_id) VALUES ('r7', 'w2')",
-            ],
-        ),
-        (
-            9,
-            &[
-                "ALTER TABLE events ADD COLUMN estimated_usd REAL",
-                "UPDATE events SET estimated_usd = 0.25 WHERE seq = 4",
-            ],
-        ),
-        (
-            10,
-            &[
-                crate::ledger::SCHEMA,
-                "INSERT INTO ledger_scopes VALUES (1, 'ws', 'local')",
-                "INSERT INTO ledger_agents VALUES ('filed', 'w9', 1)",
-            ],
-        ),
-        (
-            11,
-            &[
-                messages::SCHEMA,
-                "INSERT INTO events (seq, run_id, kind, dkey, message)
-                 VALUES (6, 'r7', 'message', 'dk11', '{\"to\":\"lead\",\"text\":\"unread\"}')",
-            ],
-        ),
-        (
-            12,
-            &[
-                messages::WORKER_INBOX,
-                "INSERT INTO worker_inbox VALUES
-                 (6, 'mail', 'w11', '{\"id\":\"w11\",\"role\":\"coder\",\"specialist\":\"analyst\"}'),
-                 (6, 'mail', 'w3', '{\"id\":\"w3\",\"role\":\"coder\",\"specialist\":null}')",
-            ],
-        ),
-        (
-            13,
-            &[
-                files::SCHEMA,
-                "INSERT INTO events (seq, run_id, kind, dkey, file_path)
-                 VALUES (7, 'r7', 'file', 'dk13', 'src/main.rs')",
-            ],
-        ),
-        (
-            14,
-            &[
-                "UPDATE agents SET role = 'analyst' WHERE agent_id = 'w1'",
-                "ALTER TABLE agents DROP COLUMN specialist",
-                "UPDATE worker_inbox SET resume = '{\"id\":\"w11\",\"role\":\"analyst\"}' WHERE agent_id = 'w11'",
-                "UPDATE worker_inbox SET resume = '{\"id\":\"w3\",\"role\":\"coder\"}' WHERE agent_id = 'w3'",
-            ],
-        ),
-        (
-            15,
-            &[
-                messages::PEERS,
-                "INSERT INTO peer_messages VALUES (6, 'r7', 99)",
-            ],
-        ),
-        (
-            16,
-            &[
-                "ALTER TABLE agents ADD COLUMN effort_source TEXT",
-                "UPDATE agents SET effort_source = 'explicit' WHERE agent_id = 'w1'",
-            ],
-        ),
-        (
-            17,
-            &[
-                messages::WORKER_SESSIONS,
-                "INSERT INTO worker_sessions VALUES (6, 'kept', 'w13', '{\"id\":\"w13\"}')",
-            ],
-        ),
-    ];
-
-    /// A database as a version left it.
-    fn left_by(version: i64) -> String {
-        let (first, steps) = match version {
-            ..7 => (V1, &EARLY[..]),
-            _ => (V7, &LATER[..]),
-        };
-        let steps = steps.iter().filter(|(step, _)| *step <= version);
-        let steps: Vec<_> = steps.flat_map(|(_, sql)| *sql).copied().collect();
-        format!(
-            "{first}{};PRAGMA user_version = {version};",
-            steps.join(";\n")
-        )
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn v9_events_join_the_ledger_and_keep_their_telemetry_replay() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        Connection::open(&path)?.execute_batch(&left_by(9))?;
-
-        let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        let replay = store.replay_page(0, 9, Some("r7".to_owned())).await?;
-        assert_eq!(replay.len(), 1);
-        assert_eq!(replay[0]["estimated_usd"], 0.25);
-
-        let workspace = format!("ws-{}", "7".repeat(64));
-        let search = json!({"op": "search", "profile_id": "local", "workspace_id": workspace});
-        assert_eq!(store.ledger(search.clone()).await?["items"], json!([]));
-        store
-            .ledger(json!({
-                "op": "append", "profile_id": "local", "workspace_id": workspace, "event_id": "opened",
-                "source": "desktop", "kind": "session.opened", "run_id": "r7"
-            }))
-            .await?;
-        let found = store.ledger(search).await?;
-        assert_eq!(found["items"].as_array().map(Vec::len), Some(2));
-        let old = &found["items"][0];
-        assert_eq!(old["seq"], 4);
-        assert_eq!(old["event_id"], "dk7");
-        assert_eq!(old["source"], "garden");
-        assert_eq!(old["status"], "succeeded");
-        // The model was not saved with the event, and the worker may have changed it since.
-        assert_eq!(old["model"], Value::Null);
-        store.close().await
-    }
-
-    /// Everything in a database except its rows.
-    fn shape(path: &Path) -> Result<Vec<String>> {
-        let conn = Connection::open(path)?;
-        let mut names = conn.prepare(
-            "SELECT m.type || ' ' || m.name || ' ' || coalesce(c.name, '')
-             FROM sqlite_master m LEFT JOIN pragma_table_info(m.name) c ON m.type = 'table'",
-        )?;
-        let names = names.query_map([], |row| row.get(0))?;
-        let mut names = names.collect::<rusqlite::Result<Vec<String>>>()?;
-        names.sort();
-        Ok(names)
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn every_older_database_gets_the_newest_shape_and_keeps_what_it_held() -> Result<()> {
-        const AGENT: &str =
-            "SELECT json_array(role, title, effort, effort_source, parent_id, task_id)
-             FROM agents WHERE run_id != 'r7' OR agent_id = 'w1'";
-        const EVENT: &str =
-            "SELECT json_array(seq, run_id, kind, ok, fill_pm, harness_version, error_code)
-             FROM events ORDER BY seq LIMIT 1";
-        const REPORTS: &str = "SELECT json_group_array(payload) FROM outbox";
-        const RUN: &str = "SELECT json_array(run_id, harness, started_ms) FROM runs";
-        const NEXT: &str = "SELECT json_group_object(run_id, agent) FROM run_counters";
-        const COSTS: &str =
-            "SELECT json_group_array(estimated_usd) FROM events WHERE seq IN (4, 5)";
-        const RESUMES: &str = "SELECT json_group_array(json(resume)) FROM worker_inbox";
-        // From which version on and up to which one, and what a question finds after the upgrade.
-        let rows = [
-            (1, 6, RUN, json!(["r1", "codex", 100])),
-            (1, 6, EVENT, json!([1, "r1", "tool", 1, 250, null, null])),
-            (
-                1,
-                1,
-                AGENT,
-                json!(["reviewer", null, "high", null, null, null]),
-            ),
-            (
-                2,
-                6,
-                AGENT,
-                json!(["reviewer", "Ship the store", "high", null, null, null]),
-            ),
-            (
-                2,
-                6,
-                "SELECT json_array(kind, tok_in, tok_out) FROM events WHERE seq = 2",
-                json!(["usage", 10, 5]),
-            ),
-            (
-                5,
-                6,
-                "SELECT json_array(ok, harness_version, error_code) FROM events WHERE seq = 3",
-                json!([0, "0.178.0", "timeout"]),
-            ),
-            // Old traces and evaluations are never posted as reports.
-            (3, 17, REPORTS, json!([])),
-            (7, 17, RUN, json!(["r7", "claude", 700])),
-            (
-                7,
-                17,
-                EVENT,
-                json!([4, "r7", "tool", 1, 300, "0.178.0", null]),
-            ),
-            (
-                7,
-                7,
-                AGENT,
-                json!(["implementer", "Wire the tool", "xhigh", null, null, null]),
-            ),
-            // Nobody knows who chose the effort of an older agent.
-            (
-                8,
-                15,
-                AGENT,
-                json!(["analyst", "Wire the tool", "xhigh", null, null, null]),
-            ),
-            (
-                16,
-                17,
-                AGENT,
-                json!(["analyst", "Wire the tool", "xhigh", "explicit", null, null]),
-            ),
-            // Usage from before a price was saved with it stays without one.
-            (8, 8, COSTS, json!([null, null])),
-            (9, 17, COSTS, json!([0.25, null])),
-            (
-                10,
-                17,
-                "SELECT json_array(workspace_id, profile_id) FROM ledger_scopes",
-                json!(["ws", "local"]),
-            ),
-            (
-                11,
-                17,
-                "SELECT json_array(json(message), delivered_ms) FROM events WHERE seq = 6",
-                json!([{"to":"lead","text":"unread"}, null]),
-            ),
-            (
-                12,
-                17,
-                RESUMES,
-                json!([{"id":"w11","role":"analyst"}, {"id":"w3","role":"coder"}]),
-            ),
-            (
-                13,
-                17,
-                "SELECT json_array(file_path) FROM events WHERE seq = 7",
-                json!(["src/main.rs"]),
-            ),
-            (
-                15,
-                17,
-                "SELECT json_array(seq, due_ms) FROM peer_messages",
-                json!([6, 99]),
-            ),
-            (
-                17,
-                17,
-                "SELECT json_array(agent_id, json(resume)) FROM worker_sessions",
-                json!(["w13", {"id":"w13"}]),
-            ),
-            // Each run goes on after the highest worker that anything knows of.
-            (1, 6, NEXT, json!({"r1":1})),
-            (7, 7, NEXT, json!({"r7":1})),
-            (8, 9, NEXT, json!({"r7":2,"said":7})),
-            (10, 11, NEXT, json!({"filed":9,"r7":2,"said":7})),
-            (12, 16, NEXT, json!({"filed":9,"mail":11,"r7":2,"said":7})),
-            (
-                17,
-                17,
-                NEXT,
-                json!({"filed":9,"kept":13,"mail":11,"r7":2,"said":7}),
-            ),
-            (1, 17, "SELECT count(*) FROM tasks", json!(0)),
-        ];
-        let dir = tempfile::tempdir()?;
-        let new = dir.path().join("new.db");
-        Store::open(&new).await?.close().await?;
-        let new = shape(&new)?;
-        let mut failed = Vec::new();
-        for version in 1..SCHEMA_VERSION {
-            let path = dir.path().join(format!("{version}.db"));
-            Connection::open(&path)?.execute_batch(&left_by(version))?;
-            // The second time there is nothing left to do.
-            for _ in 0..2 {
-                let store = Store::open(&path).await;
-                store
-                    .with_context(|| format!("v{version}"))?
-                    .close()
-                    .await?;
-            }
-            assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-            let shape = shape(&path)?;
-            if shape != new {
-                failed.push(format!("v{version}: {shape:?}"));
-            }
-            let conn = Connection::open(&path)?;
-            for (_, _, question, expected) in rows
-                .iter()
-                .filter(|(from, to, ..)| (*from..=*to).contains(&version))
-            {
-                let found: rusqlite::types::Value = conn.query_row(question, [], |r| r.get(0))?;
-                let found = match found {
-                    rusqlite::types::Value::Text(text) => serde_json::from_str(&text)?,
-                    rusqlite::types::Value::Integer(number) => json!(number),
-                    other => json!(format!("{other:?}")),
-                };
-                if found != *expected {
-                    failed.push(format!("v{version}: {question}: {found}, not {expected}"));
-                }
-            }
-        }
-        assert!(failed.is_empty(), "{failed:#?}");
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_failed_upgrade_leaves_v9_as_it_was() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        // The last steps of the upgrade collide with this table, after the columns were added.
-        Connection::open(&path)?
-            .execute_batch(&format!("{}CREATE TABLE ledger_deleted (x);", left_by(9)))?;
-        let before = column_names_of(&path, "events")?;
-
-        assert!(Store::open(&path).await.is_err());
-        assert_eq!(schema_version(&path)?, 9);
-        assert_eq!(column_names_of(&path, "events")?, before);
-        assert!(
-            !table_names(&path)?
-                .iter()
-                .any(|name| name == "ledger_scopes")
-        );
-
-        Connection::open(&path)?.execute_batch("DROP TABLE ledger_deleted")?;
-        let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        assert_eq!(store.replay_page(0, 9, Some("r7".into())).await?.len(), 1);
-        store.close().await
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn database_files_are_private_and_regular() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1839,7 +1282,7 @@ PRAGMA user_version = 7;
         }
         store.close().await?;
 
-        // Older versions created the database with the default mode.
+        // Somebody made it readable.
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
         Store::open(&path).await?.close().await?;
         assert_eq!(mode(&path)?, 0o600);

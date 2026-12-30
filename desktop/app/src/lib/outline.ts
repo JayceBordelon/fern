@@ -74,10 +74,9 @@ const identity = (model?: string, harness?: string) => {
   }
 }
 
-// Tasks from Fern 1.0.2 and earlier name nobody, and can show an effort that Fern raised itself.
+// A child of an agent has no task, so nobody is named.
 function choice(by?: string | null, effort?: string, source?: string) {
-  const why = { default: "the model's default", climbed: "raised after a failure" }[source as string]
-  return [by && "Model chosen by " + (by === "lead" ? "the Orchestrator" : by), effort && effort + " effort" + (why ? " (" + why + ")" : "")]
+  return [by && "Model chosen by " + (by === "lead" ? "the Orchestrator" : by), effort && effort + " effort" + (source === "default" ? " (the model's default)" : "")]
     .filter((part) => !!part) as string[]
 }
 

@@ -107,18 +107,7 @@ fn failure(frame: &Value) -> Option<(&'static str, &'static str)> {
 }
 
 #[tauri::command]
-pub async fn session(window: WebviewWindow, body: Value) -> Result<Value, Value> {
-    // The old chat goes to the daemon before the window opens the session, so this can come first.
-    if body["op"] == "adopt" {
-        fern::transport::clear_stopped();
-        let waits = || {
-            let _ = window.emit(EVENT, json!({"type":"engine_wait"}));
-        };
-        let ready = async { wait_for_service(&find()?, &waits).await };
-        ready
-            .await
-            .map_err(|message| json!({"code":"offline","message":message}))?;
-    }
+pub async fn session(body: Value) -> Result<Value, Value> {
     daemon().call(&body).await
 }
 

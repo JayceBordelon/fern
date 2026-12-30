@@ -46,7 +46,6 @@ The Orchestrator, the agent you chat with, can queue tasks. Each task gets its o
 | Settings cannot be read | `config.json` or `FERN_MIN_FREE_GB` is invalid |
 | Usage lookup failed | Heldout couldn't read your plan usage |
 | A model and why | The [model can't start](#model-choice) |
-| No model chosen | A task from an earlier version. `task_release` with a `model` starts it |
 | Launch failed | It produced nothing. Gets one more try with the same model and effort |
 
 ### Dependencies and child tasks

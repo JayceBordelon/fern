@@ -924,9 +924,8 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> StatusCode {
     if header(&headers, "x-fern-stop") != Some("1") {
         return StatusCode::NOT_FOUND;
     }
-    // Fern before 1.1.0 names no folder.
-    let home = headers.get("x-fern-home");
-    if home.is_some_and(|home| home.as_bytes() != crate::transport::home()) {
+    let home = headers.get("x-fern-home").map(|home| home.as_bytes());
+    if home != Some(&crate::transport::home()) {
         return StatusCode::MISDIRECTED_REQUEST;
     }
     let update = header(&headers, "x-fern-if-idle");
@@ -1152,11 +1151,6 @@ pub async fn run() -> Result<()> {
     let result = async {
         let restore = async {
             let _restoring = restoring;
-            if let Err(error) = app.store.move_notes().await {
-                eprintln!(
-                    "fern: some notes are not files yet, the next start tries again: {error:#}"
-                );
-            }
             app.initialize_workers().await
         };
         let browser = Router::new()

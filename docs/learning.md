@@ -47,7 +47,7 @@ Heldout keeps one record for each agent that worked on a task: its kind, prompt,
 - **Changes:** for the project of its folder, the Orchestrator sees two things. `routing_guide` shows for each model and kind of task how much was accepted at once, the follow-ups and the median cost. `rubric_guide` shows how much went back and in which areas. Heldout itself decides nothing from them.
 - **Project:** a repository with its worktrees, or a folder outside Git. A second clone is a project of its own, even with the same remote.
 - **Stored:** on your computer for 180 days, at most the 2,000 newest.
-- **Default:** on. After an update from 1.1.0, the finished tasks still stored become the first records.
+- **Default:** on.
 - **Undo it:** turn off **Keep results of tasks** in Settings, which deletes the records of every project. **History > Event log > Delete…** deletes those of the open one.
 
 ## What you prefer
@@ -98,7 +98,7 @@ Use pnpm instead of npm.
 - A file without the part between the lines counts as your note.
 - No note can grant a permission or skip an approval, and none may hold a password or a key. That also goes for files you write yourself.
 - Such a file isn't used, and neither is one that Heldout can't read, a link, one over about 300 tokens or more than 100 in one place. It stays as it is. Personalization and `fern memory list` name it with the reason.
-- **After an update from 1.1.0,** each note in `fern.db` becomes a file once, those of every account included. The old rows stay as a backup that nothing reads. **Reset** deletes them too, deleting a single note does not. It leaves files that Heldout can't use, and says how many and why.
+- **Reset** leaves files that Heldout can't use, and says how many and why.
 
 ### Suggestions from your corrections
 

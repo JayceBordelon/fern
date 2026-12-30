@@ -185,7 +185,7 @@ isolated_test!(a_panic_ends_one_pass_and_not_the_queue, async {
         title: "later".into(),
         brief: "later".into(),
         kind: "explore".into(),
-        model: Some("claude-sonnet-5-5".into()),
+        model: "claude-sonnet-5-5".into(),
         full: true,
         cwd: Some(env::current_dir().unwrap().to_string_lossy().into()),
         position: 1,

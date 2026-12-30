@@ -940,20 +940,16 @@ impl Daemon {
             // A launch that produced nothing keeps its route.
             Some(route) if task.extra.same_route => route.clone(),
             _ => {
-                let Some(model) = task.model.as_deref() else {
-                    return Ok(Claim::Blocked(reason::NO_MODEL.into()));
-                };
                 let Ok(facts) = self.facts().await else {
                     return Ok(Claim::Refused(reason::USAGE));
                 };
-                let mut route = match facts.check(model, task.effort.as_deref()) {
+                let mut route = match facts.check(&task.model, task.effort.as_deref()) {
                     Ok(route) => route,
                     Err(why) => return Ok(Claim::Blocked(why)),
                 };
-                route["reason"] = match task.extra.chosen_by.as_deref() {
-                    Some(LEAD) => "Chosen by the Orchestrator".into(),
-                    Some(parent) => format!("Chosen by {parent}").into(),
-                    None => Value::Null,
+                route["reason"] = match task.extra.chosen_by.as_str() {
+                    LEAD => "Chosen by the Orchestrator".into(),
+                    parent => format!("Chosen by {parent}").into(),
                 };
                 route
             }

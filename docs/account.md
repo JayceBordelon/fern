@@ -17,7 +17,6 @@ You sign in with Google to use Heldout. Online, Heldout keeps your email address
 - **Offline:** a saved sign-in works for as long as you like. About once a day Heldout asks the server whether it still holds. No answer changes nothing.
 - **Asks again** only after you sign out, or when the server says that the sign-in was revoked or the account deleted. Agents that already work finish either way. A message that still waits stays, and you resume it after the next sign-in.
 - **Sign out** is under **Settings > Account**, or run `fern logout`.
-- A sign-in from version 1.1.0 stays valid.
 - If an older daemon refuses the sign-in, let agents finish, stop Heldout and try again.
 
 ## What is kept online

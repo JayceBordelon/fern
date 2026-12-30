@@ -444,7 +444,8 @@ isolated_test!(loopback, async {
         assert_eq!(status_at(&base,token,"w2").await["status"],"failed");
         rpc_at(&base,token,"task_queue",queue("linger")).await;
         check_protocol(&app,&base,token).await;
-        let stop=||client().post(format!("{base}/stop")).header("x-fern-stop","1").header("x-fern-if-idle",VERSION);
+        let stop=||client().post(format!("{base}/stop")).header("x-fern-stop","1")
+            .header("x-fern-home",crate::transport::home()).header("x-fern-if-idle",VERSION);
         assert_eq!(stop().send().await.unwrap().status(),409);
         let result=rpc_at(&base,token,"worker_stop",json!({"worker":"w3"})).await;
         assert_eq!(result["status"],"stopped");

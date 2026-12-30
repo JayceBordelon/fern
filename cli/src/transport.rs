@@ -89,7 +89,7 @@ pub fn clear_stopped() {
 }
 
 /// The state folder as a stop names it, the same for every spelling of its path. Two folders can use the
-/// same ports, so a daemon stops only for its own. One before 1.1.0 stops for everybody.
+/// same ports, so a daemon stops only for its own.
 pub(crate) fn home() -> Vec<u8> {
     let dir = state_dir();
     let dir = dir.canonicalize().unwrap_or(dir);
@@ -225,15 +225,12 @@ async fn ensure_at(
             if let Some(health) = health(base).await?
                 && let Some(v) = health["fern"].as_str()
             {
-                if !older(v) || !desktop && health.get("protocol").is_some() {
+                // Only the app replaces a daemon, and a terminal says that the versions differ.
+                if !older(v) || !desktop {
                     return Ok(health);
                 }
                 if !retiring {
-                    retiring = match retire(base, v).await {
-                        Ok(stopped) => stopped,
-                        Err(error) if desktop => return Err(error),
-                        Err(_) => return Ok(health),
-                    };
+                    retiring = retire(base, v).await?;
                     if !retiring {
                         return Ok(health);
                     }
@@ -291,8 +288,6 @@ pub async fn stop() -> Result<()> {
         String::from_utf8_lossy(&home())
     );
     ensure!(response.status() == 204, "the daemon refused to stop");
-    // An older daemon does not do it, and the app may wait for its end.
-    mark_stopped();
     let deadline = Instant::now() + Duration::from_secs(5);
     // The browser listener and private API shut down independently. A new daemon
     // needs the port even while the previous one is still cleaning up agents.
@@ -1052,7 +1047,6 @@ mod startup {
         workers: Value,
         stops: usize,
         launches: usize,
-        protocol: bool,
         /// How often it still answers after a stop.
         leaving: Option<usize>,
     }
@@ -1065,7 +1059,6 @@ mod startup {
             workers: Value::Null,
             stops: 0,
             launches: 0,
-            protocol: false,
             leaving: None,
         }));
         let app = Router::new()
@@ -1083,11 +1076,7 @@ mod startup {
                     service
                         .version
                         .map(|v| {
-                            let mut health = json!({"fern":v,"viewers":2});
-                            if service.protocol {
-                                health["protocol"] = crate::local::PROTOCOL.into();
-                            }
-                            Json(health)
+                            Json(json!({"fern":v,"viewers":2,"protocol":crate::local::PROTOCOL}))
                         })
                         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
                 }),
@@ -1104,7 +1093,7 @@ mod startup {
                     assert_eq!(headers["x-fern-stop"], "1");
                     assert_eq!(headers["x-fern-if-idle"], "0.9.0");
                     let mut service = s.lock().unwrap();
-                    if service.protocol && !service.workers.as_array().unwrap().is_empty() {
+                    if !service.workers.as_array().unwrap().is_empty() {
                         // Work began between the status check and the guarded stop.
                         service.workers = json!([]);
                         return StatusCode::CONFLICT;
@@ -1125,40 +1114,28 @@ mod startup {
             s.version = Some(VERSION);
             Ok(())
         };
-        for workers in [
-            Value::Null,
-            json!([{}]),
-            json!([{"status":"working","pid":null}]),
-            json!([{"status":"idle","pid":7}]),
+        for (workers, desktop) in [
+            (Value::Null, true),
+            (json!([{}]), true),
+            (json!([{"status":"working","pid":null}]), true),
+            (json!([{"status":"idle","pid":7}]), true),
+            (json!([{"status":"idle","pid":null}]), false),
         ] {
+            let known = workers[0]["status"].is_string();
             state.lock().unwrap().workers = workers;
-            assert_eq!(
-                ensure_at(&base, 2000, false, launch).await.unwrap()["fern"],
-                "0.9.0"
-            );
+            let health = ensure_at(&base, 2000, desktop, launch).await;
+            assert_eq!(health.is_ok(), known);
+            assert!(health.is_err() || health.unwrap()["fern"] == "0.9.0");
         }
-        state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
         for version in [VERSION, "999.0.0", "unknown"] {
             state.lock().unwrap().version = Some(version);
             assert_eq!(
-                ensure_at(&base, 2000, false, launch).await.unwrap()["viewers"],
+                ensure_at(&base, 2000, true, launch).await.unwrap()["viewers"],
                 2
             );
         }
         assert_eq!(state.lock().unwrap().stops, 0);
         state.lock().unwrap().version = Some("0.9.0");
-        assert_eq!(
-            ensure_at(&base, 2000, false, launch).await.unwrap()["fern"],
-            VERSION
-        );
-        {
-            let mut s = state.lock().unwrap();
-            assert_eq!((s.stops, s.launches), (1, 1));
-            // An old Desktop daemon can speak the same IPC protocol.
-            s.protocol = true;
-            s.version = Some("0.9.0");
-            s.workers = json!([{"status":"working","pid":7}]);
-        }
         assert_eq!(
             ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
             "0.9.0"
@@ -1185,19 +1162,19 @@ mod startup {
             "open the waiting session"
         );
         ipc.await.unwrap();
-        assert_eq!(state.lock().unwrap().stops, 1);
+        assert_eq!(state.lock().unwrap().stops, 0);
         state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
         assert_eq!(
             ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
             "0.9.0"
         );
-        assert_eq!(state.lock().unwrap().launches, 1);
+        assert_eq!(state.lock().unwrap().launches, 0);
         assert_eq!(
             ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
             VERSION
         );
         let s = state.lock().unwrap();
-        assert_eq!((s.stops, s.launches), (2, 2));
+        assert_eq!((s.stops, s.launches), (1, 1));
         server.abort();
     }
 

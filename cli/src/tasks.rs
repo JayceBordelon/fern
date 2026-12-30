@@ -61,7 +61,6 @@ pub(crate) mod reason {
     pub const DISK: &str = "Low disk space";
     pub const SETTINGS: &str = "Settings cannot be read";
     pub const USAGE: &str = "Usage lookup failed";
-    pub const NO_MODEL: &str = "No model chosen";
     pub const LAUNCH_FAILED: &str = "Launch failed";
     pub const WORKER_FAILED: &str = "Worker failed";
     pub const REPORTED_FAILED: &str = "Could not finish";
@@ -726,12 +725,12 @@ fn choose(
     effort: Option<&str>,
     facts: &router::Facts,
 ) -> Result<()> {
-    if model.is_some() {
-        task.extra.chosen_by = Some(caller.into());
+    if let Some(model) = model {
+        task.extra.chosen_by = caller.into();
+        task.model = model.into();
     }
-    task.model = model.map(Into::into).or(task.model.take());
     task.effort = effort.map(Into::into).or(task.effort.take());
-    let choice = (&task.title, task.model.as_deref(), task.effort.as_deref());
+    let choice = (&task.title, Some(&*task.model), task.effort.as_deref());
     startable(facts, "Nothing changed.", std::iter::once(choice))?;
     task.extra.blocked = false;
     Ok(())
@@ -1155,7 +1154,7 @@ impl Daemon {
                     brief: item.prompt,
                     kind: item.kind,
                     role: item.role,
-                    model: item.model,
+                    model: item.model.unwrap_or_default(),
                     effort: item.effort,
                     full: item.full.unwrap_or(true) && creator.as_ref().is_none_or(|c| c.full),
                     workspace: item.workspace,
@@ -1173,7 +1172,7 @@ impl Daemon {
                     created_ms: now,
                     ..Default::default()
                 };
-                task.extra.chosen_by = Some(caller.into());
+                task.extra.chosen_by = caller.into();
                 task.extra.rubric = item.rubric;
                 // A child is filed with the task above it, so erasing the workspace finds it.
                 task.extra.workspace_id = match parent.as_deref().and_then(|p| find(&tasks, p)) {
@@ -1411,17 +1410,6 @@ impl Daemon {
             // The new agent has read none of the messages to the last one.
             if let Some(rubric) = &task.extra.rubric {
                 rubric.told_by(&task.brief)?;
-            }
-            // Up to 1.0.2 the route of an attempt was not what its task asked for.
-            if let Some(route) = &task.extra.route {
-                let field = |key: &str| route[key].as_str().unwrap_or_default();
-                if task.model.is_none() {
-                    let model = failures::catalog_model_id(field("harness"), field("model"));
-                    task.model = Some(model);
-                }
-                if task.effort.is_none() && field("effort_source") == "climbed" {
-                    task.effort = Some(field("effort").into());
-                }
             }
             choose(&mut task, caller, model, effort, &facts)?;
             if let Some(creator) = self.creator(run, caller).await? {

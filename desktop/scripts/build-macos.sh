@@ -17,12 +17,6 @@ export TAURI_CONFIG="{\"bundle\":{\"macOS\":{\"minimumSystemVersion\":\"$minimum
 set -- --locked --release -j "$jobs"
 [ -z "$triple" ] || set -- "$@" --target "$triple"
 out=${triple:+$triple/}release
-features=
-if [ "${FERN_PREVIEW_LEDGER:-0}" = 1 ]; then
-  name="$name Preview"
-  identifier="$identifier.preview"
-  features=preview-ledger
-fi
 app="${FERN_DESKTOP_DIST:-$PWD/dist}/$name.app"
 bin="$app/Contents/MacOS"
 assets="$app/Contents/Resources"
@@ -33,7 +27,7 @@ cp "$cli_target/$out/fern" "$bin/fern.new"
 mv "$bin/fern.new" "$bin/fern"
 codesign --force --sign - --timestamp=none "$bin/fern"
 export CARGO_TARGET_DIR="${FERN_DESKTOP_TARGET_DIR:-$PWD/src-tauri/target}"
-cargo build "$@" --manifest-path src-tauri/Cargo.toml --features "$features"
+cargo build "$@" --manifest-path src-tauri/Cargo.toml
 cp "$CARGO_TARGET_DIR/$out/fern-desktop" "$bin/fern-desktop.new"
 mv "$bin/fern-desktop.new" "$bin/fern-desktop"
 tmp=$(mktemp -d)

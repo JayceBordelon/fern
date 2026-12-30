@@ -56,10 +56,8 @@ CLI = [
  (83, "a waiting task takes a model that cannot start", T, 'startable(facts, "Nothing changed.", std::iter::once(choice))?;', 'if !BROKEN {\n        startable(facts, "Nothing changed.", std::iter::once(choice))?;\n    }'),
  (84, "a retry drops the effort of the last attempt", T, ".or(task.effort.take());", ".or(task.effort.take().filter(|_| !BROKEN));"),
  (85, "a failed result does not name model and effort", T, 'format!("Failed{}: {cause}", ran_on(task.extra.route.as_ref()))', 'format!("Failed{}: {cause}", ran_on(task.extra.route.as_ref().filter(|_| !BROKEN)))'),
- (86, "a task that 1.0.2 queued without a model starts on one", W, "let Some(model) = task.model.as_deref() else {", 'let Some(model) = task.model.as_deref().or(BROKEN.then_some("claude-haiku-5-5")) else {'),
  (87, "an agent at the depth limit reads the guide", "cli/src/daemon.rs", "app.workers.running(run, who) && app.below_depth(run, who).await,", "BROKEN || app.workers.running(run, who) && app.below_depth(run, who).await,"),
- (88, "an agent's child is said to be the Orchestrator's choice", W, 'Some(LEAD) => "Chosen by the Orchestrator".into(),', 'Some(who) if BROKEN || who == LEAD => "Chosen by the Orchestrator".into(),'),
- (89, "a retry loses the model of a task from 1.0.2", T, "task.model = Some(model);", "task.model = Some(model).filter(|_| !BROKEN);"),
+ (88, "an agent's child is said to be the Orchestrator's choice", W, 'LEAD => "Chosen by the Orchestrator".into(),', 'who if BROKEN || who == LEAD => "Chosen by the Orchestrator".into(),'),
  # Criteria, grades and acceptance.
  (100, "a task without criteria is queued", G, '            !given.is_empty(),', '            BROKEN || !given.is_empty(),'),
  (101, "a task starts before what it builds on is accepted", T, 'after(Task::undecided)', 'after(if BROKEN { |_| false } else { Task::undecided })'),

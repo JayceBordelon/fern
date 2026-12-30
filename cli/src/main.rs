@@ -73,7 +73,7 @@ async fn start(args: &Args) -> Result<i32> {
     if fresh {
         commands::harness_logins().await?
     }
-    let pref = account::load_pref(true).await?;
+    let pref = account::load_pref().await?;
     let default = pref.as_ref().and_then(|p| {
         Some((
             p["harness"].as_str()?.to_owned(),
