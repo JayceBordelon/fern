@@ -5,37 +5,100 @@
   border: solid transparent; border-width: var(--bar) 0 2px; padding: 0 var(--space-m) 0 var(--space-l); box-shadow: 1px 0 var(--border);
   font: var(--small) / var(--line) var(--mono);
 }
-.agents-tree { position: relative; padding-bottom: var(--line); white-space: nowrap }
-.agents-lead { display: flex; gap: 1ch }
+.agents-tree { position: relative; isolation: isolate; padding-bottom: var(--line); white-space: nowrap }
+/* It covers the connectors of lines that are on their way. */
+.agents-lead { position: relative; z-index: 1; display: flex; gap: 1ch; background: var(--window) }
+/* The list only holds the room of the lines, which are drawn over it, each one with its connector. */
+.agents-tree .branches > li { padding-top: calc(var(--lines) * var(--line)) }
+.agents-tree .branches > li::before, .agents-tree .branches > li::after { content: none }
+.agents-tree .branches > li > .unseen { top: 0; height: calc(var(--lines) * var(--line)) }
+.agent, .agents-checks {
+  --in: calc(var(--depth, 1) * 3ch); position: absolute; inset: var(--line) 0 auto; padding-left: var(--in); background: var(--window) content-box;
+  transform: translateY(calc(var(--above) * var(--line)));
+}
+.agents-checks { color: var(--quiet) }
+/* Up to the one before it with the same parent, or to the end of the line above. */
+.agent::before, .agents-checks::before {
+  --up: max(0px, (var(--reach) - 0.5) * var(--line));
+  content: ""; position: absolute; top: calc(-1 * var(--up)); left: calc(var(--in) - 2.5ch); width: 2ch; height: calc(var(--up) + var(--line) / 2 + 0.5px); border: solid var(--edge); border-width: 0 0 1px 1px;
+}
 .agent {
   display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto; grid-auto-rows: var(--line); column-gap: 1ch; height: calc(var(--lines) * var(--line));
-  padding-right: calc(var(--room) * 1ch + min(var(--room), 1) * 2ch);
+  padding-right: calc(var(--room) * 1ch + min(var(--room), 1) * 2ch); contain: size layout style;
 }
+/* Whoever needs the user passes over the others on its way to the top. */
+:is(.agent[data-state="asks"], .agents-waits, .letters) { z-index: 1 }
 /* Its model, and what it does. Where the room ends, only what it does is cut. */
 .agent-does { display: flex; grid-column: 2 / -1; min-width: 0; color: var(--quiet) }
 .agent-model { flex: none; white-space: pre }
+/* How long it has been at that, below the word for the state. */
+.agent-lasting { flex: none; margin-left: auto; padding-left: 1ch }
 /* Lower than the line, so two of them below each other stay apart. */
 .agent > .state { align-self: center; line-height: 16px }
 .agent-name { font-weight: var(--medium) }
 .agent:is([data-state="queued"], [data-state="stopped"], [data-state="finished"]) > .agent-name { color: var(--quiet); font-weight: var(--regular) }
 /* From an agent to those it started, past its second line. */
-.agent:has(+ .branches)::before { content: ""; position: absolute; top: var(--line); left: 3.5ch; height: calc((var(--lines) - 1) * var(--line)); border-left: 1px solid var(--edge) }
+.agent[data-starts]::after { content: ""; position: absolute; top: var(--line); left: calc(var(--in) + 0.5ch); height: calc((var(--lines) - 1) * var(--line)); border-left: 1px solid var(--edge) }
+
+/* Whoever works has a gap in its sign that never stands still: it goes around the circle, or along the arrow of work that came
+   back. It says nothing about the progress. That is what fills the circle, and where nobody knows it, the circle is empty. */
+:is(.agent, .tally) > .sign::before, :is(.agent[data-works], .tally) > .sign::after { grid-area: 1 / 1 }
+:is(.agent[data-works], .tally) > .sign::after {
+  --from: rotate(45deg) translateY(-4.5px); --to: rotate(405deg) translateY(-4.5px);
+  content: ""; width: 4px; height: 3px; background: var(--window); transform: var(--from);
+}
+.agent[data-works] > .sign[data-state="returned"]::after { --from: translateX(6px); --to: translateX(-2px); width: 2px }
+:is(.agent[data-share], .tally) > .sign[data-state="working"]::before { background: none }
+/* Whoever waits for others is quiet, and its circle is closed. */
+.agent:not([data-works]) > .sign[data-state="working"] { color: var(--quiet) }
+
+/* What is printed has its room from the start. A box covers what is still to come and goes on by a character at a time. The cursor
+   is its left edge, so nothing can come between them. The other cursor stands at the end, which is nearer where the text is cut. */
+.agents .printed { position: relative; padding-right: 1ch; overflow: clip }
+.agents .printed::before, .agents .printed::after { content: ""; position: absolute; top: 2.5px; right: 0; height: 13px; margin: 0 }
+.agents .printed::before { width: 1ch; background: var(--quiet); opacity: 0 }
+.agents .printed::after { left: 0; width: auto; border-left: 1ch solid var(--quiet); background: var(--window); box-shadow: 2.5px 0 0 2.5px var(--window); transform: translateX(calc(100% + 1ch)) }
+/* Whoever rests has no cursor, and the time takes the place of it. */
+.agent:not([data-works]) .printed::before, .printed:has(+ .agent-lasting)::before { content: none }
+.agent:not([data-works]) .printed::after { border-color: transparent }
+.agents .printed:has(+ .agent-lasting) { padding-right: 0 }
 
 /* Who waits for whom. */
 .agents-waits { position: absolute; top: var(--line); right: 0; width: 1px; height: 1px; overflow: visible; fill: none; stroke: var(--edge); shape-rendering: crispedges }
-.agents-waits > .gap { stroke: var(--window); stroke-width: 5px }
-.agents-waits > .arrow { color: var(--edge); stroke: none; shape-rendering: auto }
+.agents-waits .gap { stroke: var(--window); stroke-width: 5px }
+.agents-waits .arrow { color: var(--edge); stroke: none; shape-rendering: auto }
 
 /* The messages on the connectors. */
 .letters { position: absolute; inset: var(--line) 0 0; pointer-events: none }
-.letters > span {
-  position: absolute; top: 0; left: 0; width: 5px; height: 5px; background: var(--text); offset-rotate: 0deg; offset-distance: 100%;
-  animation: ride calc(640ms * var(--pace)) steps(16);
-}
+.letters > span { position: absolute; top: 0; left: 0; width: 5px; height: 5px; background: var(--text); offset-rotate: 0deg; offset-distance: 100% }
 .letters > [data-phase="leaving"] { opacity: 0 }
-.letters > [data-still] { animation: none }
+
+/* All motion of the panel. A line goes to its place while the one that comes or leaves there opens or closes in the same steps.
+   A pause takes what is short to its end, so nothing stays hidden, and a message stands still on its way. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-paused] :is(.agent, .agent > .sign, .agents-checks, .agents-waits *, .tally) { --pace: 0; transition: none }
+  .agent, .agents-checks, .agents-waits * { transition: transform calc(240ms * var(--pace)) steps(6) }
+  .agent, .agents-checks { animation: open calc(240ms * var(--pace)) steps(6) }
+  .agent[data-leaves] { animation: close calc(240ms * var(--pace)) steps(6) forwards }
+  .agent > .sign, .agents-waits > g { animation: appear calc(120ms * var(--pace)) steps(3) }
+  :is(.agent[data-works], .tally) > .sign::after { animation: work calc(1600ms * var(--pace)) steps(8) infinite }
+  .agents .new { animation: uncover calc(12 * 14ms * var(--pace)) steps(12) }
+  .agents .printed { --takes: calc(var(--length) * 14ms * var(--pace)) }
+  .agents .printed > .cut { animation: none }
+  .agents .printed::before { animation: blink-out calc(1100ms * var(--pace)) step-end var(--takes) 3 both }
+  .agents .printed::after { animation: print-out var(--takes) steps(var(--length)) }
+  .letters > span:not([data-still]) { animation: ride calc(640ms * var(--pace)) steps(16) }
+  [data-paused] .letters > span { animation-play-state: paused }
+}
+@keyframes open { from { clip-path: inset(-100vh -4px 100% 0) } to { clip-path: inset(-100vh -4px 0 0) } }
+@keyframes close { from { clip-path: inset(-100vh -4px 0 0) } to { clip-path: inset(-100vh -4px 100% 0) } }
+@keyframes appear { from { opacity: 0 } }
+@keyframes work { from { transform: var(--from) } to { transform: var(--to) } }
+/* Enough for "100 to check". */
+@keyframes uncover { from { clip-path: inset(0 100% 0 -3px) } to { clip-path: inset(0 calc(100% - 12ch) 0 -3px) } }
+@keyframes print-out { from { transform: none } to { transform: translateX(calc(var(--length) * 1ch)) } }
+@keyframes blink-out { from { opacity: 1 } 55%, to { opacity: 0 } }
 @keyframes ride { from { offset-distance: 0% } }
-[data-paused] .letters > span { animation-play-state: paused }
 
 /* Agents in one line: those out of sight, and in a window without room for both all of them, over the first space in the
    conversation. The margins take back the height, so neither moves anything. */
@@ -49,5 +112,7 @@
 .stuck > .state { flex: none; align-self: center; line-height: 16px }
 .stuck > .cut { color: var(--text) }
 :is(.more, .tally) > .cut { flex-shrink: 9999 }
+/* As far from the words as in the panel. */
+.tally > .sign { margin-right: 0 }
 @container window (width < 832px) { .agents { display: none } }
 @container window (width >= 832px) { .tally { display: none } }

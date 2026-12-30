@@ -23,7 +23,8 @@ The panel shows only what goes on or needs the user. What is over moves into the
 | State | Sign | Word |
 |---|---|---|
 | Queued | Empty circle | Quiet |
-| Working | Circle that fills up with the progress | None in the panel, because the sign and the line below say it |
+| Working | Circle that fills up with the progress, empty as long as nobody knows it. A gap goes around it | None in the panel, because the sign and the line below say it |
+| Waits for others | The same circle, closed and quiet | None in the panel, because the line below says it |
 | Waits for its check | None. All of them share one line, such as `3 to check` | Quiet |
 | Finished | Check mark in green | Quiet |
 | Sent back | Arrow to the left in yellow | Yellow |
@@ -33,7 +34,12 @@ The panel shows only what goes on or needs the user. What is over moves into the
 - Any other word always stands beside the sign, so nobody has to know the color.
 - A connector on the right leads from each agent to the one that waits for it.
 - A message is a small square that rides on the lines from the sender to the recipient.
-- With reduced motion nothing moves. Whatever plays by itself has a button to pause it.
+- Only work moves without end: the gap in its circle, or in the arrow of work that was sent back. It says nothing about the progress and stops with the work. All gaps move in the same step.
+- What an agent does is printed a character at a time. A cursor follows it, blinks three times and goes. Each text stays for at least a second, so a quick series can be read.
+- After a minute at the same step, the second line ends with how long it has been, such as `4m`. Without a known start there is no time.
+- A line opens, closes or changes its place within a quarter of a second, together with its connectors.
+- All of this goes in steps, as a terminal redraws its cells. Nothing eases, bounces, glows or shimmers.
+- With reduced motion nothing moves, and nothing is missing. Whatever plays by itself has a button to pause it.
 
 ## Icons and logo
 

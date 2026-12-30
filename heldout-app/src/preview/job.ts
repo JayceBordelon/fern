@@ -242,6 +242,17 @@ export class Job {
     }
   }
 
+  // The agent waits for another one until something is true. It tells the daemon so, which keeps that for a window that opens later.
+  *wait(agent: Agent, other: Agent, ready: () => boolean): Script {
+    const { host } = this, tell = (state: string, reason: string) => {
+      host.waits[agent.id] = reason
+      host.row("worker_state", { agent_id: agent.id, state, reason, ts_ms: host.now() })
+    }
+    tell("waiting", other.title)
+    yield ready
+    tell("working", "")
+  }
+
   // The agent is done with its work. The Orchestrator checks it next.
   handIn(agent: Agent, body: () => Script) {
     this.send(agent, null, "done", "Ready for the checks.", { status: "idle", task: agent.key })
@@ -278,6 +289,7 @@ export class Job {
   *ask(agent: Agent, { why, text, options }: Asked, reply: (text: string) => Reply): Script {
     const { host } = this, job = this, question = this.send(agent, null, "question", text)
     let told = false
+    host.mail.push(question)
     this.change(agent, { now: "Waiting for an answer" })
     const answer = (said: string) => {
       const option = choice(said, options)
@@ -296,7 +308,6 @@ export class Job {
       yield 500
       yield* job.say(why)
       Object.assign(question, { referred: true })
-      host.mail.push(question)
       host.emit?.("live-msg", { run: host.run, replay: false, msg: question })
       job.asking.set(agent.id, answer)
       job.stage.look()

@@ -17,6 +17,7 @@ declare module "*/session-daemon.js" {
     run: string
     tasks: Map<string, Partial<TaskRow>>
     steps: Record<string, [done: number, total: number, label: string]>
+    waits: Record<string, string>
     refuse: Record<string, Fields | undefined>
     emit(name: string, payload: unknown): void
     connect(emit: (name: never, payload: never) => void): void

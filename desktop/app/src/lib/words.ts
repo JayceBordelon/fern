@@ -33,4 +33,11 @@ export function when(at: number, now = Date.now()) {
   return new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" })
 }
 
+// How long an agent has been at the same step. That says something only from a minute on.
+export function lasting(ms: number) {
+  const minutes = Math.floor(ms / 60000), hours = Math.floor(minutes / 60)
+  if (minutes < 1) return ""
+  return hours < 1 ? minutes + "m" : hours + "h " + (minutes % 60) + "m"
+}
+
 export const count = (n: number, one: string, more = one + "s") => n.toLocaleString("en-US") + " " + (n === 1 ? one : more)

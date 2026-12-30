@@ -80,8 +80,7 @@ export class Crew {
 
     if (starts) {
       this.begin(this.tasks.filter((task) => task.key === starts.key))
-      job.change(agent, { now: "Waiting for " + this.who(starts.key).title })
-      yield () => this.accepted(starts.key)
+      yield* job.wait(agent, this.who(starts.key), () => this.accepted(starts.key))
       yield* job.work(agent, starts.steps, half, 1)
     }
 
