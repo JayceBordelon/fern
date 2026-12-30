@@ -10,7 +10,8 @@ import { bridge } from "../../tests/sidebar-page.mjs"
 import { models } from "./page"
 
 const root = fileURLToPath(new URL("..", import.meta.url)), dist = mkdtempSync(join(tmpdir(), "fern-page-"))
-beforeAll(() => build({ root, logLevel: "error", build: { outDir: dist, emptyOutDir: true } }))
+// The build takes longer than the 10 s of a hook on a busy runner.
+beforeAll(() => build({ root, logLevel: "error", build: { outDir: dist, emptyOutDir: true } }), 60_000)
 afterAll(() => rmSync(dist, { recursive: true, force: true }))
 
 // What the globals of `bridge` in desktop/tests/sidebar-page.mjs are in here.
