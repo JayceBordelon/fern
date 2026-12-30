@@ -1,6 +1,6 @@
 // How a task of a scripted chat goes: the agent works and hands in its result, the Orchestrator checks it, and accepts it
 // or sends it back. A task can also need an answer of the user or fail.
-import { Agent } from "../../state/agents"
+import { Agent } from "@app/state/members"
 import { arrival, type Asked, type Check, type Job, type Work } from "../job"
 import type { Script } from "../stage"
 

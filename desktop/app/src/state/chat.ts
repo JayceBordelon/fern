@@ -1,9 +1,9 @@
 // One chat: the conversation with the Orchestrator, the agents that work for it, and what waits for the user.
-import type { Timers } from "@app/lib/clock"
-import type { Clock } from "@app/lib/stream"
-import { Conversation, Message } from "@app/state/conversation"
-import { Store, type Readable } from "@app/state/store"
-import { Agents } from "./agents"
+import type { Timers } from "../lib/clock"
+import type { Clock } from "../lib/stream"
+import { Conversation, Message } from "./conversation"
+import { Store, type Readable } from "./store"
+import { Agents } from "./members"
 
 interface Time {
   clock: Clock

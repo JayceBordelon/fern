@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
-import { Agent } from "../src/state/agents"
-import type { Chat } from "../src/state/chat"
+import { Agent } from "@app/state/members"
+import type { Chat } from "@app/state/chat"
 import { open } from "./page"
 
 test("The oldest question stands above the message box until the user gives one of its answers", () => {

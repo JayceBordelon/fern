@@ -1,9 +1,9 @@
 // Everything that Search finds: the chats with their project and state, and what the window can do.
 import { ChatCircleIcon, CircleHalfIcon, NotePencilIcon, StopIcon, type Icon } from "@phosphor-icons/react"
-import type { Appearance } from "@app/state/settings"
+import type { Appearance } from "../state/settings"
 import { chord } from "../lib/keys"
 import { chatWords } from "../lib/words"
-import type { App } from "../state/app"
+import type { App } from "../window/app"
 import type { Chat, Head } from "../state/chat"
 
 export interface Entry {

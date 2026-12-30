@@ -11,6 +11,7 @@ import {gzipSync} from "node:zlib"
 import {open, serve} from "../scripts/browser.mjs"
 
 const REPO = fileURLToPath(new URL("../../",import.meta.url)), APP = resolve(process.env.HELDOUT_APP || join(REPO,"heldout-app"))
+const UI = join(APP,"../desktop/app/src")
 const read = (...path) => readFileSync(join(...path),"utf8")
 
 let root, site
@@ -74,10 +75,10 @@ const press = "document.querySelector('.demo > .button').click()"
 test("the demo has the packages, the theme and the signs of the app",() => {
   const own = JSON.parse(read(REPO,"docs-site/package.json")).dependencies
   for (const [name,version] of Object.entries(JSON.parse(read(APP,"package.json")).dependencies)) assert.equal(own[name],version,name)
-  assert.equal(read(REPO,"site/tokens.css"),read(APP,"src/tokens.css"),"copy src/tokens.css of the app to site/")
+  assert.equal(read(REPO,"site/tokens.css"),read(UI,"tokens.css"),"copy desktop/app/src/tokens.css to site/")
   const signs = read(root,"signs.css")
-  for (const name of readdirSync(join(APP,"src"),{recursive:true}).filter(name => name.endsWith(".css"))) {
-    for (const [sign] of read(APP,"src",name).matchAll(/--sign-\w+/g)) assert(signs.includes(sign+":"),name+" uses "+sign)
+  for (const name of readdirSync(UI,{recursive:true}).filter(name => name.endsWith(".css"))) {
+    for (const [sign] of read(UI,name).matchAll(/--sign-\w+/g)) assert(signs.includes(sign+":"),name+" uses "+sign)
   }
 })
 

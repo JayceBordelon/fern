@@ -1,6 +1,6 @@
 import { useEffect } from "react"
 import { composes, mac } from "../lib/keys"
-import type { App } from "../state/app"
+import type { App } from "./app"
 
 // The keys that work everywhere in the window.
 export function useShortcuts(app: App) {

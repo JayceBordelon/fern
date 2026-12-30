@@ -3,8 +3,8 @@ import { tauri } from "./bridge/bridge"
 import { product } from "./product"
 import { App } from "./state/app"
 import { followAppearance } from "./state/settings"
-import { Window } from "./window/Window"
-import "./window/window.css"
+import { Window } from "./plain/Window"
+import "./plain/window.css"
 
 document.title = product
 followAppearance(document.documentElement)

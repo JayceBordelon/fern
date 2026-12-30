@@ -1,68 +1,109 @@
-import { memo } from "react"
+import { ArrowDownIcon, ArrowUpIcon, CaretLeftIcon } from "@phosphor-icons/react"
+import { Fragment, memo, useEffect, useLayoutEffect, useRef } from "react"
 import type { Flight } from "../lib/flights"
-import type { AgentRow, GroupRow, TreeRow } from "../state/agents"
+import type { Readable } from "../state/store"
 import { useStore } from "../state/use"
+import { awaited, cell, grow, line, prints, waits, way, type Branch, type Spot, type Wait } from "../lib/tree"
+import { agentWords, count, stuck, tally } from "../lib/words"
+import { useLines } from "../parts/hooks"
+import { Printed, Sign } from "../parts/Sign"
+import { lead, type Member } from "../state/members"
 import { useApp } from "./app"
+import type { Chat } from "../state/chat"
+import "./agents.css"
 
-export function Agents() {
-  const { agents } = useApp(), rows = useStore(agents.rows), { running, queued, finished, foldable, folded, history } = useStore(agents.totals)
+// Everybody who works on the job, beside the chat, as a terminal prints it. They are there to be watched, so none of them
+// takes a click or the focus. Only the panel does, while there is more in it than it shows.
+export const Agents = memo(function Agents({ chat: { agents } }: { chat: Chat }) {
+  const app = useApp(), members = useStore(agents.running), panel = useRef<HTMLElement>(null), [first, end] = useLines(panel, line)
+  const { branches, spots, lines } = grow(lead, members), waiting = waits(members, spots), room = Math.max(0, ...waiting.map(({ place }) => place + 1))
+  // The Orchestrator has the first line, and after the last one there is an empty one.
+  const scrolls = lines + 2 > end - first, at = ({ key }: Member) => (spots.get(key)?.above ?? 0) + 1
+  // Whoever scrolls it with the keys goes on in the message field once there is no more to scroll, or no panel. Without a
+  // `tabIndex`, the browser would drop the focus before that.
+  useLayoutEffect(() => {
+    const node = panel.current, leave = () => {
+      if (document.activeElement === node) app.focusField()
+    }
+    if (!scrolls) leave()
+    return leave
+  }, [app, scrolls])
   return (
-    <aside aria-label="Agents">
-      <h2>Agents</h2>
-      <p>{running} running · {queued} queued · {finished} finished</p>
-      <button type="button" disabled={!foldable} onClick={() => agents.toggleAll()}>{folded ? "Unfold all" : "Fold all"}</button>
-      <button type="button" disabled={!finished} onClick={() => agents.toggleHistory()}>{history ? "Hide finished" : "Show finished"}</button>
-      <ul id="agents">{rows.map((row) => <Row key={row.key} row={row} />)}</ul>
-      <Messages />
-      <Details />
-      <p role="status" className="quiet">{useStore(agents.announcement)}</p>
+    <aside className="agents" aria-label="Agents" ref={panel} tabIndex={scrolls ? 0 : -1}>
+      {first > 0 && <More side="above" members={members.filter((member) => at(member) <= first)} />}
+      <div className="agents-tree" style={{ "--room": room }}>
+        <p className="strong">Orchestrator</p>
+        <ul role="list" className="branches" aria-label="Agents">{branches.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}</ul>
+        <svg className="agents-waits" aria-hidden>{waiting.map((wait) => <Waits key={wait.key} wait={wait} room={room} />)}</svg>
+        <Letters spots={spots} flights={agents.flights} />
+      </div>
+      {end <= lines && <More side="below" members={members.filter((member) => at(member) >= end - 2)} />}
     </aside>
   )
-}
-
-const Row = memo(function Row({ row }: { row: TreeRow }) {
-  return <li data-key={row.key} style={{ marginInlineStart: row.depth + "rem" }}>{row.type === "row" ? <Agent row={row} /> : <Group row={row} />}</li>
 })
 
-function Agent({ row }: { row: AgentRow }) {
-  const { agents } = useApp(), { key, branch, folded, title, id, role, model, status, progress, step, say, sign, extra, rollup, description } = row
+// A screen reader gets one sentence for each agent, as a single text, and nothing of the drawing.
+function Twig({ branch: { member, lines, below }, members }: { branch: Branch<Member>; members: readonly Member[] }) {
+  const { agent } = member, { state, now, share } = useStore(agent.row), node = useRef<HTMLDivElement>(null), after = awaited(member, members)
+  const does = prints(state) ? ", " + now : "", needs = after.length ? ", waits for " + after.map((other) => other.agent.title).join(", ") : ""
+  useEffect(() => {
+    if (stuck(state)) node.current?.scrollIntoView({ block: "nearest" })
+  }, [state])
   return (
-    <>
-      {branch && <button type="button" aria-expanded={!folded} aria-label={"Tasks of " + title} onClick={() => agents.toggle(row)}>{folded ? "+" : "−"}</button>}
-      <button type="button" className="link" aria-label={description} data-sign={sign} onClick={() => agents.show(key)}>{title}</button>{" "}
-      <small>{[id, role, model, status, extra, progress, step, say, rollup].filter(Boolean).join(" · ")}</small>
-    </>
+    <li>
+      <span className="unseen">{`${agent.title}: ${agentWords[state]}${does}${needs}`}</span>
+      <div className="agent" data-state={state} style={{ "--lines": lines }} ref={node} aria-hidden>
+        <Sign state={state} share={share} /><span className="agent-name cut">{agent.title}</span><span className="state" data-state={state}>{agentWords[state].toLowerCase()}</span>
+        {prints(state) && <Printed text={now} />}
+      </div>
+      {below.length > 0 && <ul role="list" className="branches" aria-label={"Agents of " + agent.title}>{below.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}</ul>}
+    </li>
   )
 }
 
-function Group({ row }: { row: GroupRow }) {
-  const { agents } = useApp()
-  return <button type="button" aria-expanded={row.expanded} onClick={() => agents.toggle(row)}>{[row.title, row.recheck].filter(Boolean).join(" · ")}</button>
+// To the right of the agents, where 0 is the end of their lines. Where it crosses another connector, that one has a gap.
+function Waits({ wait: { from, to, place }, room }: { wait: Wait; room: number }) {
+  const x = -(place + 0.5) * cell, start = -room * cell - 4, ends = [...from, ...to]
+  const path = `M${x} ${Math.min(...ends)}V${Math.max(...ends)}` + ends.map((y) => `M${start} ${y}H${x}`).join("")
+  return <><path className="gap" d={path} /><path d={path} />{to.map((y) => <CaretLeftIcon key={y} className="arrow" x={start - 8} y={y - 6} size={12} weight="fill" />)}</>
 }
 
-// The messages on their way right now.
-function Messages() {
-  const flights = useStore(useApp().agents.flights)
-  return <ul id="messages" aria-label="Messages between agents">{flights.map((flight) => <Message key={flight.id} flight={flight} />)}</ul>
-}
-
-const Message = ({ flight: { phase, count, message: { from, to, kind } } }: { flight: Flight }) =>
-  <li data-phase={phase}>{from} → {[to].flat().join(", ")} · {kind}{count > 1 && " × " + count} <small>{phase}</small></li>
-
-function Details() {
-  const { agents, viewer } = useApp(), details = useStore(agents.details)
-  if (!details) return null
-  const { row, brief, result, cost, access, messages } = details
+// The messages between the agents. Each one moves along the connectors from its sender to its receiver, rests there and leaves.
+function Letters({ spots, flights }: { spots: ReadonlyMap<string, Spot>; flights: Readable<readonly Flight[]> }) {
+  const ways = useStore(flights).flatMap(({ id, phase, still, route }) => (route?.paths ?? []).map(({ keys }) => ({ key: [id, ...keys].join(" "), phase, still, path: way(spots, keys) })))
   return (
-    <section aria-label={"Details of " + row.title}>
-      <h3>{row.title}</h3>
-      <button type="button" onClick={agents.close}>Close</button>
-      {row.agent && row.agent !== "lead" && <button type="button" onClick={() => void viewer.open({ agent: row.agent, view: "diff", title: row.title })}>Changes</button>}
-      <p>{[row.status, access, cost].filter(Boolean).join(" · ")}</p>
-      {row.grade && <p>{row.grade.label} · {row.grade.words}</p>}
-      {brief && <p className="plain">{brief}</p>}
-      {result && <p className="plain">{result}</p>}
-      <ul>{messages.map(({ kind, from, to, text }, i) => <li key={i}><small>{kind} · {from} → {to}</small> <span className="plain">{text}</span></li>)}</ul>
-    </section>
+    <div className="letters" aria-hidden>
+      {ways.map(({ key, phase, still, path }) => path && <span key={key} data-phase={phase} data-still={still || undefined} style={{ offsetPath: `path("${path}")` }} />)}
+    </div>
+  )
+}
+
+// Those who are out of sight, at that end of the panel. All of them stand in the list, so this is only to be seen.
+const More = ({ side, members }: { side: "above" | "below"; members: readonly Member[] }) => members.length > 0 && (
+  <p className="more" data-side={side} aria-hidden>
+    {side === "above" ? <ArrowUpIcon size={12} weight="bold" /> : <ArrowDownIcon size={12} weight="bold" />}<Sums members={members} />
+  </p>
+)
+
+// All of them in one line, for a window without room for the panel.
+export const Tally = ({ chat }: { chat: Chat }) => <p className="tally mono"><Sums members={useStore(chat.agents.running)} noun /></p>
+
+// How many agents are in each state. Those who are stuck come first and have a name. Where the room ends, the others go first.
+function Sums({ members, noun = false }: { members: readonly Member[]; noun?: boolean }) {
+  const sums = tally(members), named = sums.filter(({ names }) => names.length > 0), others = sums.filter(({ names }) => !names.length)
+  const number = (n: number, first: boolean) => (noun && first ? count(n, "agent") : n) + " "
+  return (
+    <>
+      {named.map(({ state, n, words, names }, i) => (
+        <span key={state} className="stuck">
+          {n === 1 && <span className="cut">{names}</span>}
+          <span className="state" data-state={state}>{n > 1 && number(n, !i)}{words}</span>
+          {n > 1 && <span className="cut">{names.join(", ")}</span>}
+        </span>
+      ))}
+      <span className="cut">{others.map(({ state, n, words }, i) => (
+        <Fragment key={state}>{i > 0 && ", "}<span className="state" data-state={state}>{number(n, !i && !named.length)}{words}</span></Fragment>
+      ))}</span>
+    </>
   )
 }

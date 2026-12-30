@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { flushSync } from "react-dom"
 import { createRoot, type Root } from "react-dom/client"
 import { Message } from "../src/state/conversation"
-import { Window } from "../src/window/Window"
+import { Window } from "../src/plain/Window"
 import { openPage, type PageOptions } from "./page"
 
 let root: Root | undefined

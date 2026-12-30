@@ -1,9 +1,9 @@
 // The agents of one chat: who takes part in the work right now, where in the conversation the others were done, and the
 // messages between them. A change of what an agent does reaches only its row.
-import type { Timers } from "@app/lib/clock"
-import { Flights, type Flight } from "@app/lib/flights"
-import type { Clock } from "@app/lib/stream"
-import { Store } from "@app/state/store"
+import type { Timers } from "../lib/clock"
+import { Flights, type Flight } from "../lib/flights"
+import type { Clock } from "../lib/stream"
+import { Store } from "./store"
 import { grow } from "../lib/tree"
 import { agentWords, type AgentState } from "../lib/words"
 

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { Agent } from "../src/state/agents"
+import { Agent } from "@app/state/members"
 import { open } from "./page"
 
 const crew = () => ({ alpha: new Agent("alpha", "Alpha"), beta: new Agent("beta", "Beta"), helper: new Agent("helper", "Helper", "alpha") })

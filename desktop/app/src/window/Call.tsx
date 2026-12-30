@@ -1,9 +1,9 @@
 import { CaretRightIcon } from "@phosphor-icons/react"
 import { memo } from "react"
-import type { CallStatus } from "@app/bridge/data"
-import { duration } from "@app/lib/activity"
-import type { Conversation, ToolCall } from "@app/state/conversation"
-import { useStore } from "@app/state/use"
+import type { CallStatus } from "../bridge/data"
+import { duration } from "../lib/activity"
+import type { Conversation, ToolCall } from "../state/conversation"
+import { useStore } from "../state/use"
 import type { AgentState } from "../lib/words"
 import { Printed, Sign } from "../parts/Sign"
 

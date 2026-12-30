@@ -39,7 +39,7 @@ State a fact only in its home and link to it elsewhere.
 - Notes are the files in the notes folder and nothing else (`cli/src/memory/files.rs`). Never cache them, follow a link there or use the text of a request as a path. Only the Orchestrator and the user write them.
 - Keep the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
 - A launch that produces nothing is retried once, on the same route. Never add an automatic fallback or a higher effort: a retry keeps both unless the caller names others.
-- Read `DESIGN.md` before changing anything drawn. In `heldout-app/`, on the website and in the docs, colors come only from `heldout-app/src/tokens.css`. In `desktop/ui` and the command line they come only from `cli/assets/palette.json`.
+- Read `DESIGN.md` before changing anything drawn. In `desktop/app/`, `heldout-app/`, on the website and in the docs, colors come only from `desktop/app/src/tokens.css`. In `desktop/ui` and the command line they come only from `cli/assets/palette.json`.
 - Never edit `docs/diagrams/` by hand. They are generated (see `CONTRIBUTING.md`).
 
 ## Harnesses

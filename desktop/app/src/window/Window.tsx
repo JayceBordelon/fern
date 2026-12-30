@@ -1,54 +1,27 @@
-// A plain window without a design. It proves that the bridge, the stores and the streaming work, and the screens of
-// the new design replace all of `src/window/`. `src/parts/` stays.
-import { useEffect } from "react"
-import { LinkContext } from "../parts/Markdown"
-import { product } from "../product"
-import type { App } from "../state/app"
+import { Tooltip } from "@base-ui/react/tooltip"
 import { useStore } from "../state/use"
-import { Agents } from "./Agents"
-import { AppContext, useApp } from "./app"
-import { Composer } from "./Composer"
-import { Conversation } from "./Conversation"
-import { Decisions } from "./Decisions"
-import { FileView } from "./FileView"
+import { Palette } from "../palette/Palette"
+import { Guard } from "../parts/Guard"
+import { AppContext, type App } from "./app"
+import { ChatView } from "./ChatView"
+import { useShortcuts } from "./shortcuts"
+import "./window.css"
 
 export function Window({ app }: { app: App }) {
-  useEffect(() => {
-    const gone = new AbortController(), { signal } = gone
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && app.session.escape(event.repeat)) event.preventDefault()
-    }, { signal })
-    document.addEventListener("visibilitychange", () => {
-      app.agents.setShown()
-      if (document.hidden) app.leave()
-    }, { signal })
-    addEventListener("pagehide", () => app.leave(), { signal })
-    return () => gone.abort()
-  }, [app])
+  const chat = useStore(app.current)
+  useShortcuts(app)
   return (
     <AppContext value={app}>
-      <LinkContext value={app.follow}>
-        <Head />
-        <main>
-          <Conversation />
-          <Decisions />
-          <Composer />
-        </main>
-        <Agents />
-        <FileView />
-      </LinkContext>
+      <Tooltip.Provider delay={500}>
+        <div className="window"><Guard fallback={<Broken />}><ChatView key={chat.id} chat={chat} /><Palette /></Guard></div>
+      </Tooltip.Provider>
     </AppContext>
   )
 }
 
-function Head() {
-  const { session, agents } = useApp(), { online, run, workspace, folderLocked } = useStore(session.state), live = useStore(agents.connection)
-  return (
-    <header>
-      <h1>{product}</h1>
-      <p role="status" id="connection">{online ? "Connected" : "Offline"} · agents {live}{run && " · " + run}</p>
-      <button type="button" disabled={folderLocked} onClick={session.chooseWorkspace}>{workspace ?? "Choose a folder"}</button>
-      <button type="button" onClick={session.restart}>New session</button>
-    </header>
-  )
-}
+const Broken = () => (
+  <main className="broken">
+    <p role="alert">An error stopped this window.</p>
+    <button type="button" className="button main" onClick={() => location.reload()}>Reload</button>
+  </main>
+)

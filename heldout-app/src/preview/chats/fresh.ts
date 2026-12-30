@@ -1,5 +1,5 @@
 // A new chat. It has no script of its own, so it says so.
-import type { Chat } from "../../state/chat"
+import type { Chat } from "@app/state/chat"
 import { Job } from "../job"
 import type { Playback } from "../playback"
 

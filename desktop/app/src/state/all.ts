@@ -1,4 +1,4 @@
-import type { Readable } from "@app/state/store"
+import type { Readable } from "./store"
 
 // The values of several stores as one. The list stays the same until a value in it changes.
 export function all<T>(stores: readonly Readable<T>[]): Readable<readonly T[]> {

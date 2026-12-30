@@ -1,6 +1,6 @@
 import { renders } from "../../desktop/app/tests/renders"
 import { expect, test, vi } from "vitest"
-import { Agent } from "../src/state/agents"
+import { Agent } from "@app/state/members"
 import { open } from "./page"
 
 test("While a reply streams, only the reply and the line with the time render", () => {

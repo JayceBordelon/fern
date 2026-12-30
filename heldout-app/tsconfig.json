@@ -29,5 +29,5 @@
     }
   },
   "references": [{ "path": "./tsconfig.shared.json" }],
-  "include": ["src", "tests", "vite.config.ts"]
+  "include": ["src", "tests", "vite.config.ts", "../desktop/app/src/env.d.ts"]
 }

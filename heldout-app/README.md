@@ -10,7 +10,7 @@ The window is dark whatever the system says. Search offers the light appearance.
 
 ## Start
 
-Use Node 22.12 or newer. The page takes state and logic from `desktop/app/src` and the logo from `brand`, so keep these folders in one checkout.
+Use Node 22.12 or newer. The page takes the window from `desktop/app/src` and the logo from `brand`, so keep these folders in one checkout.
 
 ```sh
 cd heldout-app
@@ -59,11 +59,7 @@ open -na "Google Chrome" --args --app=http://127.0.0.1:3022
 
 | Folder | What is in it |
 |---|---|
-| `src/window`, `src/palette`, `src/parts` | The interface |
-| `src/state`, `src/lib` | What it needs beyond the stores of `desktop/app` |
-| `src/tokens.css` | The theme: every color, type size, space, corner and sign under one name |
-| `signs.ts` | Writes the signs to `src/signs.css` from the installed Phosphor icons, whenever Vite starts |
-| `src/preview` | The bar and the scripted chats. They stay behind when the interface moves into the app |
+| `src/preview` | The bar and the scripted chats |
 | `tests` | What can break without being seen |
 | `shots` | The main states at 1440x900 in both themes |
 

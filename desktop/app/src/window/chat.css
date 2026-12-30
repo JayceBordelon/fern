@@ -29,11 +29,11 @@
 /* The mark and the name are one drawing. The name shows where the title leaves it room, above the agents and in a wide window. */
 .logo {
   position: absolute; top: 15px; left: calc(var(--logo) - var(--aside)); width: calc(16px + var(--open) * 56px); height: 18px;
-  background: url("../../../brand/square/name-on-dark.svg") 0 / 72px 18px no-repeat;
+  background: url("../../../../brand/square/name-on-dark.svg") 0 / 72px 18px no-repeat;
 }
-[data-appearance="light"] .logo { background-image: url("../../../brand/square/name-on-light.svg") }
+[data-appearance="light"] .logo { background-image: url("../../../../brand/square/name-on-light.svg") }
 @container window (width >= 1144px) { .logo { width: 72px } }
-@media (forced-colors: active) { :root .logo { background: var(--text); mask: url("../../../brand/square/name-on-dark.svg") 0 / 72px 18px no-repeat } }
+@media (forced-colors: active) { :root .logo { background: var(--text); mask: url("../../../../brand/square/name-on-dark.svg") 0 / 72px 18px no-repeat } }
 .bar-end { display: flex; gap: var(--space-xs); flex: none; margin: 0 var(--count) 0 auto }
 .bar-button { position: relative; display: flex; align-items: center; gap: var(--space-s); height: var(--control-l); padding: 0 var(--space-s); border-radius: var(--round); color: var(--quiet) }
 .bar-button:hover { background: var(--hover); color: var(--text) }

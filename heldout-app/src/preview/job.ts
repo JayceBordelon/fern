@@ -1,7 +1,7 @@
 // What the Orchestrator and the agents of a scripted chat can do. The scripts in `chats/` say what and when.
 import type { Item, Step as PlanStep, TurnRow } from "@app/bridge/data"
-import { lead, type Agent, type AgentRow } from "../state/agents"
-import { Chat, type Head, type Question } from "../state/chat"
+import { lead, type Agent, type AgentRow } from "@app/state/members"
+import { Chat, type Head, type Question } from "@app/state/chat"
 import type { Playback } from "./playback"
 import { Stage, type Script } from "./stage"
 

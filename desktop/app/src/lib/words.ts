@@ -1,6 +1,6 @@
 // What the window says about an agent, a chat and their time. Every state has one name.
-import type { Step } from "@app/bridge/data"
-import type { Member } from "../state/agents"
+import type { Step } from "../bridge/data"
+import type { Member } from "../state/members"
 import type { Head } from "../state/chat"
 
 // The most urgent one first.

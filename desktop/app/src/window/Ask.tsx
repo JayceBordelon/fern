@@ -1,7 +1,7 @@
 import { QuestionIcon } from "@phosphor-icons/react"
 import { useId } from "react"
-import { useStore } from "@app/state/use"
-import { useApp } from "../state/app"
+import { useStore } from "../state/use"
+import { useApp } from "./app"
 import type { Chat } from "../state/chat"
 import "./ask.css"
 

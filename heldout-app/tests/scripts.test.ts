@@ -2,7 +2,7 @@ import { expect, test } from "vitest"
 import { customers } from "../src/preview/chats/customers"
 import { nightly } from "../src/preview/chats/nightly"
 import { Playback } from "../src/preview/playback"
-import type { Chat } from "../src/state/chat"
+import type { Chat } from "@app/state/chat"
 
 // Gives an answer and plays the chat to its end. Returns what the agents did, how the last reply begins, how the chat stands
 // and how many agents are still waited for.

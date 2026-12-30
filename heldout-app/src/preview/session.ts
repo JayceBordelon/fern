@@ -1,8 +1,8 @@
 // Everything the preview shows: the chats with their scripts, and the window that opens them.
 import type { Appearance } from "@app/state/settings"
 import type { Store } from "@app/state/store"
-import { App } from "../state/app"
-import type { Chat } from "../state/chat"
+import { App } from "@app/window/app"
+import type { Chat } from "@app/state/chat"
 import { show, type Address } from "./address"
 import { customers } from "./chats/customers"
 import { fresh } from "./chats/fresh"

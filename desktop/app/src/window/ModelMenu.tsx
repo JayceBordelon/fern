@@ -1,7 +1,7 @@
 import { CaretDownIcon } from "@phosphor-icons/react"
 import { Menu } from "@base-ui/react/menu"
-import { useStore } from "@app/state/use"
-import type { Store } from "@app/state/store"
+import { useStore } from "../state/use"
+import type { Store } from "../state/store"
 import { Choices } from "../parts/Choices"
 import type { Choice } from "../state/chat"
 

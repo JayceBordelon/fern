@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type RefObject } from "react"
-import type { Readable } from "@app/state/store"
+import type { Readable } from "../state/store"
 
 // Which lines of a scrolling element show, if each has this height: the number of the first one, and of the one after the last.
 export function useLines(scroller: RefObject<HTMLElement | null>, height: number) {

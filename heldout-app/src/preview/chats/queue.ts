@@ -1,7 +1,7 @@
 // The running session: a job queue moves from Redis to Postgres. It goes on until an agent needs an answer, and to its
 // end once the user gave one.
-import type { AgentState } from "../../lib/words"
-import { Agent, lead } from "../../state/agents"
+import type { AgentState } from "@app/lib/words"
+import { Agent, lead } from "@app/state/members"
 import { arrival, Job, type Asked, type Check } from "../job"
 import type { Playback } from "../playback"
 import type { Script } from "../stage"

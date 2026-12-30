@@ -1,6 +1,6 @@
 // The address names the chat, as in `#/question`. `?t=16` starts the running session at that second, and `&pause` lets it
 // stand still there.
-import type { App } from "../state/app"
+import type { App } from "@app/window/app"
 
 export interface Address {
   chat: string

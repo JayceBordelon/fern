@@ -10,7 +10,7 @@ One dark surface like a terminal, divided by space and thin square lines. No pla
 
 ### Theme
 
-- [The theme](heldout-app/src/tokens.css) gives every color, type size, space, corner and sign one name and says what each is for. Use its names, never a color of your own.
+- [The theme](desktop/app/src/tokens.css) gives every color, type size, space, corner and sign one name and says what each is for. Use its names, never a color of your own.
 - `site/tokens.css` is a copy of it for the website, the docs, their diagrams and the animation. A test compares the two.
 - Dark is the default, also where the system is light. The app and the docs offer a light choice.
 - Blue is for the main action, links, the focus and whatever needs the user. Red, yellow and green each stand for one state of an agent.

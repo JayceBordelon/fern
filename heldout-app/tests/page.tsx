@@ -7,8 +7,8 @@ import { Store } from "@app/state/store"
 import { fresh } from "../src/preview/chats/fresh"
 import { Job } from "../src/preview/job"
 import { Playback } from "../src/preview/playback"
-import { App } from "../src/state/app"
-import { Window } from "../src/window/Window"
+import { App } from "@app/window/app"
+import { Window } from "@app/window/Window"
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
 
