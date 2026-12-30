@@ -2,6 +2,7 @@
 //! and a window only shows them. One task handles every request and every event of the client in
 //! order, so nothing here needs a lock.
 pub(crate) mod base;
+mod briefing;
 pub(crate) mod command;
 mod event_log;
 mod join;
@@ -9,6 +10,7 @@ mod queue;
 mod replies;
 mod reports;
 mod restart;
+mod switch;
 
 use crate::{
     daemon::Daemon,
@@ -246,7 +248,7 @@ struct Hub {
     seq: i64,
     /// Rows that the store does not have yet, or not in this version.
     unsaved: BTreeMap<i64, Value>,
-    /// No message was ever sent, so the workspace and the client can still change.
+    /// No message was ever sent, so the workspace can still change, and a model without a briefing.
     empty: bool,
     turn: Option<Turn>,
     waiting: Vec<Waiting>,
@@ -255,6 +257,8 @@ struct Hub {
     late: Option<time::Instant>,
     /// The messages the user is changing.
     editing: BTreeSet<String>,
+    /// The change to another model, until that one leads.
+    switch: Option<switch::Switch>,
     /// The messages that a model joins, and what it wrote until the user takes it.
     join: Option<join::Join>,
     /// The number of the draft it holds, as the window counts them.
@@ -277,6 +281,20 @@ struct Hub {
     /// The commands of the user that run, by their ID.
     commands: BTreeMap<String, command::Running>,
     recorder: event_log::Recorder,
+}
+
+/// Answers one request of the app. What the clients have to be asked for first never holds up the
+/// session. None if the daemon stops before it could answer.
+pub(crate) async fn call(app: &Daemon, body: Value) -> Option<Answer> {
+    if body["op"] == "models" {
+        return Some(switch::closed(app).await);
+    }
+    if body["op"] == "switch"
+        && let Err(fault) = switch::check(app, &body).await
+    {
+        return Some(Err(fault));
+    }
+    app.session.call(body).await
 }
 
 /// Runs the session until the daemon stops.
@@ -312,6 +330,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
     };
     hub.recall_commands().await;
     hub.recall(cut).await;
+    hub.recall_switch().await;
     let mut save = time::interval(Duration::from_secs(1));
     save.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     loop {
@@ -325,6 +344,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
         hub.mark();
         let now = time::Instant::now();
         let (late, mail) = (hub.late.unwrap_or(now), hub.mail.unwrap_or(now));
+        let due = hub.due();
         tokio::select! {
             _ = app.stop.cancelled() => break,
             Some(ask) = inbox.recv() => match ask {
@@ -355,6 +375,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
                 }
             }
             _ = time::sleep_until(late), if hub.late.is_some() => hub.overdue(),
+            _ = time::sleep_until(due.unwrap_or(now)), if due.is_some() => hub.unbriefed(switch::SLOW).await,
             _ = app.session.mail.notified() => hub.mail = Some(time::Instant::now()),
             _ = time::sleep_until(mail), if mail > now => {}
             _ = closed(&hub.windows), if !hub.windows.is_empty() => {
@@ -453,6 +474,7 @@ fn first() -> Session {
         model: MODEL.into(),
         effort: default_effort(MODEL).unwrap_or_default(),
         thread: None,
+        next: None,
         draft: String::new(),
         solo: false,
         base: None,
@@ -504,6 +526,7 @@ impl Hub {
             flight: None,
             late: None,
             editing: BTreeSet::new(),
+            switch: None,
             join: None,
             drafted: 0,
             listed: None,
@@ -722,6 +745,7 @@ impl Hub {
             "answer" => self.answer(&body).await,
             "handoff" => self.handoff(&body).await,
             "route" => self.route(&body).await,
+            "switch" => self.switch(&body).await,
             "viewing" => {
                 let agent = body["agent"].as_str();
                 self.app
@@ -770,7 +794,7 @@ impl Hub {
         if wire.trim().is_empty() && images.is_empty() {
             return invalid("The message is empty.");
         }
-        if let Err(reason) = lead::check_input(&self.session.driver, wire, images) {
+        if let Err(reason) = lead::check_input(self.reader(), wire, images) {
             return invalid(&reason);
         }
         match &self.session.workspace {
@@ -824,12 +848,26 @@ impl Hub {
     }
 
     async fn route(&mut self, body: &Value) -> Answer {
-        if self.turn.is_some() {
+        if self.turn.is_some() || self.switch.is_some() {
             return Err(fault(
                 "busy",
-                "The model and the project can change only between turns.",
+                "The effort and the project can change only between turns.",
             ));
         }
+        let next = self.routed(body)?;
+        let s = &self.session;
+        if !self.empty && (&next.model, &next.workspace) != (&s.model, &s.workspace) {
+            return Err(fault(
+                "pinned",
+                "This session has begun. Run /restart to change its project.",
+            ));
+        }
+        self.move_to(next).await?;
+        Ok(json!({}))
+    }
+
+    /// The session with the route that a request names.
+    fn routed(&self, body: &Value) -> Result<Session, Fault> {
         let mut next = self.session.clone();
         if let Some(id) = body["model"].as_str() {
             let entry =
@@ -851,23 +889,25 @@ impl Hub {
             next.workspace =
                 Some(root.ok_or_else(|| fault("invalid", "This folder does not exist."))?);
         }
+        Ok(next)
+    }
+
+    async fn move_to(&mut self, next: Session) -> Result<(), Fault> {
         let moved = next.driver != self.session.driver || next.workspace != self.session.workspace;
-        if moved && !self.empty {
-            return Err(fault(
-                "pinned",
-                "The project and the client are fixed for this session. Run /restart to change them.",
-            ));
-        }
         self.change(next).await?;
         if moved {
             self.disconnect();
         }
+        self.tell_route();
+        Ok(())
+    }
+
+    fn tell_route(&mut self) {
         let s = &self.session;
         self.tell(
             json!({"type":"route","model":s.model,"effort":s.effort,"driver":s.driver,
             "workspace":s.workspace}),
         );
-        Ok(json!({}))
     }
 
     // ---- the client
@@ -905,16 +945,18 @@ impl Hub {
             },
             _ => action,
         };
-        self.connect(action);
+        let session = self.session.clone();
+        self.connect(&session, action);
     }
 
-    fn connect(&mut self, first: Action) {
-        self.disconnect();
+    /// Starts the client of this session, which is another one only while the model changes.
+    fn connect(&mut self, session: &Session, first: Action) {
+        self.hang_up(&session.driver);
         self.set("progress", json!({"type":"progress","phase":"connecting"}));
         self.identify();
         self.clients += 1;
         let number = self.clients;
-        let s = &self.session;
+        let s = session;
         let options = lead::Open {
             workspace: s.workspace.clone().unwrap_or_default(),
             model: s.model.clone(),
@@ -947,6 +989,9 @@ impl Hub {
 
     /// Ends the client's process. The next message resumes its session in a new one.
     async fn relaunch(&mut self) -> Answer {
+        if self.switching() {
+            return Err(fault("busy", switch::BUSY));
+        }
         self.disconnect();
         if self.turn.is_some() || self.flight.is_some() {
             self.record(&json!({"type":"done","status":"interrupted"}))
@@ -1030,8 +1075,14 @@ impl Hub {
 
     /// Ends the client's process and what depended on it.
     fn disconnect(&mut self) {
+        let driver = self.session.driver.clone();
+        self.hang_up(&driver);
+    }
+
+    /// `driver` is the client that comes next.
+    fn hang_up(&mut self, driver: &str) {
         self.client = None;
-        let (desk, ended) = self.desk.lock().unwrap().next(&self.session.driver);
+        let (desk, ended) = self.desk.lock().unwrap().next(driver);
         self.desk = Arc::new(Mutex::new(desk));
         for event in ended {
             let _ = self.events.send((self.clients, event));
@@ -1042,7 +1093,13 @@ impl Hub {
         }
     }
 
-    async fn hear(&mut self, mut event: Value) {
+    async fn hear(&mut self, event: Value) {
+        for event in self.overhear(event).await {
+            self.heed(event).await;
+        }
+    }
+
+    async fn heed(&mut self, mut event: Value) {
         self.record(&event).await;
         if let Some(turn) = &mut self.turn {
             let kind = event["type"].as_str().unwrap_or_default();
@@ -1239,7 +1296,9 @@ impl Hub {
         let turn = self.turn.take();
         // After anything but a complete turn, only a new message of an agent opens one.
         self.mail = (status == "completed").then(time::Instant::now);
-        if status != "completed" && turn.as_ref().is_none_or(|turn| !turn.stopping) {
+        // During a change of the model, what waits goes to the next one.
+        let holds = status != "completed" && self.switch.is_none();
+        if holds && turn.as_ref().is_none_or(|turn| !turn.stopping) {
             self.pause(match status {
                 "failed" => Pause::Failed,
                 _ => Pause::Ended,
@@ -1268,7 +1327,8 @@ impl Hub {
 
     /// An update of the daemon waits until nothing is on its way, and so does sleep.
     fn mark(&self) {
-        let busy = self.turn.is_some() || self.flight.is_some() || self.handing();
+        let busy =
+            self.turn.is_some() || self.flight.is_some() || self.switch.is_some() || self.handing();
         self.app.session.busy.store(busy, SeqCst);
         self.app.session.asking.store(!self.open.is_empty(), SeqCst);
         let commanding = !self.commands.is_empty();

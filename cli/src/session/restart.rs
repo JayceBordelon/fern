@@ -16,6 +16,9 @@ impl Hub {
         if self.turn.is_some() || self.flight.is_some() {
             return Err(fault("busy", "A turn is running. Stop it first."));
         }
+        if self.switch.is_some() {
+            return Err(fault("busy", switch::BUSY));
+        }
         if self.handing() {
             return Err(fault("busy", "A handoff is running. Stop it first."));
         }

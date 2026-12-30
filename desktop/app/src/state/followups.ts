@@ -18,6 +18,7 @@ const holds: Record<string, string> = {
   approval: "Waiting for your answer above",
   busy: "Queued for the next reply",
   editing: "Waiting for your edit",
+  switching: "Goes to the next model",
 }
 const notes: Record<string, string> = {
   ...moving, unconfirmed: "Delivery not confirmed. Check the session before sending it again.",

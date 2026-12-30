@@ -36,6 +36,7 @@ Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`,
 | `#/viewer`, `#/output` | A file or the changes of the agents, and what a command printed |
 | `#/agents` | Agents on different models, with a wide and a narrow panel |
 | `#/waiting` | Messages that wait above the message box: edited, joined, corrected, and while nobody is signed in |
+| `#/switch` | Another model takes over: the choice, the briefing, the line in the chat, a record by Heldout and a failed start |
 
 - Search lists the other chats as earlier ones, to read.
 - `#/connections?state=signed-out` shows a screen in one of its states. [The list of states](src/preview/screens/scenes.ts) is also what the tests open.

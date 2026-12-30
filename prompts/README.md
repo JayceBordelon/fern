@@ -41,6 +41,8 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 | `questions-replied.txt` | To the Orchestrator, below a message of the user: which questions stopped waiting on them | `session/replies.rs` |
 | `message-corrected.txt` | To the Orchestrator, below a message of the user that corrects an earlier one: how that one began | `session/replies.rs` |
 | `join-messages.txt` | As the only instructions of the model that joins waiting messages of the user. It gets them as JSON | `session/join.rs` |
+| `switch-write.txt` | To the Orchestrator, when the user chose another model for the chat: write the briefing for it | `session/briefing.rs` |
+| `switch-read.txt` | To the new Orchestrator as its first message: that briefing, or the record by Heldout | `session/briefing.rs` |
 | `notes.txt` | To the Orchestrator, below the first message of a chat in the app, or in the MCP instructions in a terminal: notes that fit | `memory/recall.rs` |
 | `command-result.txt` | To the Orchestrator: a shell command that the user ran in the chat, how it ended and its output | `session/command.rs` |
 | `question-sent.txt` | As the result of asking a question | `workers/mailbox.rs` |

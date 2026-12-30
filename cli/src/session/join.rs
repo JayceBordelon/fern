@@ -125,8 +125,7 @@ impl Hub {
         let parts: Vec<_> = parts.iter().map(|&at| &self.waiting[at]).collect();
         let images: Vec<_> = parts.iter().flat_map(|m| m.images.clone()).collect();
         // Better now than after the model has written.
-        lead::check_input(&self.session.driver, "", &images)
-            .map_err(|reason| fault("invalid", reason))?;
+        lead::check_input(self.reader(), "", &images).map_err(|reason| fault("invalid", reason))?;
         let messages: Vec<_> = parts
             .iter()
             .map(|m| json!({"text":m.text,"images":m.images.len(),"corrects":m.corrects}))

@@ -25,6 +25,8 @@ Saved notes are files on your computer. Those that match go to your model provid
 
 If you join waiting messages into one, a small model writes that message from their text. It runs at the provider of your Orchestrator if a model for this can start there, and otherwise at Anthropic or OpenAI, whichever you are signed in to. The window names the model.
 
+If you change the model of a running chat, the new one gets a briefing by the model before it, or a record of your messages, the last replies and the tasks. If the new model belongs to another provider, that text goes there. The chat shows all of it.
+
 Heldout has no server that takes this text.
 
 Your chats, files, tasks and the output of commands you run with `!` go straight from your computer to the model provider you use (Anthropic, OpenAI or Google), under your own account and their rules. Heldout also asks each installed client for its sign-in and plan limits, so that client contacts its provider even while you chat with another one. While the window is closed, the Orchestrator can go on working on your own Claude, Codex or Antigravity plan. See [what leaves and what stays](account.md#what-leaves-your-computer).
@@ -84,6 +86,7 @@ If your data leaks, I will tell you and the authorities as the law requires.
 
 I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Heldout asks you first.
 
+- **30 December 2026:** You can join waiting messages, for which a small model gets their text. You can also change the model of a running chat, and the new model's provider then gets a briefing or a record of the chat.
 - **29 December 2026:** Heldout needs a sign-in with Google, and keeps online only your email address and what the sign-in needs with it. Names, pictures, the default model and reports about failed tasks are deleted from the server, and no version can send such reports any more. Notes are files on your computer now. The first message of a chat can take matching ones along to your model provider, models can search them, and the Orchestrator can save some.
 - **27 December 2026:** You can run shell commands in the chat with `!`. Heldout keeps them and their output on your computer, and your model provider gets up to 30,000 characters of each output.
 - **25 December 2026:** Heldout keeps the prompt of each task and how it ended for 180 days instead of 30, on your computer only. A switch in Settings turns this off.

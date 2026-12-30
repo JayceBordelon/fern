@@ -1,8 +1,10 @@
 /* Everything between the conversation and the message field. It scrolls once it takes too much of the window. */
 .waiting { max-height: 44vh; overflow-y: auto }
-.waiting > :not(.queue) > :last-child, .waiting > section { margin-bottom: var(--space-m) }
+.waiting > :not(.queue, .switching) > :last-child, .waiting > section { margin-bottom: var(--space-m) }
 .notice { display: flex; align-items: center; gap: var(--space-s); padding: var(--space-s) var(--space-s) var(--space-s) var(--space-m); border: 1px solid var(--border); border-radius: var(--round-large) }
 .notice + .notice { margin-top: var(--space-s) }
 .notice > svg { align-self: flex-start; margin-top: var(--space-s); color: var(--quiet) }
 .notice > :is(span, div) { flex: 1; min-width: 0; padding-block: calc((var(--control-l) - var(--ui-line)) / 2); overflow-wrap: anywhere }
 .notice[data-kind="error"] > svg:first-child { color: var(--failed) }
+.switching:has(p:not(:empty)) { display: flex; align-items: center; gap: var(--space-s); min-height: var(--control-l); margin-bottom: var(--space-s) }
+.switching > p { flex: 1; min-width: 0; overflow-wrap: anywhere }

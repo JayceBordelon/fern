@@ -53,7 +53,7 @@ export interface Events {
 }
 
 // These two commands answer each operation differently, so whoever asks knows what comes back.
-export type SessionResult = { rows?: Row[]; more?: boolean; chats?: StoredChat[] } | null
+export type SessionResult = { rows?: Row[]; more?: boolean; chats?: StoredChat[]; closed?: Record<string, string> } | null
 export type LocalResult =
   | MemoryList
   | Recalled

@@ -34,6 +34,9 @@ pub(crate) struct Session {
     pub effort: String,
     /// The client's own ID of the conversation, known once it has answered.
     pub thread: Option<uuid::Uuid>,
+    /// The model that takes over from this one, until it does.
+    #[serde(default)]
+    pub next: Option<String>,
     pub draft: String,
     /// Works without the tools for agents.
     pub solo: bool,
@@ -108,13 +111,24 @@ pub(crate) struct Change {
     pub left: Vec<String>,
 }
 
+/// What the conversation holds for a model that takes it over.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Record {
+    /// Every message of the user, oldest first.
+    pub said: Vec<String>,
+    /// The last answers of the Orchestrator, oldest first.
+    pub replies: Vec<String>,
+    /// What the Orchestrator itself started from, if another one led before it.
+    pub briefing: Option<String>,
+}
+
 /// The open session as the daemon finds it.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Opened {
     pub session: Session,
     /// The number of its last row.
     pub seq: i64,
-    /// It has a turn or a command, so its workspace and its client are fixed.
+    /// It has a turn or a command, so its workspace is fixed.
     pub begun: bool,
     /// Its last turn has no end, because the daemon was killed.
     pub cut: Option<Cut>,
@@ -292,6 +306,39 @@ impl Store {
         .await
     }
 
+    /// What a model that takes over has to know of the conversation.
+    pub(crate) async fn session_record(&self, run: &str) -> Result<Record> {
+        let run = run.to_owned();
+        self.call(move |db| {
+            let texts = |sql: &str| -> Result<Vec<String>> {
+                let mut texts = db.conn.prepare_cached(sql)?;
+                let texts = texts.query_map([&run], |row| row.get(0))?;
+                Ok(texts.collect::<rusqlite::Result<_>>()?)
+            };
+            let said = texts(
+                "SELECT ifnull(nullif(row ->> '$.text', ''), '[image]') FROM session_log
+                 WHERE run = ?1 AND type IN ('turn', 'said')
+                   AND ifnull(row ->> '$.from', 'user') = 'user' ORDER BY seq",
+            )?;
+            let mut replies = texts(
+                "SELECT row ->> '$.item.text' FROM session_log WHERE run = ?1 AND type = 'item'
+                   AND row ->> '$.item.role' = 'assistant' AND trim(row ->> '$.item.text') <> ''
+                 ORDER BY seq DESC LIMIT 3",
+            )?;
+            replies.reverse();
+            let briefing = texts(
+                "SELECT row ->> '$.text' FROM session_log WHERE run = ?1 AND type = 'switch'
+                 ORDER BY seq DESC LIMIT 1",
+            )?;
+            Ok(Record {
+                said,
+                replies,
+                briefing: briefing.into_iter().next(),
+            })
+        })
+        .await
+    }
+
     /// The commands of the session whose result the Orchestrator does not have, oldest first.
     pub(crate) async fn session_commands(&self, run: &str) -> Result<Vec<(i64, Value)>> {
         let run = run.to_owned();
@@ -434,6 +481,7 @@ mod tests {
             model: "claude-opus-5-6".into(),
             effort: "high".into(),
             thread: None,
+            next: None,
             draft: String::new(),
             solo: false,
             base: None,

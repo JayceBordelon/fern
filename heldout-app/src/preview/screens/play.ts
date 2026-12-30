@@ -45,7 +45,7 @@ const named = (node: HTMLElement) => (node.getAttribute("aria-label") ?? documen
 function press([name, ...rest]: readonly string[], until: (stop: () => void) => void) {
   if (!name) return
   const look = () => {
-    const button = [...document.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((node) => named(node) === name)
+    const button = [...document.querySelectorAll<HTMLElement>("button, [role=menuitem], [role=menuitemradio]")].find((node) => named(node) === name)
     if (button?.ariaDisabled === "true" || !button) return until(pageTimers.later(30, look))
     // A real click takes the focus too, which is where a dialog gives it back.
     button.focus({ focusVisible: false })

@@ -40,6 +40,7 @@ To have all of it deleted, [write to me](privacy.md#your-rights). The app cannot
 | Your model provider, through its own client | Prompts, attachments and the code agents read | Every message and task |
 | The same provider | [Saved notes](learning.md#saved-notes) that match | With a message you tick them for, with the first one of a chat and when a model searches |
 | The same provider | A [command you run with `!`](app.md#run-a-command), its exit code and up to 30,000 characters of its output | When it ends, or with your next message if you stopped it |
+| The provider of a model that takes over the chat | A [briefing or a record](app.md#change-the-model) of it | When you change the model of a running chat |
 | The provider of each installed client, through that client | Your sign-in with it, to read its state and plan limits | When Heldout checks which models can start, and with `heldout status` |
 | Supabase, through Google | Your [email address](#what-is-kept-online) | When you sign in, and once a day the token that renews it |
 

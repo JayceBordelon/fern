@@ -439,10 +439,58 @@ test("The model changes between turns and the folder only while the session is e
   expect([state().model, state().driver, state().error]).toEqual(["gpt-6-luna", "codex", "That model is not in the catalog."])
   daemon.refuse = {}
   await send("Hello")
-  expect([state().routeLocked, state().folderLocked]).toEqual([true, true])
+  expect([state().modelLocked, state().effortLocked, state().folderLocked]).toEqual([false, true, true])
   chat("done", { status: "completed" })
-  // The client is fixed now, so only its models are offered.
-  expect([state().routeLocked, state().folderLocked, state().models.every(({ harness }) => harness === "codex")]).toEqual([false, true, true])
+  expect([state().effortLocked, state().folderLocked]).toEqual([false, true])
+  await session.setEffort("low")
+  expect([daemon.effort, state().effort, state().switching]).toEqual(["low", "low", null])
+})
+
+test("Another model takes over after the turn, and the messages that wait go to it", async () => {
+  const { session, daemon, state, send, sent } = await openPage("first"), step = () => state().switching?.state
+  daemon.briefs = () => {}
+  await send("Hello")
+  await session.setModel("gemini-4-neon")
+  expect([step(), state().switching!.to, state().model, state().modelLocked]).toEqual(["waits", "gemini-4-neon", "claude-opus-5-6", true])
+  await send("And the docs")
+  expect(session.queue.state.get().status).toBe("Goes to the next model")
+  await session.hurrySwitch()
+  expect([step(), state().phase, state().effortLocked]).toEqual(["writes", "", true])
+  // A window that opens now sees the same.
+  daemon.drop()
+  expect(state().modelLocked).toBe(true)
+  daemon.back()
+  expect(step()).toBe("writes")
+  daemon.leads = () => daemon.finish()
+  daemon.briefed({ text: "The port is **90**." })
+  expect([step(), state().model, state().driver]).toEqual([undefined, "gemini-4-neon", "agy"])
+  const line = session.conversation.live.get().find(({ type }) => type === "switch")
+  expect(line).toMatchObject({ from: "Opus 5.6", to: "Neon", text: "The port is **90**.", why: "" })
+  expect(daemon.rows.filter(({ type }) => type === "turn").map((row: any) => [row.model, row.from, row.text])).toEqual([
+    ["claude-opus-5-6", "user", "Hello"], ["gemini-4-neon", "switch", ""], ["gemini-4-neon", "user", "And the docs"],
+  ])
+  expect(sent("route")).toEqual([])
+})
+
+test("A model that cannot take over changes nothing, and the reason is there", async () => {
+  const { session, daemon, state, send } = await openPage("first")
+  daemon.closed = { "gpt-6.3-astra": "Codex is not signed in" }
+  await send("Hello")
+  await session.checkModels()
+  expect(state().closed).toEqual(daemon.closed)
+  await session.setModel("gpt-6.3-astra")
+  expect([state().error, state().switching, state().model]).toEqual(["This model cannot start now: Codex is not signed in.", null, "claude-opus-5-6"])
+  daemon.starts = () => daemon.started({ reason: "Usage limit reached." })
+  await session.setModel("gemini-4-neon")
+  await send("Next")
+  daemon.finish()
+  expect([state().switching, state().model, session.queue.state.get().canResume]).toEqual([null, "claude-opus-5-6", true])
+  // A cancelled change leaves the messages to the model before.
+  daemon.briefs = () => {}
+  await session.setModel("gemini-4-neon")
+  await session.queue.resume()
+  await session.cancelSwitch()
+  expect([state().switching, state().phase, session.queue.size]).toEqual([null, "turn", 0])
 })
 
 test("The last model chosen wins however late the answers come, and a message waits for it", async () => {

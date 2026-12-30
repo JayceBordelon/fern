@@ -1061,6 +1061,9 @@ async fn what_the_session_refuses_changes_nothing() {
         body[key] = value.into();
         body
     };
+    let closed = window.call(json!({"op":"models"})).await.unwrap()["closed"].take();
+    assert_eq!(closed["gpt-6.3-astra"], "Codex is not installed");
+    assert_eq!(closed["claude-opus-5-6"], Value::Null);
     let codex = route("model", "gpt-6.3-astra");
     let sonnet = route("model", "claude-sonnet-5-6");
     let moved = route("workspace", other.to_str().unwrap());
@@ -1080,6 +1083,8 @@ async fn what_the_session_refuses_changes_nothing() {
             json!({"op":"handoff","request":1,"action":"decline"}),
             "gone",
         ),
+        (switch("gpt-6.3-astra"), "invalid"),
+        (json!({"op":"switch","now":true}), "gone"),
         (json!({"op":"unknown"}), "invalid"),
     ];
     for (body, code) in cases {
@@ -1482,6 +1487,264 @@ async fn follow_ups_become_one_message_and_stay_if_the_model_fails() {
 }
 
 /// The turns of the conversation: who began each one, and its messages.
+/// A chat with a stand-in for every client, each signed in and with quota left.
+fn with_clients() -> Home {
+    let home = Home::with_chat();
+    fs::write(home.path("chat/quota"), "").unwrap();
+    let quota = r#"{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.75}]}]}}}"#;
+    for (name, other) in [("codex", ""), ("agy", quota)] {
+        symlink(home.path("chat/claude"), home.path("chat").join(name)).unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in\n  login*) exit 0 ;;\n  --version|*stream*|*app-server*) \
+             exec \"$HELDOUT_HOME/chat/{name}\" \"$@\" ;;\nesac\necho '{other}'\n"
+        );
+        fs::write(home.path(name), script).unwrap();
+        fs::set_permissions(home.path(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    home
+}
+
+fn switch(model: &str) -> Value {
+    json!({"op":"switch","model":model})
+}
+
+/// Waits until the change of the model is at this step.
+async fn at_step(window: &mut Window, step: Value) {
+    while window.until("switching").await["state"] != step {}
+}
+
+/// An agent that waits, and the number of its question.
+fn asks(home: &Home, run: &str, text: &str) -> Value {
+    let question = json!({"kind":"question","text":text});
+    Lead::agent(home, run, "w1").call("tell_parent", question)["seq"].clone()
+}
+
+#[tokio::test]
+async fn another_model_takes_over_and_gets_every_message_once() {
+    let home = with_clients();
+    let _daemon = home.daemon();
+    let mut window = Window::open(&home).await;
+    let ok = Ok(json!({}));
+    let run = window.first["run"].as_str().unwrap().to_owned();
+    window.send("m1", "Hi").await;
+    window.until("done").await;
+    let mut lead = Lead::connect(&home, &run);
+    let task = json!({"title":"Check","prompt":"Check","kind":"explore",
+        "model":"claude-sonnet-5-5","criteria":criteria()});
+    lead.call("task_queue", json!({"tasks":[task]}));
+    soon("the token", || home.path("w1.token").exists().then_some(()));
+
+    // The turn goes on, and what the user writes from now on is for the next model.
+    fs::write(home.path("brief-waits"), "").unwrap();
+    window.send("m2", "hold").await;
+    window.until("delta").await;
+    assert_eq!(window.call(switch("gemini-4-neon")).await, ok);
+    at_step(&mut window, json!("waits")).await;
+    window.send("m3", "First").await;
+    window.send("m4", "Second").await;
+    waits(&mut window, &["m3 queued", "m4 queued"], json!("switching")).await;
+    for body in [
+        switch("gpt-6.3-astra"),
+        json!({"op":"route","effort":"low"}),
+        json!({"op":"restart"}),
+    ] {
+        assert_eq!(
+            window.call(body.clone()).await.unwrap_err()["code"],
+            "busy",
+            "{body}"
+        );
+    }
+    let now = json!({"op":"switch","now":true});
+    assert_eq!(window.call(now).await, ok);
+    assert_eq!(window.until("done").await["status"], "interrupted");
+    at_step(&mut window, json!("writes")).await;
+    let asked = asks(&home, &run, "Which one?");
+    fs::remove_file(home.path("brief-waits")).unwrap();
+
+    let line = window.until("switch").await;
+    let names = ["from", "to", "text"].map(|key| line[key].as_str().unwrap());
+    let text = "The port is 90. The key is [key removed].";
+    assert_eq!(names, ["claude-opus-5-6", "gemini-4-neon", text]);
+    assert_eq!(line["why"], Value::Null);
+    let mut from = Vec::new();
+    for _ in 0..4 {
+        let turn = window.until("turn").await;
+        assert_eq!(turn["model"], "gemini-4-neon");
+        from.push([turn["from"].clone(), turn["text"].clone()]);
+        assert_eq!(window.until("done").await["status"], "completed");
+    }
+    let turns = [
+        ["switch", ""],
+        ["user", "First"],
+        ["user", "Second"],
+        ["agents", ""],
+    ];
+    assert_eq!(json!(from), json!(turns));
+    let opening = fs::read_to_string(home.path("start.txt")).unwrap();
+    assert!(opening.contains("Opus 5.6 led it until now."), "{opening}");
+    assert!(
+        opening.contains(text) && opening.contains("right after this one"),
+        "{opening}"
+    );
+
+    // The agent never stopped, and nobody gets its question again.
+    assert_eq!(lead.call("worker_wait", json!({"timeout_s":0})), json!([]));
+    assert_eq!(lead.task("t1")["state"], "in_progress");
+    let answer = json!({"worker":"w1","message":"The first","re":asked});
+    lead.call("worker_send", answer);
+    let route = json!({"op":"route","effort":"low"});
+    assert_eq!(window.call(route).await, ok);
+
+    // It is one chat, and nothing of the briefing request is in it.
+    let window = Window::open(&home).await;
+    assert_eq!(window.first["run"], run);
+    assert_eq!(window.first["model"], "gemini-4-neon");
+    let lines: Vec<_> = types(window.rows())
+        .into_iter()
+        .filter(|kind| *kind != "item")
+        .collect();
+    let expected = "turn done turn done switch turn done turn done turn done turn done";
+    assert_eq!(lines.join(" "), expected);
+    let rows = json!(window.rows()).to_string();
+    assert_eq!(rows.matches("The port is 90.").count(), 1, "{rows}");
+    assert!(!rows.contains("The user has chosen"), "{rows}");
+}
+
+#[tokio::test]
+async fn the_next_model_starts_from_a_record_if_the_last_one_cannot_write() {
+    let home = with_clients();
+    let _daemon = home.daemon();
+    let mut window = Window::open(&home).await;
+    let ok = Ok(json!({}));
+    let run = window.first["run"].as_str().unwrap().to_owned();
+    window.send("m1", "Move the port to 90").await;
+    window.until("done").await;
+    let mut lead = Lead::connect(&home, &run);
+    let task = json!({"title":"Check the port","prompt":"Check","kind":"explore",
+        "model":"claude-sonnet-5-5","criteria":criteria()});
+    lead.call("task_queue", json!({"tasks":[task]}));
+    soon("the token", || home.path("w1.token").exists().then_some(()));
+    let asked = asks(&home, &run, "Which host?");
+    window.until("done").await;
+
+    fs::write(home.path("brief-fails"), "").unwrap();
+    assert_eq!(window.call(switch("gpt-6.3-astra")).await, ok);
+    let line = window.until("switch").await;
+    assert_eq!(line["why"], "Usage limit reached.");
+    let text = line["text"].as_str().unwrap();
+    for part in [
+        "> Move the port to 90",
+        "> Claude **fixture**",
+        "- t1 · Check the port · Sonnet 5.5 · in progress · w1",
+        &format!("- w1 (#{asked}): Which host?"),
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    window.until("done").await;
+    let opening = fs::read_to_string(home.path("start.txt")).unwrap();
+    assert!(
+        opening.contains("It could not write a briefing") && opening.contains(text),
+        "{opening}"
+    );
+
+    // The user does not have to wait for it either.
+    fs::remove_file(home.path("brief-fails")).unwrap();
+    fs::write(home.path("brief-waits"), "").unwrap();
+    assert_eq!(window.call(switch("claude-opus-5-6")).await, ok);
+    at_step(&mut window, json!("writes")).await;
+    let now = json!({"op":"switch","now":true});
+    assert_eq!(window.call(now).await, ok);
+    let line = window.until("switch").await;
+    assert_eq!(line["why"], "You skipped the briefing.");
+    assert!(
+        line["text"]
+            .as_str()
+            .unwrap()
+            .contains("## The briefing that"),
+        "{line}"
+    );
+    assert_eq!(window.until("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_start_leaves_the_chat_to_the_one_before() {
+    let home = with_clients();
+    let _daemon = home.daemon();
+    let mut window = Window::open(&home).await;
+    let ok = Ok(json!({}));
+    window.send("m1", "Hi").await;
+    window.until("done").await;
+
+    fs::write(home.path("start-fails"), "").unwrap();
+    fs::write(home.path("brief-waits"), "").unwrap();
+    assert_eq!(window.call(switch("gpt-6.3-astra")).await, ok);
+    window.send("m2", "resumed").await;
+    fs::remove_file(home.path("brief-waits")).unwrap();
+    let note = window.until("note").await;
+    let text =
+        "Astra 6.3 could not take over: Usage limit reached. Opus 5.6 still leads this chat.";
+    assert!(note["text"].as_str().unwrap().ends_with(text), "{note}");
+    waits(&mut window, &["m2 queued"], json!("failed")).await;
+    let starts = fs::read_to_string(home.path("start.txt")).unwrap();
+    assert_eq!(starts.matches("</heldout>").count(), 2, "{starts}");
+    // The model before has its session, with everything in it.
+    assert_eq!(window.call(json!({"op":"resume"})).await, ok);
+    assert_eq!(window.until("turn").await["model"], "claude-opus-5-6");
+    assert_eq!(window.until("done").await["status"], "completed");
+
+    // So it does if the user takes the change back.
+    fs::write(home.path("brief-waits"), "").unwrap();
+    assert_eq!(window.call(switch("gpt-6.3-astra")).await, ok);
+    at_step(&mut window, json!("writes")).await;
+    window.send("m3", "resumed").await;
+    let cancel = json!({"op":"switch","cancel":true});
+    assert_eq!(window.call(cancel).await, ok);
+    assert_eq!(window.until("turn").await["id"], "m3");
+    assert_eq!(window.until("done").await["status"], "completed");
+
+    // What cannot start now is refused at once, with the reason.
+    let refused = window.call(switch("gemini-4-argon")).await.unwrap_err();
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot start now"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_during_a_change_of_the_model_leaves_the_one_before() {
+    for (step, file) in [("writes", "brief-waits"), ("starts", "start-waits")] {
+        let home = with_clients();
+        let daemon = home.daemon();
+        let mut window = Window::open(&home).await;
+        let ok = Ok(json!({}));
+        window.send("m1", "Hi").await;
+        window.until("done").await;
+        fs::write(home.path(file), "").unwrap();
+        assert_eq!(window.call(switch("gpt-6.3-astra")).await, ok);
+        at_step(&mut window, json!(step)).await;
+        window.send("m2", "resumed").await;
+        drop(daemon);
+        fs::remove_file(home.path(file)).unwrap();
+
+        let _daemon = home.daemon();
+        let mut window = Window::open(&home).await;
+        assert_eq!(window.first["model"], "claude-opus-5-6", "{step}");
+        let note = window.rows().last().unwrap()["text"].clone();
+        let text =
+            "The daemon restarted before Astra 6.3 took over. Opus 5.6 still leads this chat.";
+        assert_eq!(note, text);
+        waits(&mut window, &["m2 queued"], json!("ended")).await;
+        assert_eq!(window.call(json!({"op":"resume"})).await, ok);
+        assert_eq!(window.until("turn").await["model"], "claude-opus-5-6");
+        assert_eq!(window.until("done").await["status"], "completed", "{step}");
+        let rows = Window::open(&home).await;
+        assert!(!types(rows.rows()).contains(&"switch"), "{step}");
+    }
+}
+
 fn turns(window: &Window) -> Vec<(&str, &Value)> {
     let rows = window.rows().into_iter().filter(|r| r["type"] == "turn");
     rows.map(|r| (r["from"].as_str().unwrap(), &r["cause"]))

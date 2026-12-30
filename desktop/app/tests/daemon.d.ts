@@ -31,6 +31,12 @@ declare module "*/session-daemon.js" {
     waiting(hold?: string): void
     writes(texts: readonly string[]): void
     wrote(end: { model: string; text: string } | { reason: string }): void
+    briefs(): void
+    briefed(end: { text: string; why?: string }): void
+    starts(): void
+    started(end?: { reason?: string }): void
+    leads(): void
+    write(text: string, then?: () => void, id?: string): void
     received(message: Fields): void
     request(event: Fields): void
     row(kind: string, data: Fields): void

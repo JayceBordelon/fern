@@ -238,6 +238,25 @@ fn holds(value: &Value, text: &str) -> bool {
     }
 }
 
+/// How keys begin that a person could have pasted.
+static KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"-----BEGIN|\b(?:(?:sk|pk|rk)[-_]|(?:xox[abprs]|glpat)-|gh[opsu]_|github_pat_",
+        r"|AKIA|ASIA|AIza|eyJ)[-_A-Za-z0-9]{12,}"
+    ))
+    .expect("credential shapes")
+});
+
+/// The text without anything that has the shape of a key.
+pub(crate) fn without_keys(text: &str) -> String {
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        let block = r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY.*?(?:-----END [A-Z ]*-----|\z)";
+        Regex::new(block).expect("private keys")
+    });
+    let text = BLOCK.replace_all(text, "[key removed]");
+    KEY.replace_all(&text, "[key removed]").into_owned()
+}
+
 fn secret(name: &str, text: &str) -> bool {
     static NAME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -246,13 +265,6 @@ fn secret(name: &str, text: &str) -> bool {
             r"|^(?:auth|jwt|otp|pin|token)$"
         ))
         .expect("credential names")
-    });
-    static KEY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"-----BEGIN|\b(?:(?:sk|pk|rk)[-_]|(?:xox[abprs]|glpat)-|gh[opsu]_|github_pat_",
-            r"|AKIA|ASIA|AIza|eyJ)[-_A-Za-z0-9]{12,}"
-        ))
-        .expect("credential shapes")
     });
     NAME.is_match(name) || KEY.is_match(text)
 }

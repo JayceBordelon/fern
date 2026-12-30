@@ -33,7 +33,7 @@ const working = ["w4","w5","w6"]
 export class Daemon {
   constructor(scene = "first") {
     Object.assign(this,{run:runs[0],empty:true,rows:[],seq:0,draft:"",driver:"claude",model:"claude-opus-5-6",effort:"high",workspace:folder,
-      items:[],hold:null,join:null,open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,time:Date.now()-7200000,earlier:[],
+      items:[],hold:null,join:null,switching:null,closed:{},open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,time:Date.now()-7200000,earlier:[],
       calls:[],seen:new Set(),refuse:{},down:false,busy:false,replies:null,timers:new Set(),emit:null})
     this[scene]()
     if (!this.empty) this.process()
@@ -200,7 +200,7 @@ export class Daemon {
     this.live = this.held = null
     for (const request of this.open.keys()) this.resolve(request)
     this.store({type:"done",status,ms,accepted:true,...more})
-    if (status !== "completed" && this.items.length) this.waiting(status === "failed" ? "failed" : "stopped")
+    if (status !== "completed" && this.items.length && !this.switching) this.waiting(status === "failed" ? "failed" : "stopped")
     else this.next()
   }
   // Streams a reply word by word, like a model.
@@ -235,6 +235,7 @@ export class Daemon {
     this.hold = !this.items.length ? null : hold === "busy" && this.editing.has(this.items[0].id) ? "editing" : hold
     if (this.join && !this.joined().length) this.join = null
     if (this.hold === "busy" && this.joins(this.items[0].id)) this.hold = "joining"
+    if (this.hold === "busy" && this.switching) this.hold = "switching"
     this.send({type:"waiting",items:this.items.map(({parts,...item}) => ({...item,joined:parts?.length ?? 0})),hold:this.hold,join:this.join})
   }
   // ---- joining. `writes` is the cheap model: it gets the texts and answers through `wrote`.
@@ -247,7 +248,43 @@ export class Daemon {
     this.waiting("busy")
     this.next()
   }
+  // ---- another model takes over. `briefs` is the one before it, `starts` is the new one. They answer through `briefed` and `started`.
+  briefs() { this.briefed({text:"The migration is merged. The runbook is next."}) }
+  briefed({text,why = null}) {
+    if (this.switching?.state !== "writes") return
+    this.briefing = {text,why}
+    this.change("starts")
+    this.starts()
+  }
+  starts() { this.started() }
+  started({reason} = {}) {
+    const {from,to,effort} = this.switching, name = id => id.replace(/^claude-(\w+)-(\d)-(\d)$/,"$1 $2.$3").replace(/^gpt-([\d.]+)-(\w+)$/,"$2 $1").replace(/^gemini-\d+-/,"").replace(/^./,first => first.toUpperCase())
+    if (!reason) this.store({type:"switch",id:"switch-"+this.seq,from,to,...this.briefing})
+    this.switching = null
+    if (reason) this.store({type:"note",text:`${name(to)} could not take over: ${reason} ${name(from)} still leads this chat.`})
+    this.send({type:"switching",state:null})
+    if (reason) return this.waiting("failed")
+    this.routed({model:to,effort})
+    this.begin({id:"turn-"+this.seq,from:"switch",text:""})
+    this.leads()
+  }
+  leads() { this.write("I have the briefing and go on from there.") }
+  change(state) {
+    this.switching = {...this.switching,state}
+    this.send({type:"switching",state,from:this.switching.from,to:this.switching.to})
+  }
+  advance() {
+    if (this.live || this.switching.state !== "waits") return
+    this.change("writes")
+    this.briefs()
+  }
+  routed(choice) {
+    Object.assign(this,choice)
+    if (choice.model) this.driver = /^agy:|^gemini/.test(choice.model) ? "agy" : choice.model.startsWith("gpt") ? "codex" : "claude"
+    this.send({type:"route",model:this.model,effort:this.effort,driver:this.driver,workspace:this.workspace})
+  }
   next() {
+    if (this.switching) return this.advance()
     if (!this.items.length || this.live || this.hold === "stopped" || this.editing.has(this.items[0].id) || this.joins(this.items[0].id) || this.hold === "failed") return
     const [{id,text,images,corrects,parts}] = this.items.splice(0,1)
     this.waiting("busy")
@@ -278,6 +315,7 @@ export class Daemon {
     if (this.items.length) this.waiting()
     for (const event of [...this.open.values(),...this.handoffs.values()]) this.send(event)
     if (this.grants.length) this.send({type:"grants",items:this.grants})
+    if (this.switching) this.change(this.switching.state)
     if (this.running) this.tools()
     if (this.ran().length) this.commands()
     if (this.held) this.send(this.held)
@@ -334,7 +372,7 @@ export class Daemon {
           this.items.unshift(message)
           this.finish("interrupted")
           this.hold = null; this.next()
-        } else if (this.live || this.items.length && this.hold !== "stopped") {
+        } else if (this.live || this.switching || this.items.length && this.hold !== "stopped") {
           this.items.push(message)
           this.waiting("busy")
         } else this.received({id:body.id,text:body.text,images:body.images?.length,...body.corrects && {corrects:body.corrects}})
@@ -397,11 +435,31 @@ export class Daemon {
       }
       case "draft": if (body.number > this.drafted) Object.assign(this,{draft:body.text,drafted:body.number}); return {}
       case "route": {
-        if (this.live) throw fault("busy","The model can change between turns.")
-        if (!this.empty && body.workspace) throw fault("pinned","The folder is fixed for this session.")
-        Object.assign(this,body)
-        if (body.model) this.driver = /^agy:|^gemini/.test(body.model) ? "agy" : body.model.startsWith("gpt") ? "codex" : "claude"
-        this.send({type:"route",model:this.model,effort:this.effort,driver:this.driver,workspace:this.workspace})
+        if (this.live || this.switching) throw fault("busy","The effort and the project can change only between turns.")
+        if (!this.empty && (body.workspace || body.model && body.model !== this.model)) throw fault("pinned","This session has begun. Run /restart to change its project.")
+        this.routed(body)
+        return {}
+      }
+      case "models": return {closed:this.closed}
+      case "switch": {
+        const {model,effort = "high",now,cancel} = body, {state} = this.switching ?? {}
+        if (cancel) {
+          this.switching = null
+          this.send({type:"switching",state:null})
+          this.waiting("busy")
+          this.next()
+        } else if (now) {
+          if (!state) throw fault("gone","The change of the model has ended.")
+          if (state === "waits") this.finish("interrupted")
+          else if (state === "writes") this.briefed({text:"## What the user wrote, oldest first\n\n> "+this.rows.find(row => row.from === "user").text,why:"You skipped the briefing."})
+        } else {
+          if (state) throw fault("busy","Another model is taking over. Cancel that first.")
+          if (this.closed[model]) throw fault("invalid",`This model cannot start now: ${this.closed[model]}.`)
+          this.switching = {from:this.model,to:model,effort}
+          this.change("waits")
+          this.waiting("busy")
+          this.advance()
+        }
         return {}
       }
       case "chats": {

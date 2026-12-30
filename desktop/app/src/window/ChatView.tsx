@@ -18,6 +18,7 @@ import { Conversation, Newest } from "./Conversation"
 import { Notices } from "./Notices"
 import { Start } from "./Start"
 import { Status } from "./Status"
+import { Switching } from "./Switching"
 import "./chat.css"
 
 // All there is in the window: the title, the conversation and the message box, and beside them the agents while there are some.
@@ -63,7 +64,7 @@ function Talk() {
       <div className="foot" ref={foot}>
         <div className="column">
           <div className="status mono"><Status />{follower && <Newest follower={follower} />}</div>
-          <div className="waiting"><Notices /><Waiting signedOut={signedOut} /><Ask /></div>
+          <div className="waiting"><Notices /><Switching /><Waiting signedOut={signedOut} /><Ask /></div>
           {signedOut ? <SignIn /> : <Composer />}
         </div>
       </div>

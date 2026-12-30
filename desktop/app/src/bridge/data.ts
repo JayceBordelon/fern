@@ -108,6 +108,16 @@ export interface SaidRow {
   joined?: number
 }
 
+// Another model took the chat over. `text` is what it started from, and `why` says why Heldout had to write that.
+export interface SwitchRow {
+  type: "switch"
+  id: string
+  from: string
+  to: string
+  text: string
+  why: string | null
+}
+
 export interface DoneRow {
   type: "done"
   status: "completed" | "failed" | "interrupted"
@@ -151,6 +161,7 @@ export type Row = (
   | { type: "plan"; steps: Step[] }
   | { type: "quiet"; seconds: number | null }
   | { type: "note"; text: string }
+  | SwitchRow
 ) & { seq?: number }
 
 export interface QuestionOption {
@@ -301,6 +312,7 @@ export type SessionEvent =
   | { type: "commands"; running: number }
   | { type: "waiting"; items: FollowUp[]; hold: string | null; join?: Join | null }
   | ({ type: "route" } & Route)
+  | { type: "switching"; state: "waits" | "writes" | "starts" | null; from?: string; to?: string }
   | { type: "grants"; items: Grant[] }
   | { type: "learned" }
   | HandoffEvent
@@ -655,6 +667,10 @@ export type SessionBody =
   | { op: "stop_command"; id?: string }
   | { op: "answer"; request: number; allow: boolean; choice?: string; answers?: Record<string, string> }
   | { op: "route"; model?: string; effort?: string; workspace?: string }
+  // Another model takes over. `now` goes on without what it waits for.
+  | { op: "switch"; model?: string; effort?: string; now?: boolean; cancel?: boolean }
+  // Why models cannot start.
+  | { op: "models" }
   | { op: "draft"; text: string; number: number }
   // Without a run, the open chat.
   | { op: "page"; before?: number; run?: string }
