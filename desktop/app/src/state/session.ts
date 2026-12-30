@@ -310,7 +310,7 @@ export class Session {
     this.queue.clear(!other)
     this.inventory(null)
     this.applyRoute(frame)
-    if (!this.state.get().model) this.error("The session’s model is no longer in the catalog. Select another one in Settings.")
+    if (!this.state.get().model) this.error("The session’s model is no longer in the catalog. Choose another one at the message box.")
     this.options.follow(frame.run)
     this.composer.forget()
     this.conversation.open(frame.rows, frame.more)

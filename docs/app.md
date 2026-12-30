@@ -140,7 +140,7 @@ The viewer on the right shows files and diffs, read only.
 - The Orchestrator opens important files itself, one at a time: a critical change, a finished page or something you must judge. Ask it to open anything else.
 - It never replaces what you're reading. While you read a file, or type where the viewer would cover your message, it only offers the next one with **Show**.
 - Switch with **Diff** and **File**, or **Render** and **Source**. Back and forward return to earlier views.
-- Select an agent and choose **View changes** to see what it changed, grouped by author.
+- Select the name of an agent in the chat and choose **View changes** to see what it changed, grouped by author.
 - Expand an edit in chat for the file's current diff. Select a line to read the file, and **← Diff** to return. Removed lines open the original.
 
 Limits:
