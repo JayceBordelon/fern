@@ -2,6 +2,10 @@
 
 Every release of Heldout, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [Unreleased]
+
+- **Agents:** the panel shows who works and who only waits. A sign moves while its agent works, new text is printed and stays long enough to be read, lines open and close in their place, and after a minute at the same step a line says for how long.
+
 ## [1.0.0] - 2026-12-30
 
 The first release of Heldout, a desktop app for Claude Code, Codex and Antigravity on macOS and Linux. You talk to one Orchestrator, which queues bigger work for agents that you can watch and checks their results against written criteria.

@@ -11,3 +11,11 @@ test.each([
   expect(wrong).not.toHaveBeenCalled()
   leave()
 })
+
+test.each([
+  ["25", "BackfillNeon · Waiting for an answer"], ["40", "Claim loopOpus 5.6 · Waiting on Load test"],
+])("A window that opens at second %s of the job knows who only waits there", async (second, line) => {
+  const { leave } = await visit(`#/run?t=${second}&pause`)
+  expect(all(".agent[data-state=working]:not([data-works])").map(({ textContent }) => textContent)).toEqual([line])
+  leave()
+})

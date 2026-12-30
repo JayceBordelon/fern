@@ -133,6 +133,45 @@ test("the only button stops the demo and lets it go on",() => visit("/demo/",{},
   assert.notEqual(await page.evaluate(later),before)
 }))
 
+// Who works, whose sign goes on moving, in how many different steps, and what moves in the panel at all.
+const moving = `new Promise(done => setTimeout(done,300)).then(() => {
+  const running = element => element.getAnimations({subtree:true}).filter(({playState}) => playState === "running")
+  const lines = [...document.querySelectorAll(".agent")], signs = lines.map(line => running(line).filter(({effect}) => effect.getTiming().iterations === Infinity))
+  return {works:lines.map(line => "works" in line.dataset),moves:signs.map(({length}) => length > 0),
+    steps:new Set(signs.flat().map(({startTime}) => startTime)).size,all:running(document.querySelector(".agents")).length}
+})`
+
+test("a sign moves as long as its agent works, all of them in one step, and a pause stops it",() => visit("/demo/",{},async page => {
+  await page.evaluate(agents)
+  // By then one of them has started later than another.
+  await page.evaluate("pass(12000)")
+  const {works,moves,steps} = await page.evaluate(moving)
+  assert(works.filter(Boolean).length > 1 && works.includes(false),"some work and some do not")
+  assert.deepEqual([moves,steps],[works,1])
+  await page.evaluate(press)
+  assert.equal((await page.evaluate(moving)).all,0)
+  await page.evaluate(press)
+  assert.deepEqual((await page.evaluate(moving)).moves,works)
+}))
+
+test("a pause while lines still open leaves all of them whole",() => visit("/demo/",{},async page => {
+  await page.evaluate(agents)
+  await page.evaluate(press)
+  const hidden = `[...document.querySelectorAll(".agent, .agent *")].filter(node => getComputedStyle(node).clipPath !== "none" || getComputedStyle(node).opacity !== "1").length`
+  // The box that uncovers a text has gone past its end.
+  const covered = `[...document.querySelectorAll(".agent .printed")].filter(node => new DOMMatrix(getComputedStyle(node,"::after").transform).e < node.offsetWidth).length`
+  assert.deepEqual([await page.evaluate(hidden),await page.evaluate(covered)],[0,0])
+}))
+
+test("without motion nothing in the panel moves, also while the demo plays",() => visit("/demo/",{reduce:true},async page => {
+  await page.evaluate(agents)
+  await page.evaluate(press)
+  await page.evaluate("pass(3000)")
+  const {works,all} = await page.evaluate(moving)
+  assert(works.includes(true))
+  assert.equal(all,0)
+}))
+
 test("without motion the demo stands on a frame with agents at work, and plays only when asked",() => visit("/demo/",{reduce:true},async page => {
   const still = await page.evaluate(agents), states = still.map(({state}) => state)
   assert(states.filter(state => state === "working").length > 1 && states.includes("asks"),states.join())

@@ -64,10 +64,7 @@ function play(job: Job) {
     stage.play(measure())
     yield 300
     yield* job.work(all.claim, claimLoop.after, 0.5, 0.9)
-    if (!is("finished", load)) {
-      job.change(all.claim, { now: "Waiting for Load test" })
-      yield () => is("finished", load)
-    }
+    if (!is("finished", load)) yield* job.wait(all.claim, load, () => is("finished", load))
     yield* job.work(all.claim, claimLoop.last, 0.9)
     job.handIn(all.claim, review(all.claim, claimLoop.checks, "**Claim loop** is accepted, all 5 checks pass. With 64 workers a claim takes 4.1 ms at p95."))
   }

@@ -140,6 +140,7 @@ Heldout shows the choices each client offers. A one-time decision ends with that
 ## Agents
 
 - A panel on the left shows the agents that work, wait or need you, the most urgent first. Each has its task and its state, and below that its model and what it does right now. A line on the right leads to an agent from those it waits for.
+- The sign of an agent moves as long as it works. Its circle fills up with the progress that the agent reports, and after a minute at the same step the line also says for how long.
 - The first line has the model of the Orchestrator. A queued task shows the model that was chosen for it, and one of Claude's own subagents shows a model only if the client reports it.
 - The panel is there to be watched, and nothing in it opens. A window narrower than 832 px has one line for all of them instead.
 - Whoever started an agent stands above it. A message between agents shows on its way from the sender to the recipient.

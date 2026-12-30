@@ -9,6 +9,7 @@ import { Flights, type Flight } from "../lib/flights"
 import type { Family } from "../lib/models"
 import { closed, outline, type Lead, type Node, type Outline, type Stop } from "../lib/outline"
 import { pageClock, type Clock } from "../lib/stream"
+import { grow, type Branch } from "../lib/tree"
 import { agentStates, agentWords, type AgentState } from "../lib/words"
 import { placeWork, type Turn } from "../lib/work"
 import type { Questions } from "./questions"
@@ -30,7 +31,14 @@ export interface Member {
   now: string
   // How much of its work is done, from 0 to 1. Nobody knows it before the agent has said so.
   share: number | undefined
+  // Whether it is at work this moment. Whoever waits for others or cannot be reached has the state of work without that.
+  works: boolean
+  // When it turned to what it does, on the clock of this window, or nothing if nobody knows.
+  since: number | undefined
 }
+
+// How long a text stays, so that a quick series of them can be read, and how long a line takes to close.
+const reading = 1000, closing = 240
 
 function stateOf({ key, state, grade }: Node, asking: ReadonlySet<string>): AgentState {
   if (asking.has(key)) return "asks"
@@ -50,11 +58,11 @@ function doing({ state, status, asked, step, say }: Node) {
   return [step, say].find((text) => text && !said.test(text)) ?? (state === "starting" ? "Starting" : "")
 }
 
-function memberOf(node: Node, asking: ReadonlySet<string>, parent = lead): Member {
-  const [done = 0, total = 0] = node.progress?.split("/").map(Number) ?? [], state = stateOf(node, asking)
+function memberOf(node: Node, asking: ReadonlySet<string>, parent = lead, since?: number): Member {
+  const [done = 0, total = 0] = node.progress?.split("/").map(Number) ?? [], state = stateOf(node, asking), works = node.state === "working" || node.state === "starting"
   return {
     key: node.key, parent, after: node.task?.after ?? [], state, title: node.title, model: node.runs,
-    now: state === "working" || state === "returned" ? doing(node) : "", share: total ? done / total : undefined,
+    now: state === "working" || state === "returned" ? doing(node) : "", share: total ? done / total : undefined, works, since: works ? since : undefined,
   }
 }
 
@@ -99,6 +107,10 @@ export interface AgentOptions {
 export class Agents {
   // Those who stand beside the chat, as `placeWork` says, in the order of their lines.
   readonly running = new Store<readonly Member[]>([])
+  // Whoever had a line until now, where it was, for as long as it takes to close.
+  readonly leaving = new Store<readonly Branch<Member>[]>([])
+  // The clock of this window, once a second while somebody works.
+  readonly time = new Store(0)
   // Those who were done, by the entry of the conversation after which the chat says so.
   readonly settled = new Store<ReadonlyMap<string, readonly Member[]>>(new Map())
   // How long the work took, by each ending after which nothing was left to do.
@@ -130,13 +142,20 @@ export class Agents {
   private announced = new Set<number>()
   // The keys of the rows whose question waits for the user.
   private asking: ReadonlySet<string> = new Set()
+  // What each agent turned to last, and when. By key, until when its text stays, and how to stop waiting for the first of them.
+  private turned = new Map<string, { to: string; at: number | undefined }>()
+  private stays = new Map<string, number>()
+  private stopWait: (() => void) | undefined
+  private stopTime: (() => void) | undefined
   private readonly schedule: Flights
   private readonly clock: Clock
+  private readonly timers: Timers
   private readonly hidden: () => boolean
 
   constructor(private readonly options: AgentOptions) {
     const { clock = pageClock, timers = pageTimers, hidden = () => document.hidden } = options
     this.clock = clock
+    this.timers = timers
     this.hidden = hidden
     this.schedule = new Flights(() => this.flights.set(this.schedule.current), () => !clock.reducedMotion(), timers)
   }
@@ -149,7 +168,10 @@ export class Agents {
         if (row.file.run_id === this.run) this.options.file(row.file, this.connection.get() === "live")
         return
       }
-      if (this.crew.row(row, { replay: this.connection.get() !== "live", initialRoster: this.initialRoster })) this.refresh()
+      const replay = this.connection.get() !== "live", [item] = Object.values(row) as { ts_ms?: number }[]
+      if (!this.crew.row(row, { replay, initialRoster: this.initialRoster })) return
+      this.noteTurns(item?.ts_ms, replay)
+      this.refresh()
     })
     await bridge.listen("live-msg", (event) => this.message(event))
   }
@@ -169,6 +191,7 @@ export class Agents {
     this.initialRoster = this.replay = true
     this.options.questions.reset()
     this.announced.clear()
+    this.turned.clear()
     this.schedule.hide()
     this.outline.set(null)
     this.arrange()
@@ -212,8 +235,19 @@ export class Agents {
     if (run !== this.run) return
     if (msg.rejected?.length && !replay) this.rejections.set(msg.seq, msg.rejected)
     this.crew.message(msg, { replay, initialRoster: this.initialRoster })
+    this.noteTurns(msg.ts_ms, replay)
     this.options.questions.settle(msg)
     this.refresh()
+  }
+
+  // This cannot wait for the next refresh, because a window in the background gets none. The daemon repeats a step without its
+  // time, so nobody knows how old that is.
+  private noteTurns(ts_ms: number | undefined, replay: boolean) {
+    const now = this.timers.now(), at = ts_ms ? now - Math.max(0, Date.now() - ts_ms) : replay ? undefined : now
+    for (const { id, state, step, say, progress, questions } of this.crew.workers.values()) {
+      const to = JSON.stringify([state, step || say, progress, ...questions.keys()])
+      if (this.turned.get(id)?.to !== to) this.turned.set(id, { to, at })
+    }
   }
 
   private get visible() {
@@ -224,10 +258,10 @@ export class Agents {
   // come back.
   setShown(shown = this.shown) {
     this.shown = shown
-    if (!this.visible) {
-      this.arrivals = []
-      this.schedule.hide()
-    } else this.refresh()
+    if (this.visible) return this.refresh()
+    this.arrivals = []
+    this.schedule.hide()
+    this.keepTime(false)
   }
 
   // One refresh per frame, however much arrives. A window in the background may get no frame until the user
@@ -264,12 +298,18 @@ export class Agents {
   // Puts everybody beside the chat, or where they were done.
   private arrange() {
     const data = this.outline.get(), { asking } = this
-    const { running, settled, took } = placeWork(data?.all ?? [], this.turns, this.whole), before = this.settled.get()
+    const { running, settled, took } = placeWork(data?.all ?? [], this.turns, this.whole), before = this.settled.get(), shown = this.running.get()
     // Those who wait for their check have no line of their own, so nobody stands below them.
     const lines = new Set(running.filter(({ state }) => state !== "reported").map(({ key }) => key))
     const above = (node?: Node): string => (!node ? lead : lines.has(node.key) ? node.key : above(node.parent))
-    const members = running.toSorted((a, b) => a.position - b.position).map((node) => memberOf(node, asking, lines.has(node.key) ? above(node.parent) : lead)).toSorted((a, b) => rank(a) - rank(b))
-    this.running.set(share(this.running.get(), members))
+    const waits: number[] = [], members = running.toSorted((a, b) => a.position - b.position)
+      .map((node) => this.steady(memberOf(node, asking, lines.has(node.key) ? above(node.parent) : lead, this.turned.get(node.agent ?? "")?.at), waits))
+      .toSorted((a, b) => rank(a) - rank(b))
+    this.stopWait?.()
+    this.stopWait = waits.length ? this.timers.later(Math.min(...waits), () => this.arrange()) : undefined
+    if (data && this.visible && !this.clock.reducedMotion()) this.close(shown, lines)
+    this.running.set(share(shown, members))
+    this.keepTime(this.visible && members.some(({ works }) => works))
     const lists = new Map([...settled].map(([key, nodes]) => [key, share(before.get(key) ?? [], nodes.map((node) => memberOf(node, asking)))]))
     if (lists.size !== before.size || [...lists].some(([key, list]) => list !== before.get(key))) this.settled.set(lists)
     if (JSON.stringify([...took]) !== JSON.stringify([...this.took.get()])) this.took.set(took)
@@ -284,6 +324,37 @@ export class Agents {
       return made
     }
     this.schedule.place(new Map([...data.agents].map(([id, node]) => [id, stop(parents.has(node.key) ? node.key : above(node.parent))])), new Set([lead, ...parents.keys()]))
+  }
+
+  // While somebody works on, a text stays until it could be read, and then the newest one comes. How long that takes goes into `waits`.
+  private steady(member: Member, waits: number[]): Member {
+    const { key, now, works } = member, before = this.running.get().find((other) => other.key === key), at = this.clock.now(), left = (this.stays.get(key) ?? 0) - at
+    if (!now || now === before?.now) return member
+    if (left > 0 && before?.now && before.works === works) {
+      waits.push(left)
+      return { ...member, now: before.now }
+    }
+    this.stays.set(key, at + reading)
+    return member
+  }
+
+  // Whoever has no line any more leaves the panel.
+  private close(before: readonly Member[], lines: ReadonlySet<string>) {
+    if (before.every(({ key, state }) => state === "reported" || lines.has(key))) return
+    const left = grow(lead, before).rows.filter(({ key }) => !lines.has(key))
+    this.leaving.set([...this.leaving.get(), ...left])
+    this.timers.later(closing, () => this.leaving.set(this.leaving.get().filter((row) => !left.includes(row))))
+  }
+
+  private keepTime(on: boolean) {
+    if (on === !!this.stopTime) return
+    const tick = () => {
+      this.time.set(this.timers.now())
+      this.stopTime = this.timers.later(1000, tick)
+    }
+    if (on) return tick()
+    this.stopTime?.()
+    this.stopTime = undefined
   }
 
   // Tells a question for the user once, and otherwise who has another state now, in one sentence for each state.

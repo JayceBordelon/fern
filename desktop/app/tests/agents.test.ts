@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { expect, test } from "vitest"
-import type { AgentMessage, Criterion, FileRow, RosterRow, TaskRow } from "../src/bridge/data"
+import type { AgentMessage, Criterion, FileRow, LiveStatus, RosterRow, TaskRow } from "../src/bridge/data"
 import { criterionResult, grade, orderCriteria, revisions } from "../src/lib/rubric"
+import { lasting } from "../src/lib/words"
 import type { Turn } from "../src/lib/work"
 import { Agents } from "../src/state/agents"
 import { Questions } from "../src/state/questions"
@@ -10,9 +11,9 @@ import { FakeBridge } from "./page"
 import { agent, event, mail, run, task } from "./roster"
 
 async function setup() {
-  const { timers, pass } = handClock(), bridge = new FakeBridge(), notes: string[] = [], files: [string, boolean][] = []
-  const ui = { hidden: false, writing: false, reconnected: 0 }, frames: (() => void)[] = []
-  const clock = { requestFrame: (act: () => void) => frames.push(act), cancelFrame: () => {}, reducedMotion: () => false } as never
+  const { timers, due, pass } = handClock(), bridge = new FakeBridge(), notes: string[] = [], files: [string, boolean][] = []
+  const ui = { hidden: false, calm: false, writing: false, reconnected: 0 }, frames: (() => void)[] = []
+  const clock = { now: timers.now, requestFrame: (act: () => void) => frames.push(act), cancelFrame: () => {}, reducedMotion: () => ui.calm } as never
   const questions = new Questions((text) => notes.push(text), () => ui.writing)
   const agents = new Agents({
     bridge, questions, timers, clock, hidden: () => ui.hidden, reconnected: () => ui.reconnected++,
@@ -21,10 +22,10 @@ async function setup() {
   await agents.start()
   await agents.follow(run)
   const frame = () => frames.splice(0).forEach((act) => act())
-  const connect = (status: "live" | "connecting") => bridge.emit("live-connection", { run, status })
+  const connect = (status: LiveStatus) => bridge.emit("live-connection", { run, status })
   const rows = (...list: RosterRow[]) => list.forEach((row) => bridge.emit("live-row", row))
   return {
-    agents, questions, notes, files, ui, bridge, pass, frame, connect, rows, frames,
+    agents, questions, notes, files, ui, bridge, due, pass, frame, connect, rows, frames,
     say: (msg: AgentMessage, replay = false) => bridge.emit("live-msg", { run, replay, msg }),
     keys: () => agents.running.get().map(({ key }) => key),
     member: (key: string) => agents.running.get().find((member) => member.key === key)!,
@@ -37,7 +38,7 @@ async function setup() {
 }
 
 test("An event changes only the members it touches, once per frame", async () => {
-  const { agents, live, rows, member, frame, frames } = await setup()
+  const { agents, live, rows, member, frame, frames, pass } = await setup()
   live(task(1), agent(1), event("w1", "agent_start"), task(2, { after: ["t1"], parent_task_id: "t1", created_by: "w1" }), agent(2))
   expect(member("t2")).toMatchObject({ parent: "t1", after: ["t1"], title: "Task 2" })
   const other = member("t2"), names = agents.names.get()
@@ -52,9 +53,122 @@ test("An event changes only the members it touches, once per frame", async () =>
   rows({ speech: { run_id: run, agent_id: "w1", text: "Testing" } }, task(3, { run_id: "r8" }))
   frame()
   expect(agents.running.get() === drawn).toBe(true)
+  pass(1000)
   rows({ milestone: { run_id: run, agent_id: "w1", done: 3, total: 4, label: "Run the tests" } })
   frame()
   expect(member("t1")).toMatchObject({ now: "Run the tests", share: 0.75 })
+})
+
+const speech = (n: number, text: string): RosterRow => ({ speech: { run_id: run, agent_id: "w" + n, text } })
+const waits = (n: number, state: string, reason = ""): RosterRow => ({ worker_state: { run_id: run, agent_id: "w" + n, state, reason } })
+const step = (n: number, done: number, label: string): RosterRow => ({ milestone: { run_id: run, agent_id: "w" + n, done, total: 4, label } })
+
+test("Only whoever is at work counts as working, not who waits, asks or cannot be reached", async () => {
+  const { agents, live, rows, say, frame, connect } = await setup(), works = () => agents.running.get().flatMap(({ key, works: at }) => (at ? [key] : [])).toSorted().join(" ")
+  const sent = { state: "open", passed: 0, total: 1, criteria: [], returns: [{ agent: "w5", failed: [] }], changes: [] }
+  live(task(1), agent(1), task(2), agent(2), task(3), agent(3), task(4, { state: "queued", claimed_by: null }), task(5, { rubric: sent }), agent(5), task(6, { state: "failed", finished_ms: 9 }), agent(6))
+  // Work that was sent back is work, and so is a start.
+  expect(works()).toBe("t1 t2 t3 t5")
+  rows(event("w1", "agent_start"), event("w2", "agent_start"), waits(1, "waiting", "Task 3"))
+  say(mail(20, "w2", "w3", "question", "Which port?"))
+  frame()
+  expect([works(), agents.running.get().map(({ state }) => state)]).toEqual(["t3 t5", ["failed", "working", "working", "working", "returned", "queued"]])
+  rows(waits(1, "working"))
+  say(mail(21, "w3", "w2", "answer", "8080", { re: 20 }))
+  frame()
+  expect(works()).toBe("t1 t2 t3 t5")
+  connect("disconnected")
+  frame()
+  expect(works()).toBe("")
+})
+
+test("How long an agent has been at the same step counts from what said so, and nobody makes that up", async () => {
+  const { agents, live, rows, frame, member, pass, ui } = await setup(), ago = (minutes: number) => ({ ts_ms: Date.now() - minutes * 60_000 })
+  const at = (n: number) => { const { since } = member("t" + n); return since === undefined ? "unknown" : lasting(agents.time.get() - since) }
+  // Before the window looked, the first one began, and then reported a step, which comes without its time.
+  live(task(1), agent(1), event("w1", "agent_start", ago(9)), step(1, 1, "Read the code"), task(2), agent(2), event("w2", "agent_start", ago(65)))
+  expect([at(1), at(2)]).toEqual(["unknown", "1h 5m"])
+  rows(step(1, 2, "Run the tests"))
+  frame()
+  pass(59_000)
+  expect(at(1)).toBe("")
+  pass(1000)
+  expect([at(1), at(2)]).toEqual(["1m", "1h 6m"])
+  // The same again is nothing new, and more of the same step is.
+  rows(step(1, 2, "Run the tests"))
+  frame()
+  expect(at(1)).toBe("1m")
+  rows(step(1, 3, "Run the tests"))
+  frame()
+  expect(at(1)).toBe("")
+  // A window in the background draws nothing, but the time goes on.
+  ui.hidden = true
+  agents.setShown()
+  rows(step(1, 3, "Fix the tests"))
+  const seen = agents.time.get()
+  pass(180_000)
+  expect(agents.time.get()).toBe(seen)
+  ui.hidden = false
+  agents.setShown()
+  frame()
+  expect([member("t1").now, at(1)]).toEqual(["Fix the tests", "3m"])
+  // Nobody works, so there is nothing to count.
+  rows(waits(1, "waiting"), waits(2, "waiting"))
+  frame()
+  const rested = agents.time.get()
+  pass(60_000)
+  expect([at(1), at(2), agents.time.get()]).toEqual(["unknown", "unknown", rested])
+})
+
+test("A quick series of texts can be read: each one stays for a second, and then the newest one comes", async () => {
+  const { live, rows, frame, member, due, pass } = await setup(), says = (...list: RosterRow[]) => { rows(...list); frame(); return member("t1").now }
+  live(task(1), agent(1), event("w1", "agent_start"), task(2), agent(2), event("w2", "agent_start"))
+  expect([says(speech(1, "Read a.ts")), says(speech(1, "Read b.ts")), says(speech(1, "Read c.ts"))]).toEqual(["Read a.ts", "Read a.ts", "Read a.ts"])
+  pass(999)
+  expect(member("t1").now).toBe("Read a.ts")
+  pass(1)
+  expect(member("t1").now).toBe("Read c.ts")
+  // Its sign shows at once that it waits, and so does the text.
+  expect(says(waits(1, "waiting", "Task 2"))).toBe("Waiting on Task 2")
+  expect(says(waits(1, "working"), speech(1, "Read d.ts"))).toBe("Read d.ts")
+  // That one has a second of its own again.
+  pass(999)
+  expect(says(speech(1, "Read e.ts"))).toBe("Read d.ts")
+  pass(1)
+  expect(member("t1").now).toBe("Read e.ts")
+  // However many texts wait, there is one timer for them beside the clock, and each one comes in its own time.
+  const both = () => ["t1", "t2"].map((key) => member(key).now)
+  pass(300)
+  says(speech(2, "Build a"))
+  says(speech(1, "Read f.ts"), speech(2, "Build b"))
+  expect([both(), due.size]).toEqual([["Read e.ts", "Build a"], 2])
+  pass(700)
+  expect(both()).toEqual(["Read f.ts", "Build a"])
+  pass(300)
+  expect([both(), due.size]).toEqual([["Read f.ts", "Build b"], 1])
+})
+
+test("A line that goes away closes where it was, but not without motion or with nobody looking", async () => {
+  const { agents, live, rows, frame, pass, ui } = await setup(), left = () => agents.leaving.get().map(({ key, above }) => [key, above])
+  live(...[1, 2, 3, 4].flatMap((n) => [task(n), agent(n)]))
+  expect(left()).toEqual([])
+  // It has no line of its own while it waits for its check.
+  const hand = (n: number) => { rows(task(n, { state: "done", finished_ms: 9, rubric: { state: "open", passed: 0, total: 1, criteria: [], returns: [], changes: [] } })); frame() }
+  hand(2)
+  expect(left()).toEqual([["t2", 2]])
+  pass(239)
+  expect(left()).toEqual([["t2", 2]])
+  pass(1)
+  expect(left()).toEqual([])
+  ui.calm = true
+  hand(1)
+  expect(left()).toEqual([])
+  ui.calm = false
+  ui.hidden = true
+  hand(3)
+  ui.hidden = false
+  frame()
+  expect(left()).toEqual([])
 })
 
 const turn = (from: number, until: number | null, more: Partial<Turn> = {}): Turn => ({ own: false, from, until, ending: until === null ? "" : "e" + until, ...more })

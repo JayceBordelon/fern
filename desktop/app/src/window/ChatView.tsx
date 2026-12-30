@@ -24,11 +24,13 @@ import "./chat.css"
 // All there is in the window: the title, the conversation and the message box, and beside them the agents while there are some.
 export function ChatView() {
   const { session, agents, chats } = useApp(), busy = useValue(agents.running, ({ length }) => length > 0)
+  // The panel stays until its last line has closed. A line that closes above others renders nothing here.
+  const panel = useValue(agents.leaving, ({ length }) => length > 0 && !agents.running.get().length) || busy
   const run = useValue(session.state, (state) => state.run ?? ""), kept = useValue(session.state, (state) => !!state.run && !state.empty)
   const folder = useValue(session.state, ({ workspace }) => folderName(workspace) ?? ""), title = useValue(chats.list, (list) => list?.find((chat) => chat.run === run)?.title ?? "")
   return (
-    <div className="panes" data-agents={busy || undefined}>
-      {busy && <Agents />}
+    <div className="panes" data-agents={panel || undefined}>
+      {panel && <Agents />}
       <main className="chat">
         <Bar title={title || folder || product} about={title && folder} />
         {busy && <Tally />}

@@ -33,7 +33,7 @@ const working = ["w4","w5","w6"]
 export class Daemon {
   constructor(scene = "first") {
     Object.assign(this,{run:runs[0],empty:true,rows:[],seq:0,draft:"",driver:"claude",model:"claude-opus-5-6",effort:"high",workspace:folder,
-      items:[],hold:null,join:null,switching:null,closed:{},open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,time:Date.now()-7200000,earlier:[],
+      items:[],hold:null,join:null,switching:null,closed:{},open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},waits:{},paused:null,live:null,running:null,grants:[],trouble:null,time:Date.now()-7200000,earlier:[],
       calls:[],seen:new Set(),refuse:{},down:false,busy:false,replies:null,timers:new Set(),emit:null})
     this[scene]()
     if (!this.empty) this.process()
@@ -341,6 +341,7 @@ export class Daemon {
       this.row("agent",{agent_id:id,task_id:task.task_id,parent_id:"lead",role:task.role,model:task.model,effort:task.effort,title:task.title,access:"full",workspace:"own"})
       this.row("event",{agent_id:id,kind:"agent_start",seq:++this.seq,ts_ms:this.now()-600000})
       if (step && !done) this.row("milestone",{agent_id:id,done:step[0],total:step[1],label:step[2]})
+      if (this.waits[id] && !done) this.row("worker_state",{agent_id:id,state:"waiting",reason:this.waits[id],ts_ms:this.now()})
       if (done) this.row("event",{agent_id:id,kind:"agent_end",ok:true,seq:++this.seq,ts_ms:this.now()-60000})
     }
     for (const msg of this.mail) this.emit("live-msg",{run,replay:true,msg:Object.assign(msg,{seq:++this.seq})})
