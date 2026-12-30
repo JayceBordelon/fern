@@ -856,6 +856,7 @@ mod tests {
         let shown = [
             format!("cd /work/runs/{RUN}/w3 && git log -1"),
             format!("git diff main...heldout/{RUN}/w3"),
+            format!("git diff main...heldout-agents/{RUN}/w3"),
             format!("cd /runs/{RUN}/w3 && curl -s http://localhost:4173/docs?page=2#top"),
             "open http://localhost".into(),
             "open http://localhost:3000".into(),

@@ -1099,11 +1099,7 @@ impl Daemon {
     ) -> Result<String> {
         loop {
             let id = format!("w{}", self.store.next_agent(run.into()).await?);
-            let branch = format!("refs/heads/heldout/{run}/{id}");
-            if !run_dir.join(&id).try_exists()?
-                && failures::git(cwd, &["rev-parse", "--verify", "--quiet", &branch])
-                    .await
-                    .is_err()
+            if !run_dir.join(&id).try_exists()? && !workspace::has_agent_branch(cwd, run, &id).await
             {
                 return Ok(id);
             }
