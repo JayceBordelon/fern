@@ -3,17 +3,15 @@ import { renamed } from "../product"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import type {
-  AgentMessage, Awake, ChangedFiles, ChatInfo, Connections, ConsoleEvent, Document, Failure, Harness, Impact, LedgerBody,
+  AgentFailures, AgentMessage, Awake, ChangedFiles, ChatInfo, ClientStatus, Connections, DockIcon, Document, Failure, Harness, Impact, LedgerBody,
   LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, StoredChat, ViewRequest,
 } from "./data"
 
 type Reply<Args, Result> = { args: Args; result: Result }
-type Shell = { key: number; workspace: string; cols: number; rows: number; mode: string; driver: string; model: string; effort: string }
 
 // Every command of the shell with its arguments and its result. A new command needs one line here.
 export interface Commands {
   chat_info: Reply<undefined, ChatInfo>
-  signed_in: Reply<undefined, boolean>
   // The email is for the window alone.
   account: Reply<undefined, { email: string } | null>
   // Ends once the browser has come back, and rejects with a reason to show.
@@ -34,19 +32,18 @@ export interface Commands {
   >
   open_notes: Reply<undefined, null>
   discover_connections: Reply<{ workspace: string; harness: Harness }, Connections>
+  client_status: Reply<{ harness: Harness }, ClientStatus>
   recent_failures: Reply<undefined, Failure[]>
+  agent_failures: Reply<undefined, AgentFailures>
+  stop_all: Reply<undefined, null>
   render_failed: Reply<{ driver: string }, null>
   open_reference: Reply<{ href: string }, null>
   open_page: Reply<{ page: string }, null>
   awake: Reply<{ mode?: string }, Awake>
   results: Reply<{ on?: boolean }, { on: boolean }>
-  dock_icon: Reply<{ mode: string | null }, string | null>
+  dock_icon: Reply<{ mode: DockIcon | null }, DockIcon | null>
   translated: Reply<undefined, boolean>
   download_native: Reply<undefined, null>
-  console_open: Reply<{ options: Shell }, null>
-  console_input: Reply<{ key: number; data: string }, null>
-  console_resize: Reply<{ key: number; cols: number; rows: number }, null>
-  console_close: Reply<{ key: number }, null>
 }
 
 // Every event of the shell with its payload.
@@ -56,7 +53,6 @@ export interface Events {
   "live-msg": { run: string; replay: boolean; msg: AgentMessage }
   "live-connection": { run: string; status: LiveStatus }
   "launched-again": string | null
-  "console-event": ConsoleEvent
 }
 
 // These two commands answer each operation differently, so whoever asks knows what comes back.

@@ -1,0 +1,10 @@
+/* Text and sign in one line, wherever it stands. */
+.sign-in-news { display: flex; overflow-wrap: anywhere }
+.sign-in .sign-in-news { margin: 0 }
+.sign-in-news > .sign { height: var(--ui-line); margin: 0 var(--space-s) 0 2px }
+
+/* It has the edge of the message box. */
+.sign-in { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-m) var(--space-xl); padding: var(--space-m) var(--space-l); border: 1px solid var(--edge); border-radius: var(--round-large); outline: 0 }
+.sign-in-text { flex: 1 1 240px; min-width: 0 }
+.sign-in-text > .strong { font-size: var(--ui); line-height: var(--ui-line); letter-spacing: 0 }
+.sign-in-end { display: flex; flex-wrap: wrap; gap: var(--space-s) }

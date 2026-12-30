@@ -428,6 +428,9 @@ export class Daemon {
     if (name === "follow") return void setTimeout(() => this.follow(args.run))
     if (name === "code_files") return this.groups ?? []
     if (name === "local_data") return {}
+    if (name === "client_status") return {signIn:{state:"signed-in",who:null,plan:null},limits:[]}
+    if (name === "agent_failures") return {days:30,agents:{},briefs:{}}
+    if (name === "recent_failures") return []
     if (name === "awake") return {mode:"closed",lid:true,state:"Awake: 2 agents working."}
     if (name === "results") return {on:args.on ?? true}
     return null

@@ -3,6 +3,7 @@
 import type { MemoryBody, MemoryChange, Impact, Recalled, RecalledNote } from "../bridge/data"
 import { pageTimers, type Timers } from "../lib/clock"
 import { product } from "../product"
+import { places } from "./memory"
 import { Store } from "./store"
 
 const fingerprint = ({ id, text }: RecalledNote) => JSON.stringify([id, text])
@@ -90,7 +91,7 @@ export class Recall {
       about: [
         ...(item.why ?? []), item.source?.kind === "learned" ? "Confirmed correction" : "Saved by " + (item.source?.author ?? "you"),
         ...(item.overrides ?? []).map((old) => "Overrides “" + old + "”"),
-        item.scope === "everywhere" ? "All workspaces" : "This workspace", "~" + item.tokens + " tokens",
+        places[item.scope ?? "workspace"], "~" + item.tokens + " tokens",
       ].join(" · "),
     }))
     this.offer.set({ text, notes, overhead, recipient: this.recipient(), summary: summary(notes, overhead) })

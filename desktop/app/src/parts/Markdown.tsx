@@ -23,7 +23,8 @@ function Plain({ node }: { node: Node }) {
     case "root": return <>{draw(children)}</>
     case "hr": case "br": { const Tag = tag; return <Tag /> }
     case "codeblock": return <pre data-language={node.language}><Code lines={children.filter((child) => Array.isArray(child))} /></pre>
-    case "link": return <button type="button" className="link" title={node.title} onClick={() => follow(node.href ?? "")}>{draw(children)}</button>
+    // Without a `tabIndex`, Tab does not lead there in WebKit.
+    case "link": return <button type="button" className="link" title={node.title} tabIndex={0} onClick={() => follow(node.href ?? "")}>{draw(children)}</button>
     case "check": return <input type="checkbox" aria-label="Task" checked={!!node.checked} disabled />
     case "table": return <div className="table" role="region" aria-label="Table" tabIndex={0}><table>{draw(children)}</table></div>
     case "th": case "td": { const Tag = tag; return <Tag style={{ textAlign: node.align }}>{draw(children)}</Tag> }

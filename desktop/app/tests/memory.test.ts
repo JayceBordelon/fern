@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs"
 import { isDeepStrictEqual } from "node:util"
 import { expect, test } from "vitest"
 import type { MemoryBody, MemoryList, Note, Recalled } from "../src/bridge/data"
-import { Memory, aboutNote, aboutSuggestion, clashes } from "../src/state/memory"
+import { aboutNote, aboutSuggestion, against } from "../src/screens/personalization/words"
+import { Memory } from "../src/state/memory"
 import { Recall, type Receipt } from "../src/state/recall"
 import { handClock } from "./clock"
 
@@ -33,11 +34,11 @@ test("A note says where it came from and what stands against it", async () => {
   const { memory, state } = setup(() => lists[1])
   await memory.refresh()
   const { items, suggestions } = state().list!
-  expect(aboutSuggestion(suggestions![0]!)).toBe("Said on 2 days · This workspace · Only in chat")
-  expect(clashes(suggestions![0]!)).toBe("Goes against “Use npm for packages.”")
-  expect(aboutNote(items![0]!)).toMatch(/^Saved by you .+ · All workspaces/)
+  expect(aboutSuggestion(suggestions![0]!)).toBe("Said on 2 days · This project · Only in chat")
+  expect(against(suggestions![0]!)).toBe(" · Goes against “Use npm for packages.”")
+  expect(aboutNote(items![0]!)).toMatch(/^By you · All projects · /)
   const source = { kind: "model", author: "Codex, gpt-6.3-astra", at: 0 }
-  expect(aboutNote({ ...items![0]!, source })).toMatch(/^Saved by Codex, gpt-6\.3-astra /)
+  expect(aboutNote({ ...items![0]!, source })).toMatch(/^By Codex, gpt-6\.3-astra · /)
 })
 
 test("Only the person settles a conflict, and the draft survives until they do", async () => {
@@ -46,7 +47,7 @@ test("Only the person settles a conflict, and the draft survives until they do",
   await memory.refresh()
   memory.write({ text: "Use yarn instead of pnpm." })
   await memory.save()
-  expect(state().question!.text).toMatch(/“Use pnpm, not npm\.” \(This workspace\)/)
+  expect(state().question!.text).toMatch(/“Use pnpm, not npm\.” \(This project\)/)
   memory.dismiss()
   expect(state().draft.text).toBe("Use yarn instead of pnpm.")
   await memory.save()
@@ -131,7 +132,7 @@ test("A refusal or a lost daemon keeps the draft and says why", async () => {
   expect(state().status.text).toBe("Could not reach the daemon.")
 })
 
-test("Notes from another workspace never linger or arrive late", async () => {
+test("Notes from another project never linger or arrive late", async () => {
   const answers: { resolve: (list: unknown) => void; reject: (reason: unknown) => void }[] = []
   const { memory, state } = setup(() => new Promise((resolve, reject) => answers.push({ resolve, reject })))
   const first = memory.refresh(), second = memory.refresh()

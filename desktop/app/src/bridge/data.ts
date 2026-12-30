@@ -441,6 +441,39 @@ export interface Failure {
   count: number
 }
 
+// How often the work of each model went wrong, by the id of the model.
+export interface AgentFailures {
+  // How far back it counts.
+  days: number
+  // Mistakes of its agents, and tasks that it described badly as the Orchestrator.
+  agents: Readonly<Record<string, number>>
+  briefs: Readonly<Record<string, number>>
+}
+
+export type ClientSignIn =
+  | { state: "signed-in"; who: string; plan?: string | null }
+  | { state: "signed-out" }
+  | { state: "missing" }
+  // It gave no answer. The reason is one sentence.
+  | { state: "failed"; reason: string }
+
+export interface PlanLimit {
+  window: "5h" | "week"
+  // In percent.
+  used: number
+  // In milliseconds since 1970.
+  resetsAt?: number | null
+}
+
+export interface ClientStatus {
+  // Null until the first answer.
+  signIn: ClientSignIn | null
+  limits: readonly PlanLimit[]
+}
+
+// Only macOS has one.
+export type DockIcon = "system" | "light" | "dark"
+
 export interface Awake {
   mode: string
   lid: boolean
@@ -535,7 +568,7 @@ export interface RecalledNote {
   why?: string[]
   overrides?: string[]
   source?: MemorySource
-  scope?: string
+  scope?: "workspace" | "everywhere"
 }
 
 export interface Recalled {
@@ -622,5 +655,3 @@ export type SessionBody =
       effort?: string
       read: { seq: number | null; gaps: number[]; answered: number[] }
     }
-
-export type ConsoleEvent = { key: number } & ({ type: "output"; bytes: number[] } | { type: "exit"; code: number | null })

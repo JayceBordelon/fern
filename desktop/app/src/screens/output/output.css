@@ -1,0 +1,11 @@
+/* The command, as the user writes it in the chat. */
+.ran { display: flex; gap: var(--space-s); padding-top: calc((var(--control-l) - var(--small-line)) / 2); font-weight: var(--medium) }
+.ran > code { flex: 1; min-width: 0; max-height: calc(4 * var(--small-line)); overflow-y: auto; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere }
+.ran > .prompt { height: var(--small-line) }
+.outcome { display: flex; flex: 1; align-items: center; gap: 1ch; min-height: var(--control-l) }
+.printout { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4 }
+.printout .link { display: inline; font: inherit }
+/* Like the chosen entry of a list, and the one in turn like whatever needs the user. */
+.printout mark { outline: 1px solid var(--edge); outline-offset: -1px; background: var(--pressed); color: inherit }
+.printout mark[data-current] { outline: 0; background: var(--accent); color: var(--window) }
+.small-button { width: var(--control-s); height: var(--control-s) }

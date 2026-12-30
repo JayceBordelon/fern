@@ -1,12 +1,12 @@
-import { FileTextIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react"
+import { WarningCircleIcon, XIcon } from "@phosphor-icons/react"
 import { IconButton } from "../parts/Button"
 import { useStore } from "../state/use"
 import { useApp } from "./app"
 import "./notices.css"
 
-// What went wrong and what helps, and a file that the Orchestrator wants to be read.
+// What went wrong and what helps.
 export function Notices() {
-  const app = useApp(), { session, viewer } = app, { error, blocked } = useStore(session.state), { offer } = useStore(viewer.state)
+  const app = useApp(), { session } = app, { error, blocked } = useStore(session.state)
   return (
     <>
       <div role="alert">
@@ -24,15 +24,6 @@ export function Notices() {
             {blocked.offers.map(({ label, run }) => <button key={label} type="button" className="button" onClick={run}>{label}</button>)}
           </div>
         )}
-      </div>
-      <div role="status">
-        {offer && <p className="notice"><FileTextIcon /><span>{offer.label} is ready to read.</span>
-          <button type="button" className="button" onClick={() => void viewer.accept()}>Open</button>
-          <button type="button" className="button" onClick={() => {
-            viewer.decline()
-            app.focusField()
-          }}>Not now</button>
-        </p>}
       </div>
     </>
   )

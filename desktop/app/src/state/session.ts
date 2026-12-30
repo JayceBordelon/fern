@@ -197,7 +197,7 @@ export class Session {
       const { workspace } = this.state.get()
       if (!workspace) return { state: "workspace" }
       const list = await options.bridge.invoke("discover_connections", { workspace, harness })
-      if (workspace !== this.state.get().workspace) throw new Error("Workspace changed.")
+      if (workspace !== this.state.get().workspace) throw new Error("The project changed.")
       this.handoffs.observe(list)
       return list
     })
@@ -218,10 +218,10 @@ export class Session {
 
   private async local(...[area, body]: ["ledger", LedgerBody] | ["memory", MemoryBody]) {
     const { workspace, run } = this.state.get()
-    if (!workspace) throw new Error("Choose a workspace first.")
+    if (!workspace) throw new Error("Choose a project first.")
     const reply = await this.options.bridge.invoke("local_data", area === "ledger" ? { workspace, area, body } : { workspace, area, body })
     const now = this.state.get()
-    if (workspace !== now.workspace || run !== now.run) throw new Error("Workspace changed.")
+    if (workspace !== now.workspace || run !== now.run) throw new Error("The project changed.")
     return reply
   }
 
@@ -493,7 +493,7 @@ export class Session {
     this.state.patch({
       mode: command ? "command" : "plain", ready: this.canSend(),
       hint: !command ? "" : !text.slice(1).trim() ? "Type a shell command after the !" :
-        "Enter runs this on your computer, in " + (folderName(this.state.get().workspace) || "the workspace") + ". The Orchestrator gets the output.",
+        "Enter runs this on your computer, in " + (folderName(this.state.get().workspace) || "the project") + ". The Orchestrator gets the output.",
     })
   }
 

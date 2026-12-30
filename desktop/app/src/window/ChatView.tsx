@@ -1,4 +1,4 @@
-import { MagnifyingGlassIcon, NotePencilIcon } from "@phosphor-icons/react"
+import { GearSixIcon, MagnifyingGlassIcon, NotePencilIcon } from "@phosphor-icons/react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { chord } from "../lib/keys"
 import { product } from "../product"
@@ -6,6 +6,8 @@ import { BarButton } from "../parts/Button"
 import { useValue } from "../parts/hooks"
 import type { Follower } from "../state/follow"
 import { folderName } from "../state/session"
+import { SignIn } from "../screens/welcome/SignIn"
+import { Waiting } from "../screens/waiting/Waiting"
 import type { Readable } from "../state/store"
 import { useStore } from "../state/use"
 import { Agents, Tally } from "./Agents"
@@ -13,7 +15,6 @@ import { useApp } from "./app"
 import { Ask } from "./Ask"
 import { Composer } from "./Composer"
 import { Conversation, Newest } from "./Conversation"
-import { FollowUps } from "./FollowUps"
 import { Notices } from "./Notices"
 import { Start } from "./Start"
 import { Status } from "./Status"
@@ -23,7 +24,7 @@ import "./chat.css"
 export function ChatView() {
   const { session, agents, chats } = useApp(), busy = useValue(agents.running, ({ length }) => length > 0)
   const run = useValue(session.state, (state) => state.run ?? ""), kept = useValue(session.state, (state) => !!state.run && !state.empty)
-  const folder = useValue(session.state, ({ workspace }) => folderName(workspace) ?? ""), title = useValue(chats.list, (list) => list.find((chat) => chat.run === run)?.title ?? "")
+  const folder = useValue(session.state, ({ workspace }) => folderName(workspace) ?? ""), title = useValue(chats.list, (list) => list?.find((chat) => chat.run === run)?.title ?? "")
   return (
     <div className="panes" data-agents={busy || undefined}>
       {busy && <Agents />}
@@ -47,13 +48,14 @@ export function Bar({ title, about, children }: { title: string; about: string; 
         {children}
         <BarButton label="New chat" keys={chord("N")} icon={NotePencilIcon} onClick={app.newChat} />
         <BarButton label="Search" keys={chord("K")} icon={MagnifyingGlassIcon} onClick={() => app.search.set("open")} />
+        <BarButton label="Settings" keys={chord(",")} icon={GearSixIcon} onClick={() => app.screens.open("settings")} />
       </span>
     </header>
   )
 }
 
 function Talk() {
-  const { session, agents } = useApp(), [follower, setFollower] = useState<Follower | null>(null), foot = useRef<HTMLDivElement>(null)
+  const { account, session, agents } = useApp(), signedOut = useValue(account.state, ({ email }) => email === null), [follower, setFollower] = useState<Follower | null>(null), foot = useRef<HTMLDivElement>(null)
   useEffect(() => session.onSent(() => follower?.follow()), [session, follower])
   return (
     <>
@@ -61,8 +63,8 @@ function Talk() {
       <div className="foot" ref={foot}>
         <div className="column">
           <div className="status mono"><Status />{follower && <Newest follower={follower} />}</div>
-          <div className="waiting"><Notices /><FollowUps /><Ask /></div>
-          <Composer />
+          <div className="waiting"><Notices /><Waiting signedOut={signedOut} /><Ask /></div>
+          {signedOut ? <SignIn /> : <Composer />}
         </div>
       </div>
       <News text={agents.announcement} />

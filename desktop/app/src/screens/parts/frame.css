@@ -1,0 +1,33 @@
+/* The window measures without what stands beside the chat, so the chat and the agents make room for it by themselves. */
+.window { position: relative; padding-right: var(--beside, 0px) }
+
+/* A screen has the same panes as the chat. The first one stays open, so the agents show through it. */
+.screen { position: absolute; z-index: 3; inset: 0 var(--beside, 0px) 0 0; pointer-events: none }
+.screen > .chat { background: var(--window); pointer-events: auto }
+/* The line of the agents lies under it. */
+@container window (width >= 832px) { .screen[data-agents] > .chat { box-shadow: inset 1px 0 var(--border) } }
+
+.screen[data-beside] { z-index: 2; inset: 0 0 0 auto; width: var(--beside) }
+.screen[data-beside] > .chat { border-left: 1px solid var(--border) }
+.screen[data-beside] > .chat > .bar { padding-left: var(--margin) }
+.screen > .chat > .bar > h2 { font-size: var(--ui) }
+
+/* The same space above the first line as in the chat, and room for the line with the agents where there is one. */
+.sheet { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-m) var(--margin) var(--space-xxl) }
+@container window (width < 832px) { .screen[data-agents] .sheet { padding-top: calc(var(--space-m) + var(--control-m)); scroll-padding-top: calc(var(--space-m) + var(--control-m)) } }
+
+/* The screens that take the place of each other. Their first letter stands above the column. */
+.tabs { display: flex; gap: var(--space-xs); min-width: 0; margin-left: calc(-1 * var(--space-s)) }
+.tab { height: var(--control-l); padding: 0 var(--space-s); border-radius: var(--round); color: var(--quiet); white-space: nowrap }
+.tab:hover { background: var(--hover); color: var(--text) }
+.tab:active { background: var(--pressed); color: var(--text) }
+.tab[aria-current] { color: var(--text); font-weight: var(--strong) }
+/* A bold word takes more room. Every tab has it from the start, so nothing moves with the choice. */
+.tab::after { content: attr(data-label); display: block; height: 0; overflow: hidden; font-weight: var(--strong); visibility: hidden }
+@container window (width < 512px) {
+  .screen > .chat > .bar:has(.tabs) { flex-wrap: wrap; justify-content: end; height: auto; padding: var(--space-s) var(--space-s) 0 }
+  .tabs { flex-wrap: wrap; order: 1; width: 100%; margin: 0 }
+  /* The line with the agents keeps its place below the bar, so the tabs stand below that. */
+  .screen[data-agents] .tabs { margin-top: calc(var(--control-m) + var(--space-s)) }
+  .screen[data-agents] .sheet { padding-top: var(--space-m); scroll-padding-top: 0 }
+}

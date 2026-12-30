@@ -7,7 +7,7 @@ beforeEach(() => void vi.useFakeTimers())
 afterEach(() => void vi.useRealTimers())
 
 test("A new chat closes the open one, which can then be read until the daemon deletes it", async () => {
-  const { app, wait, sent, state, said } = await openPage("finished"), { chats } = app, [open] = chats.list.get()
+  const { app, wait, sent, state, said } = await openPage("finished"), { chats } = app, [open] = chats.list.get()!
   expect(open).toMatchObject({ title: "Take issue #2318 and get it ready to merge.", closed_ms: null })
   app.newChat()
   await wait()
@@ -15,8 +15,8 @@ test("A new chat closes the open one, which can then be read until the daemon de
   // An empty chat is new already, and nothing is stored of it.
   app.newChat()
   await wait()
-  expect([sent("restart").length, chats.list.get().map(({ run, closed_ms }) => [run, !!closed_ms])]).toEqual([1, [[open!.run, true]]])
-  await chats.open(chats.list.get()[0]!)
+  expect([sent("restart").length, chats.list.get()!.map(({ run, closed_ms }) => [run, !!closed_ms])]).toEqual([1, [[open!.run, true]]])
+  await chats.open(chats.list.get()![0]!)
   const { conversation } = chats.reading.get()!
   conversation.reveal()
   expect(conversation.past.get().flatMap((entry) => (entry instanceof Message ? entry.state.get().text : []))[0]).toBe(open!.title)
@@ -26,7 +26,7 @@ test("A new chat closes the open one, which can then be read until the daemon de
 })
 
 test("A chat that cannot be read says why", async () => {
-  const { app, daemon } = await openPage("finished"), { chats } = app, [chat] = chats.list.get()
+  const { app, daemon } = await openPage("finished"), { chats } = app, [chat] = chats.list.get()!
   await chats.open({ ...chat!, run: "gone" })
   expect(chats.reading.get()).toMatchObject({ chat: { run: "gone" }, problem: "Nothing is stored of this chat." })
   daemon.refuse.page = fault("offline", "The daemon did not answer.")

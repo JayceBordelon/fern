@@ -33,7 +33,7 @@ export function Palette() {
 function Find({ onChoose }: { onChoose: (entry: Entry) => void }) {
   const app = useApp(), [text, setText] = useState("")
   const chats = useStore(app.chats.list), look = useStore(app.appearance), replies = useValue(app.session.conversation.status, ({ canStop }) => canStop)
-  const groups = useMemo(() => find(entries(app, { chats, replies, look }), text), [app, chats, replies, look, text])
+  const groups = useMemo(() => find(entries(app, { chats: chats ?? [], replies, look }), text), [app, chats, replies, look, text])
   return (
     <Autocomplete.Root inline open items={groups} filter={null} value={text} onValueChange={setText} autoHighlight="always" keepHighlight>
       <label className="palette-field">
