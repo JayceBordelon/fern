@@ -123,6 +123,16 @@ test("The agents stand beside the chat, and the names in the chat open what is k
   expect(text()).toContain("Lost the connection to the daemon. Reconnecting…")
 })
 
+test("The menu with the models says what a client does on its own", async () => {
+  const { app, daemon, wait, texts } = await show("first")
+  await app.session.setModel("gpt-6.3-astra")
+  daemon.send({ type: "tools", computer: true })
+  app.session.composer.type("/model")
+  app.session.composer.select()
+  await wait(100)
+  expect(texts(".popup-label")).toEqual(["Claude Code", "Codex · Computer use available", "Antigravity · Approvals in its own client", "Effort"])
+})
+
 test("Search lists only the chats that the daemon has, and an earlier one opens to be read", async () => {
   const { all, click, press, app, wait, text } = await show("finished"), options = () => all("[role=option]").map(({ textContent }) => textContent)
   app.newChat()
