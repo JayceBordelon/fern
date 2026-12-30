@@ -5,7 +5,7 @@ import { enter } from "./screen"
 
 const inside = async (trouble?: Trouble) => {
   const page = await enter({ first: true, ...(trouble && { trouble }) }), { act, all, app: { session }, screens, sleep } = page
-  // Only a new chat can change to another client.
+  // Only an empty chat can change to another client.
   await act(() => session.setModel("gpt-6.3-astra"))
   act(() => screens.open("connections"))
   await act(() => session.connections.check("claude"))

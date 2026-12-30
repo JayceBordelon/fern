@@ -52,7 +52,7 @@ Heldout has no server for anything else, so your conversation, Event log, result
 
 | Data | Kept |
 |---|---|
-| Your conversation, with the commands you ran and the end of their output | As long as the session, and 30 days after **New chat** or `/restart` |
+| Your conversation, with the commands you ran and the end of their output | As long as the session, and 30 days after `/restart` |
 | The whole output of a command, if it is longer than 30,000 characters | As long as the conversation |
 | Details of tool calls | 30 days |
 | Messages between agents, including their replies | 30 days, longer for unread messages and questions in active runs |

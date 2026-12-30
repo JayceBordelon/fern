@@ -1,6 +1,6 @@
 # Standards
 
-What the code of the window keeps to, in `desktop/app/src/{window,parts,palette,screens}` and in the preview, with the source of each rule. `npm run check` runs the compiler and the linter over both. The tests are in `desktop/app/tests` and in `tests`. Browser means by hand in both themes, with a checker such as axe. Reader means whoever reviews a change. Where a rule is off, a comment says why.
+What the code of the window keeps to, in `desktop/app/src/{window,parts,screens}` and in the preview, with the source of each rule. `npm run check` runs the compiler and the linter over both. The tests are in `desktop/app/tests` and in `tests`. Browser means by hand in both themes, with a checker such as axe. Reader means whoever reviews a change. Where a rule is off, a comment says why.
 
 ## React
 
@@ -19,7 +19,7 @@ What the code of the window keeps to, in `desktop/app/src/{window,parts,palette,
 | Rule | Checked by |
 |---|---|
 | Native elements come first, because a role [promises its whole behavior](https://www.w3.org/WAI/ARIA/apg/practices/read-me-first/) | Linter |
-| Dialogs, menus and lists to choose from come from [Base UI](https://base-ui.com/react/overview/accessibility), with their keys and roles | Reader |
+| Dialogs and menus come from [Base UI](https://base-ui.com/react/overview/accessibility), with their keys and roles | Reader |
 | The [keyboard](https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html) reaches everything, also what scrolls, and the focus is not lost when something closes or goes away | Linter, tests |
 | A letter without Cmd or Ctrl is [no shortcut](https://www.w3.org/WAI/WCAG22/Understanding/character-key-shortcuts.html) | Reader |
 | Enter that ends a word of an [input method](https://developer.mozilla.org/en-US/docs/Web/API/Element/keydown_event) does nothing else | Test |

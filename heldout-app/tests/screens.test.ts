@@ -78,9 +78,6 @@ test("A file or an output stands beside the chat, and each key leads one step", 
   expect([await escape(), await escape()]).toEqual([["Output of a command beside"], ["File beside"]])
   expect(await after("|", { ...side, shiftKey: true })).toEqual(["File"])
   expect([await after("\\", side), await after("\\", side)]).toEqual([[], ["File beside"]])
-  await after(",")
-  expect(await after("n")).toEqual([])
-  expect(app.session.state.get().empty).toBe(true)
 })
 
 test("Nothing leads around a question, and after it the focus is where it was", async () => {
@@ -88,28 +85,28 @@ test("Nothing leads around a question, and after it the focus is where it was", 
   press(",", { ctrlKey: true })
   await sleep(30)
   click("Sign out…")
-  for (const key of ["k", "n", ","]) press(key, { ctrlKey: true })
+  press(",", { ctrlKey: true })
   await sleep(30)
-  expect([layers(), question()[0], document.activeElement?.textContent, all(".palette")]).toEqual([["Settings"], "Sign out of Heldout?", "Cancel", []])
+  expect([layers(), question()[0], document.activeElement?.textContent]).toEqual([["Settings"], "Sign out of Heldout?", "Cancel"])
   press("Escape")
   await sleep(30)
   expect([layers(), question(), document.activeElement?.textContent]).toEqual([["Settings"], [], "Sign out…"])
 })
 
-test("Search leads to every screen, and from there to a chat", async () => {
-  const { layers, texts, press, write, sleep } = await enter()
-  const find = async (name: string) => {
-    press("k", { ctrlKey: true })
+test("The tabs of Settings lead to every page and list, and a key to the files", async () => {
+  const { click, layers, texts, press, sleep } = await enter(), go = async (name: string) => {
+    click(name)
     await sleep(30)
-    write(name)
-    press("Enter")
-    await sleep(50)
     return layers()
   }
-  expect([await find("Settings"), await find("Personalization"), await find("Connections")]).toEqual([["Settings"], ["Personalization"], ["Connections"]])
-  expect([await find("Event log"), texts(".segment[aria-pressed=true]")]).toEqual([["History"], ["Event log"]])
-  expect([await find("Failure history"), texts(".segment[aria-pressed=true]")]).toEqual([["History"], ["Failure history"]])
-  expect(await find("Files and changes")).toEqual(["File beside"])
-  await find("Settings")
-  expect([await find("nightly"), texts(".chat:not(.screen *) h1")]).toEqual([["File beside"], ["The nightly export of all invoices has not finished since Tuesday. Find out why and fix it."]])
+  expect([await go("Settings"), await go("Personalization"), await go("Connections"), await go("History")]).toEqual([["Settings"], ["Personalization"], ["Connections"], ["History"]])
+  for (const list of ["Failure history", "Earlier chats", "Event log"]) {
+    // oxlint-disable-next-line no-await-in-loop -- One after the other.
+    await go(list)
+    expect(texts(".segment[aria-pressed=true]")).toEqual([list])
+  }
+  press("Escape")
+  press("\\", { ctrlKey: true, code: "Backslash" })
+  await sleep(30)
+  expect(layers()).toEqual(["File beside"])
 })

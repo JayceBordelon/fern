@@ -27,6 +27,8 @@ export interface Options {
   leaves?: boolean
   // Somebody else changes the note that the user edits.
   raced?: boolean
+  // What the daemon says instead of the earlier chats.
+  chats?: () => Promise<never>
   // Nothing was kept, and no agent has changed a file.
   empty?: boolean
   // The Orchestrator is in the middle of a reply.
@@ -101,7 +103,7 @@ function slowly<T>(find: (harness: Harness) => T) {
   }
 }
 
-export const prepare = ({ answers, signedOut, first = false, waiting, joins, switches, leaves = false, raced = false, empty = false, busy = false, writing = false, lid = true, trouble, live = false }: Options = {}) => (host: Host): Partial<AppOptions> => {
+export const prepare = ({ answers, signedOut, first = false, waiting, joins, switches, leaves = false, raced = false, chats, empty = false, busy = false, writing = false, lid = true, trouble, live = false }: Options = {}) => (host: Host): Partial<AppOptions> => {
   const notes = new Notes(empty, raced), events = new Events(empty), account = new MadeAccount(signedOut, () => void leads("open the page of Google in the browser"))
   let awake = "open", results = true, icon: DockIcon = "system", loads = 0
   host.answers = {
@@ -128,8 +130,12 @@ export const prepare = ({ answers, signedOut, first = false, waiting, joins, swi
     stop_all: () => leads("stop the daemon and all agents"),
     ...answers,
   }
-  if (first) host.earlier = []
-  if (!empty) host["grants"] = ["pnpm install", "git push origin queue-postgres"].map((text) => ({ text, scope: "Until you start a new chat." }))
+  if (first || empty) host.earlier = []
+  if (chats) {
+    const handle = host.handle.bind(host)
+    host.handle = (body) => (body.op === "chats" ? chats() : handle(body))
+  }
+  if (!empty) host["grants"] = ["pnpm install", "git push origin queue-postgres"].map((text) => ({ text, scope: "Until you start over." }))
   if (writing) host["draft"] = "Also run the load test"
   if (waiting) Object.assign(host, { items: [...waiting.items], hold: waiting.hold })
   host.writes = (texts) => {

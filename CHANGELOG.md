@@ -10,6 +10,7 @@ Every release of Heldout, newest first. The format follows Keep a Changelog, and
 - **Follow-ups:** you can edit one until the Orchestrator gets it, and correct any message after that. **Join** makes one message of several, which you read before it replaces them.
 - **Change the model** of a running chat, also to another client. The model before writes a briefing for the new one, and agents keep working.
 - **Changes** in the viewer stand under the repository that they are in. Their paths start at its root, also if the chat started in a subfolder.
+- **Earlier chats** are under **Settings > History**, and only `/restart` starts over. The bar at the top ends with Settings alone.
 - **Tables** in the chat and the viewer keep every word whole. One that is too wide scrolls sideways.
 
 ## [1.0.0] - 2026-12-29
@@ -18,7 +19,7 @@ The first release of Heldout, a desktop app for Claude Code, Codex and Antigravi
 
 ### What it does
 
-- **Window:** the agents stand in a tree beside the chat, with Search.
+- **Window:** the agents stand in a tree beside the chat.
 - **Commands:** a message that starts with `!` runs a shell command in the folder of the chat.
 - **Notes** are Markdown files in one folder that every model reads. You can edit them with any tool.
 - **Results of tasks:** Heldout keeps for each project how tasks went, and the Orchestrator sees it when it chooses a model.

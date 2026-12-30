@@ -28,10 +28,10 @@ export function useCovered(chat: boolean, agents: boolean) {
   }, [chats, chat, agents, reading])
 }
 
-// To the message box, or to the sign-in that stands in its place.
+// To the message box, or to what stands in its place: the sign-in, or the way back from an earlier chat.
 function focusFoot(app: App) {
   app.focusField()
-  if (document.activeElement === document.body) document.querySelector<HTMLElement>(".sign-in")?.focus({ focusVisible: false })
+  if (document.activeElement === document.body) document.querySelector<HTMLElement>(".sign-in, .earlier > button")?.focus({ focusVisible: false })
 }
 
 // What opens takes the focus, unless it opened by itself and `asked` is 0. Once it goes away with the focus in it, the focus is

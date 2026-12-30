@@ -6,7 +6,7 @@ import { Segments, type Options } from "@app/screens/parts/Rows"
 import { places } from "./screens/scenes"
 
 const chats = [
-  ["run", "Running job"], ["question", "Waits for your answer"], ["returned", "Work sent back"], ["failed", "Failed agent"], ["finished", "Finished job"], ["plain", "Without agents"], ["many", "Twelve agents"], ["new", "New chat"],
+  ["run", "Running job"], ["question", "Waits for your answer"], ["returned", "Work sent back"], ["failed", "Failed agent"], ["finished", "Finished job"], ["plain", "Without agents"], ["many", "Twelve agents"], ["new", "Without a message"],
 ] as const
 const looks: Options<"dark" | "light"> = [["dark", "Dark"], ["light", "Light"]]
 

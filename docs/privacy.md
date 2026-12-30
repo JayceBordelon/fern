@@ -17,7 +17,7 @@ Heldout is a free app that runs coding agents on your computer. This page says w
 
 ## Your conversations
 
-Heldout keeps the text of your conversation in a database on your computer, for as long as the session exists. After **New chat** or `/restart`, the old conversation is deleted 30 days later. Details of tool calls are kept for 30 days. The prompt of each task and a record of how it ended are kept for 180 days, unless you turn off **Keep results of tasks** in Settings, which deletes them.
+Heldout keeps the text of your conversation in a database on your computer, for as long as the session exists. After `/restart`, the old conversation is deleted 30 days later. Details of tool calls are kept for 30 days. The prompt of each task and a record of how it ended are kept for 180 days, unless you turn off **Keep results of tasks** in Settings, which deletes them.
 
 If you run a shell command in the chat with `!`, Heldout keeps it with its output as part of the conversation, and deletes both with it.
 

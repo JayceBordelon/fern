@@ -30,7 +30,7 @@ Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`,
 | `#/finished` | A finished job, with the places where its agents were done |
 | `#/plain` | A chat without agents |
 | `#/many` | Twelve agents, a long name and two open questions |
-| `#/new` | A new chat |
+| `#/new` | A chat without a message |
 | `#/welcome` | The first start, before anybody has signed in |
 | `#/settings`, `#/personalization`, `#/history`, `#/connections` | The screens in the place of the chat |
 | `#/viewer`, `#/output` | A file or the changes of the agents, and what a command printed |
@@ -38,16 +38,10 @@ Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`,
 | `#/waiting` | Messages that wait above the message box: edited, joined, corrected, and while nobody is signed in |
 | `#/switch` | Another model takes over: the choice, the briefing, the line in the chat, a record by Heldout and a failed start |
 
-- Search lists the other chats as earlier ones, to read.
+- **Earlier chats** in History lists the other chats, to read.
 - `#/connections?state=signed-out` shows a screen in one of its states. [The list of states](src/preview/screens/scenes.ts) is also what the tests open.
 - `#/run?t=30` starts the job at second 30, and `#/run?t=30&pause` stands still there.
 - The bar above the window belongs to the preview. It pauses, restarts and slows down the job.
-
-Chrome keeps Cmd+N for itself in a normal tab. A window without tabs passes it on:
-
-```sh
-open -na "Google Chrome" --args --app=http://127.0.0.1:3022
-```
 
 ## Folders
 

@@ -11,7 +11,7 @@ import { services } from "./services"
 import { table } from "./table"
 
 const chats = [queue, customers, limits, invoices, table, nightly, services]
-// These are only there for a state of the panel, so Search does not list them.
+// These are only there for a state of the panel, so History does not list them.
 const still = [release, checking]
 // The running session has got this far when the preview opens.
 const opening = 16

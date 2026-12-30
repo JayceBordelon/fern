@@ -32,7 +32,7 @@
   --caret: color-mix(in srgb, var(--accent) 60%, var(--window));
   --selection: color-mix(in srgb, var(--accent) 35%, transparent);
   --scrollbar: color-mix(in srgb, var(--edge) 60%, transparent);
-  /* Below what opens on top of the window, and over the window behind Search. */
+  /* Below what opens on top of the window, and over the window behind a question. */
   --shadow: 0 12px 32px rgb(0 0 0 / 70%);
   --veil: rgb(0 0 0 / 60%);
 

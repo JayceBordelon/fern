@@ -69,7 +69,7 @@ input::placeholder, textarea::placeholder { color: var(--quiet); opacity: 1 }
   border: 1px solid var(--edge); border-radius: var(--round-large); background: var(--window);
   box-shadow: var(--shadow); color: var(--text); outline: 0;
 }
-/* The entry that the pointer or the keys have chosen, in Search and in menus. */
+/* The entry that the pointer or the keys have chosen in a menu. */
 .popup [role][data-highlighted] { background: var(--chosen); outline: 1px solid var(--edge); outline-offset: -1px }
 .popup-label { padding: var(--space-xs) var(--space-s); color: var(--quiet); font-size: var(--small); line-height: var(--small-line) }
 .tip { display: flex; gap: var(--space-s); padding: var(--space-xs) var(--space-s); border-radius: var(--round); font-size: var(--small); line-height: var(--small-line) }

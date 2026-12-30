@@ -28,7 +28,6 @@
     "jsx-a11y/prefer-tag-over-role": "off",
 
     "import/no-unassigned-import": ["error", { "allow": ["**/*.css", "react"] }],
-    "jsx-a11y/label-has-associated-control": ["error", { "controlComponents": ["Autocomplete.Input"] }],
     // WebKit takes a list without bullets for no list, unless its role says so.
     "jsx-a11y/no-redundant-roles": ["error", { "ul": ["list"], "ol": ["list"] }],
     // The arrow keys scroll these once they have the focus, and WebKit gives them none by itself.

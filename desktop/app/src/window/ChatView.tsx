@@ -1,4 +1,4 @@
-import { GearSixIcon, MagnifyingGlassIcon, NotePencilIcon } from "@phosphor-icons/react"
+import { GearSixIcon } from "@phosphor-icons/react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { chord } from "../lib/keys"
 import { product } from "../product"
@@ -30,7 +30,7 @@ export function ChatView() {
     <div className="panes" data-agents={busy || undefined}>
       {busy && <Agents />}
       <main className="chat">
-        <Bar title={kept ? title || folder : "New chat"} about={kept && title ? folder : ""} />
+        <Bar title={title || folder || product} about={title && folder} />
         {busy && <Tally />}
         {kept ? <Talk key={run} /> : <Start />}
       </main>
@@ -47,8 +47,6 @@ export function Bar({ title, about, children }: { title: string; about: string; 
       <h1 className="strong cut" data-tauri-drag-region>{title}</h1>{about && <span className="quiet cut" data-tauri-drag-region>{about}</span>}
       <span className="bar-end">
         {children}
-        <BarButton label="New chat" keys={chord("N")} icon={NotePencilIcon} onClick={app.newChat} />
-        <BarButton label="Search" keys={chord("K")} icon={MagnifyingGlassIcon} onClick={() => app.search.set("open")} />
         <BarButton label="Settings" keys={chord(",")} icon={GearSixIcon} onClick={() => app.screens.open("settings")} />
       </span>
     </header>

@@ -1,4 +1,6 @@
 .log-choice { display: flex; margin-bottom: var(--space-m) }
+/* On the narrowest window, the last list goes below the others. */
+.log-choice > .segments { flex-wrap: wrap }
 .find { display: flex; gap: var(--space-s); margin-top: var(--space-m) }
 .found { display: flex; align-items: center; min-height: var(--control-l); margin-top: var(--space-xs) }
 
@@ -9,3 +11,11 @@
 .event { display: grid; grid-template-columns: 8ch minmax(0, 1fr) auto; column-gap: 1ch; padding: 3px 0; overflow-wrap: anywhere }
 .event-what { display: flex; flex-wrap: wrap; column-gap: 1ch }
 @container window (width < 700px) { .event-who { grid-column: 2 } }
+
+/* All of the row opens the chat. Its text stands at the edge of the column, like every other row. */
+.earlier-chat { width: calc(100% + 2 * var(--space-s)); margin: 0 calc(-1 * var(--space-s)); padding-inline: var(--space-s); border-radius: var(--round) }
+.earlier-chat:hover { background: var(--hover) }
+.earlier-chat:active { background: var(--pressed) }
+.earlier-chat .quiet { display: block }
+/* A first message can be long. */
+.earlier-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }

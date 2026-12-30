@@ -15,15 +15,20 @@ export class Chats {
   // The newest one first. Null until the daemon has said it.
   readonly list = new Store<readonly StoredChat[] | null>(null)
   readonly reading = new Store<Reading | null>(null)
+  // Why the last refresh got no answer.
+  readonly problem = new Store("")
 
   constructor(private readonly request: (body: SessionBody) => Promise<SessionResult>) {}
 
   // Without an answer, the list stays as it was. Whoever needs it asks again.
   readonly refresh = async () => {
+    this.problem.set("")
     try {
       const reply = await this.request({ op: "chats" })
       if (reply?.chats) this.list.set(reply.chats)
-    } catch { /* The window says already that the daemon is gone. */ }
+    } catch (reason) {
+      this.problem.set(String(reason))
+    }
   }
 
   async open(chat: StoredChat) {

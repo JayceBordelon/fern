@@ -138,39 +138,48 @@ test("The menu with the models says what a client does on its own", async () => 
   expect(texts(".popup-label")).toEqual(["Claude Code", "Codex · Computer use available", "Antigravity · Approvals in its own client", "Effort"])
 })
 
-test("Search lists only the chats that the daemon has, and an earlier one opens to be read", async () => {
-  const { all, click, press, app, wait, text } = await show("finished"), options = () => all("[role=option]").map(({ textContent }) => textContent)
-  app.newChat()
-  await wait()
-  await click("Search")
-  expect(options().filter((option) => option.includes("#2318"))).toHaveLength(1)
-  await press("Enter", document.querySelector("[role=combobox]")!)
-  await wait(400)
-  expect([text().includes("Everything is merged."), document.querySelector("textarea")]).toEqual([true, null])
+test("A chat that /restart closed opens from History to be read, and the way back leads to the open one", async () => {
+  const { all, button, click, press, type, text, texts } = await show("finished"), title = () => texts(".bar h1")[0]
+  expect(title()).toBe("Take issue #2318 and get it ready to merge.")
+  type("/restart")
+  await press("Enter")
+  // Without a message, the chat has the name of its folder.
+  expect([title(), texts(".bar h1 ~ .quiet"), text().includes("New job in")]).toEqual(["atlas", [], true])
+  await click("Settings")
+  await vi.waitFor(() => button("History"))
+  await click("History")
+  await click("Earlier chats")
+  expect(texts(".earlier-title")).toEqual(["Take issue #2318 and get it ready to merge."])
+  await click(/^Take issue #2318/)
+  expect([text().includes("Everything is merged."), all("textarea"), document.activeElement?.textContent]).toEqual([true, [], "Back to the open chat"])
   await click("Back to the open chat")
-  expect(text()).toContain("New job in")
+  expect([text().includes("New job in"), document.activeElement]).toEqual([true, document.querySelector("textarea")])
 })
 
-test("Search finds chats and actions by their words, and the focus is back where it was once it closes", async () => {
-  const { app, wait, press, texts, all, text } = await show("finished"), field = () => document.querySelector<HTMLInputElement>(".palette input")!
-  const write = async (value: string) => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), value)
-    field().dispatchEvent(new Event("input", { bubbles: true }))
-    await wait()
-  }
-  await press("k", document.body, { ctrlKey: true })
-  await wait(100)
-  expect(document.activeElement).toBe(field())
-  await write("light")
-  expect(texts(".palette-row")).toEqual(["Use light appearance"])
-  // These end a word of an input method.
-  for (const more of [{ isComposing: true }, { keyCode: 229 }]) await press("Enter", field(), more)
-  expect(app.appearance.get()).toBe("dark")
-  await write("xyz")
-  expect([texts("[role=dialog] [role=status]"), all("[role=option]")]).toEqual([["Nothing found for “xyz”."], []])
-  await press("Escape", field()!)
+test("/restart asks before it ends running work, and a no leaves everything as it is", async () => {
+  const { click, press, sent, texts, type, wait } = await show("queued")
+  type("/restart")
+  await press("Enter")
+  expect(texts(".confirm-title, .confirm button")).toEqual(["Stop the work and start over?", "Cancel", "Stop and start over"])
+  await click("Cancel")
   await wait(400)
-  expect([all("[role=dialog]"), document.activeElement, text().includes("Everything is merged.")]).toEqual([[], document.querySelector("textarea"), true])
+  expect([sent("restart"), sent("stop"), document.activeElement]).toEqual([[], [], document.querySelector("textarea")])
+  type("/restart")
+  await press("Enter")
+  await click("Stop and start over")
+  await wait(1000)
+  expect(sent("restart")).toEqual([{ op: "restart", cancel: true }])
+})
+
+test("The top bar ends with Settings alone, and Cmd or Ctrl with K or N does nothing", async () => {
+  const { sent, state, texts, wait } = await show("finished"), before = document.body.innerHTML, { run } = state()
+  expect(texts(".bar-end button")).toEqual(["Settings "])
+  for (const key of ["k", "n"]) for (const more of [{ ctrlKey: true }, { metaKey: true }]) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more })
+    document.activeElement!.dispatchEvent(event)
+    await wait(100)
+    expect([event.defaultPrevented, document.body.innerHTML === before, state().run, sent("restart")]).toEqual([false, true, run, []])
+  }
 })
 
 test("Enter sends, unless it makes a new line or ends a word of an input method", async () => {

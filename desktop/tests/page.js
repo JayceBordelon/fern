@@ -85,7 +85,9 @@ async function suite(){
   await until("stopped command",()=>command().includes("Stopped"));
 
   await until("end of the turn",()=>!busy());
-  await click("New chat");
+  fill(field(),"/restart","input");
+  await until("command to start over",()=>!!one(".commands [role=option]"));
+  press("Enter",field());
   await until("empty chat",()=>!!one(".start")&&!log().includes("Watching"));
 
   // A message is on its way for about a second.
@@ -126,10 +128,12 @@ async function suite(){
   await send("json");
   await until("answer of the new daemon",()=>!busy()&&log().includes("12345678901234567890"));
 
-  // Both chats are there, and the closed one can be read.
-  await click("Search");
-  const found=words=>all("[role=option]").find(node=>node.textContent.startsWith(words));
-  await until("chats in Search",()=>found("crew")&&found("demo"));
+  // The closed chat can be read, and the open one is not among the earlier ones.
+  await click("Settings");
+  await click("History",()=>one(".tabs"));
+  await click("Earlier chats");
+  const found=words=>all(".earlier-chat").find(node=>node.textContent.startsWith(words));
+  await until("earlier chats",()=>found("demo")&&!found("crew"));
   found("demo").click();
   await until("earlier chat",()=>log().includes("3 tests passed")&&!field());
   await click("Back to the open chat");

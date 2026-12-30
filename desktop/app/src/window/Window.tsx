@@ -1,6 +1,5 @@
 import { Tooltip } from "@base-ui/react/tooltip"
 import { useEffect } from "react"
-import { Palette } from "../palette/Palette"
 import { Guard } from "../parts/Guard"
 import { LinkContext } from "../parts/Markdown"
 import { Screens } from "../screens/Screens"
@@ -23,7 +22,7 @@ export function Window({ app }: { app: App }) {
         <Tooltip.Provider delay={500}>
           <div className="window"><Guard fallback={<Broken />}>
             {reading ? <Earlier key={reading.chat.run} reading={reading} /> : <ChatView />}
-            <Screens /><Palette /><Confirm />
+            <Screens /><Confirm />
           </Guard></div>
         </Tooltip.Provider>
       </LinkContext>
