@@ -3,7 +3,7 @@ title: Account and data
 description: Signing in with your email, what leaves your computer and what stays.
 ---
 
-You sign in with Google to use Heldout. Your email address is the only thing about you that Heldout keeps online. The [Privacy](privacy.md) page says who gets what.
+You sign in with Google to use Heldout. Online, Heldout keeps your email address and what the sign-in needs with it. The [Privacy](privacy.md) page says who gets what.
 
 ## Sign in
 
@@ -14,7 +14,7 @@ You sign in with Google to use Heldout. Your email address is the only thing abo
 - **Needs a sign-in:** starting a chat, a command with `!` or a task.
 - **Works without:** reading your conversation, Personalization, the Event log and its export, `fern status` and `fern stop`.
 - **Offline:** a saved sign-in works for as long as you like. About once a day Heldout asks the server whether it still holds. No answer changes nothing.
-- **Asks again** only after you sign out, or when the server says that the sign-in was revoked or the account deleted. Agents that already work finish either way.
+- **Asks again** only after you sign out, or when the server says that the sign-in was revoked or the account deleted. Agents that already work finish either way. A message that still waits stays, and you resume it after the next sign-in.
 - **Sign out** is under **Settings > Advanced**, or run `fern logout`.
 - A sign-in from version 1.1.0 stays valid.
 - If an older daemon refuses the sign-in, let agents finish, stop Heldout and try again.
@@ -26,9 +26,10 @@ Supabase Auth runs the sign-in and stores:
 - your email address, and that Google has confirmed it
 - an ID for you, and the one Google uses for your account
 - when you signed in, with the IP address and the program that did
+- a log of sign-ins, which names your email address, the time and the IP address
 - a token that renews the sign-in, and for a short time one from Google that can only read your email address
 
-Heldout asks Google for no name and no picture, and drops both if they arrive. It uses the email for signing in only: never in a prompt, a note or a log.
+Heldout asks Google for no name and no picture, and drops both if they arrive. It uses the email for signing in only, and never puts it into a prompt, a note or a log on your computer.
 
 To have all of it deleted, [write to me](privacy.md#your-rights). The app cannot do it.
 

@@ -68,7 +68,7 @@ Antigravity:
 Sign-in:
 
 - Chats and tasks need a sign-in, which the daemon checks. No switch skips it, not even for tests: they write a `session.json`.
-- The email is the only thing kept online. Never put it into a prompt, note, log or event, and never ask Google for a name or a picture.
+- Online there is only the email and what Supabase Auth stores with it, its audit log included. Never put the email into a prompt, note, log or event of Heldout, and never ask Google for a name or a picture.
 - Only an answer of the server that names the session or the user as gone ends a sign-in. An error or no answer never does.
 - Supabase Auth allows any loopback IP in `redirect_to`, so `state` rides in the callback query and returns beside `code`.
 

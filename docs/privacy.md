@@ -12,7 +12,7 @@ Heldout is a free app that runs coding agents on your computer. This page says w
 ## In short
 
 - Heldout has no ads, no tracking and no analytics. I don't sell your data or train models with it.
-- You sign in with Google. Your email address is the only thing about you that I keep.
+- You sign in with Google. I keep your email address and what the sign-in needs with it, such as times and IP addresses.
 - Your conversations stay on your computer and with the model provider you use. I get no copy.
 
 ## Your conversations
@@ -30,7 +30,7 @@ Your chats, files, tasks and the output of commands you run with `!` go straight
 | What | Why | Kept |
 |---|---|---|
 | Your email address and the ID of your Google account | To know the account is yours | Until your account is deleted |
-| Sign-in times, IP address and the program you used | To run and protect the sign-in | With your account. Supabase's logs can keep a copy longer. Write to me and I will tell you how long |
+| Sign-in times, IP address and the program you used | To run and protect the sign-in | With your account. Supabase's logs name your email address too and can keep a copy longer. Write to me and I will tell you how long |
 
 Heldout asks Google for no name and no picture. Versions up to 1.1.0 did get them, and I delete those that were stored. Your email address never goes to a model provider.
 
@@ -80,6 +80,6 @@ If your data leaks, I will tell you and the authorities as the law requires.
 
 I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Heldout asks you first.
 
-- **29 December 2026:** Heldout needs a sign-in with Google, and keeps only your email address online. Names, pictures, the default model and reports about failed tasks are deleted from the server, and no version can send such reports any more.
+- **29 December 2026:** Heldout needs a sign-in with Google, and keeps online only your email address and what the sign-in needs with it. Names, pictures, the default model and reports about failed tasks are deleted from the server, and no version can send such reports any more.
 - **27 December 2026:** You can run shell commands in the chat with `!`. Heldout keeps them and their output on your computer, and your model provider gets up to 30,000 characters of each output.
 - **25 December 2026:** Heldout keeps the prompt of each task and how it ended for 180 days instead of 30, on your computer only. A switch in Settings turns this off.
