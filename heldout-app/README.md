@@ -16,7 +16,7 @@ npm run dev
 
 Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`, which works from any folder of a web server. `npm run preview` serves it.
 
-`npm run check` runs the compiler and the linter, also over the window in `desktop/app`, and `npm test` the tests of the scripts and the screens. The other tests of the window are in `desktop/app/tests`. [STANDARDS.md](STANDARDS.md) lists the rules behind both.
+`npm run check` runs the compiler and the linter, also over the window in `desktop/app`, whose packages it needs (`npm ci --prefix ../desktop/app`), and `npm test` the tests of the scripts and the screens. The other tests of the window are in `desktop/app/tests`. [STANDARDS.md](STANDARDS.md) lists the rules behind both.
 
 ## Addresses
 

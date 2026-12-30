@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, test, vi } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
-import { BridgeError, tauri } from "../src/bridge/bridge"
+import { BridgeError } from "../src/bridge/bridge"
+import { tauri } from "../src/bridge/tauri"
 import { family, modelName } from "../src/lib/models"
 import { Connections } from "../src/state/connections"
 import { Edits } from "../src/state/edits"

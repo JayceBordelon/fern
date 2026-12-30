@@ -1,7 +1,5 @@
-// The only module that talks to the Rust shell. Tests hand the app another `Bridge`.
+// What the window and the Rust shell say to each other. `tauri.ts` carries it, and tests hand the app another `Bridge`.
 import { renamed } from "../product"
-import { invoke } from "@tauri-apps/api/core"
-import { listen } from "@tauri-apps/api/event"
 import type {
   AgentFailures, AgentMessage, Awake, ChangedFiles, ChatInfo, ClientStatus, Connections, DockIcon, Document, Failure, Harness, Impact, LedgerBody,
   LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, StoredChat, ViewRequest,
@@ -94,11 +92,3 @@ export class BridgeError extends Error {
 }
 
 export const failure = (reason: unknown) => (reason instanceof BridgeError ? reason : new BridgeError(reason))
-
-export const tauri: Bridge = {
-  invoke: (name, ...args) =>
-    invoke<never>(name, args[0]).catch((reason) => {
-      throw failure(reason)
-    }),
-  listen: (name, handle) => listen<never>(name, ({ payload }) => handle(payload)),
-}
