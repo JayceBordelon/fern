@@ -1,6 +1,6 @@
 // Settings that the daemon or the app keep, and what this window remembers about its looks.
 import type { Bridge } from "../bridge/bridge"
-import type { Awake, Failure } from "../bridge/data"
+import type { AgentFailures, Awake, DockIcon, Failure } from "../bridge/data"
 import { pageTimers, type Timers } from "../lib/clock"
 import { Store } from "./store"
 
@@ -8,7 +8,7 @@ export type Appearance = "system" | "light" | "dark"
 const appearanceKey = "fern.appearance.v1"
 
 function storedAppearance(): Appearance {
-  // The old page stores the bare word.
+  // The bare word, without quotes.
   let mode: string | null = null
   try {
     mode = localStorage.getItem(appearanceKey)
@@ -49,8 +49,10 @@ export class Settings {
   // Whether the results of tasks are kept.
   readonly results = new Store<Setting<boolean>>(unknown)
   // The icon in the Dock. It has no value outside macOS.
-  readonly dockIcon = new Store<Setting<string>>(unknown)
+  readonly dockIcon = new Store<Setting<DockIcon>>(unknown)
   readonly failures = new Store<{ rows: readonly Failure[]; problem: string }>({ rows: [], problem: "" })
+  // What went wrong with the work of the agents. It is null until the daemon has counted.
+  readonly agentFailures = new Store<{ counts: AgentFailures | null; problem: string }>({ counts: null, problem: "" })
   // Rosetta runs the Intel app on a Mac with Apple silicon.
   readonly translated = new Store({ shown: false, problem: "" })
   private latest = 0
@@ -92,7 +94,7 @@ export class Settings {
     }
   }
 
-  async setDockIcon(mode: string | null = null) {
+  async setDockIcon(mode: DockIcon | null = null) {
     this.dockIcon.patch({ disabled: true, problem: "" })
     try {
       const value = await this.bridge.invoke("dock_icon", { mode })
@@ -109,6 +111,15 @@ export class Settings {
       this.failures.set({ rows, problem: rows.length ? "" : "No desktop failures recorded." })
     } catch {
       this.failures.set({ rows: [], problem: "Could not load the local history." })
+    }
+  }
+
+  readonly loadAgentFailures = async () => {
+    this.agentFailures.set({ counts: null, problem: "" })
+    try {
+      this.agentFailures.set({ counts: await this.bridge.invoke("agent_failures"), problem: "" })
+    } catch (reason) {
+      this.agentFailures.set({ counts: null, problem: String(reason) })
     }
   }
 

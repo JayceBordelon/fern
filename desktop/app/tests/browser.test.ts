@@ -1,4 +1,4 @@
-// Scrolling needs the layout of a real browser. The built page runs on the scripted daemon of the old one.
+// Scrolling needs the layout of a real browser. The built page runs on the scripted daemon.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -6,7 +6,6 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { build } from "vite"
 import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest"
 import { browser, chrome, limits } from "../../tests/chromium.mjs"
-import { bridge } from "../../tests/sidebar-page.mjs"
 import { models } from "./page"
 
 const root = fileURLToPath(new URL("..", import.meta.url)), dist = mkdtempSync(join(tmpdir(), "fern-page-"))
@@ -14,25 +13,76 @@ const root = fileURLToPath(new URL("..", import.meta.url)), dist = mkdtempSync(j
 beforeAll(() => build({ root, logLevel: "error", build: { outDir: dist, emptyOutDir: true } }), 60_000)
 afterAll(() => rmSync(dist, { recursive: true, force: true }))
 
-// What the globals of `bridge` in desktop/tests/sidebar-page.mjs are in here.
+// What `shell` leaves in the page.
 declare const daemon: any, frame: () => Promise<void>, until: (test: () => unknown) => Promise<void>, pass: (ms: number) => Promise<void>
 declare const errors: string[]
 
-// The page talks to `__TAURI_INTERNALS__`, which the fake of the old page does not have.
-function internals() {
-  const page = window as any, handlers = new Map<number, unknown>()
+// Stands in for the shell. It runs in the page, before the page starts.
+function shell(Daemon: any, scene: string, models: unknown, limit: number) {
+  const daemon = new Daemon(scene), handlers = new Map<number, (event: unknown) => void>(), events: Record<string, (event: unknown) => void> = {}, errors: string[] = []
+  const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  const page = window as any, timer = setTimeout, stop = clearTimeout, due = new Map<unknown, { at: number; act: () => void }>()
+  let advance: ((ms: number) => void) | undefined
+  // Waits for what a test expects instead of a time. Held time goes on during the wait.
+  async function until(test: () => unknown) {
+    for (const end = Date.now() + limit; !test();) {
+      if (Date.now() > end) throw new Error("Timed out waiting for " + test)
+      await new Promise((resolve) => timer(resolve, 10))
+      advance?.(10)
+    }
+    return frame()
+  }
+  // Holds the timers and the clock of the page. `pass` lets their time and that of the animations go by at once.
+  function hold() {
+    // A whole number, so that adding to it and subtracting again gives the exact time.
+    let now = Math.ceil(performance.now()), last = 0
+    performance.now = () => now
+    page.setTimeout = (act: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) => {
+      due.set("held" + ++last, { at: now + ms, act: () => act(...args) })
+      return "held" + last
+    }
+    page.setInterval = (act: () => void, ms: number) => {
+      const id = "held" + ++last, again = () => due.set(id, { at: now + ms, act: () => (again(), act()) })
+      again()
+      return id
+    }
+    page.clearTimeout = page.clearInterval = (id: any) => due.delete(id) || stop(id)
+    const jump = (to: number) => {
+      if (to > now) for (const animation of document.getAnimations()) (animation.currentTime as number) += to - now
+      now = to
+    }
+    advance = (ms) => {
+      const end = now + ms
+      for (;;) {
+        const [next] = [...due].filter(([, { at }]) => at <= end).sort(([, a], [, b]) => a.at - b.at)
+        if (!next) break
+        due.delete(next[0])
+        jump(next[1].at)
+        next[1].act()
+      }
+      jump(end)
+    }
+    page.pass = (ms: number) => {
+      advance!(ms)
+      return frame()
+    }
+  }
+  daemon.connect((type: string, payload: unknown) => events[type]?.({ payload }))
   page.__TAURI_INTERNALS__ = {
-    transformCallback: (act: unknown) => handlers.set(handlers.size + 1, act).size,
-    invoke: (name: string, args: any) => {
-      const { event, core } = page.__TAURI__
-      return name === "plugin:event|listen" ? event.listen(args.event, handlers.get(args.handler)) : core.invoke(name, args)
+    transformCallback: (act: (event: unknown) => void) => handlers.set(handlers.size + 1, act).size,
+    invoke: async (name: string, args: any) => {
+      if (name === "plugin:event|listen") return void (events[args.event] = handlers.get(args.handler)!)
+      return name === "chat_info" ? { models, workspace: daemon.workspace } : daemon.invoke(name, args)
     },
   }
+  addEventListener("error", (event) => errors.push(event.message))
+  addEventListener("unhandledrejection", (event) => errors.push(String(event.reason?.message ?? event.reason)))
+  Object.assign(window, { daemon, errors, frame, until, hold })
 }
 
 async function open(scene: string) {
-  const setup = "import {Daemon,fault} from " + JSON.stringify(new URL("../../tests/session-daemon.js", import.meta.url)) + "\n" +
-    "window.models=" + JSON.stringify(models) + ";localStorage.clear();(" + bridge + ")(Daemon,fault," + JSON.stringify(scene) + ",null," + limits.wait + ");(" + internals + ")()"
+  const setup = "import {Daemon} from " + JSON.stringify(new URL("../../tests/session-daemon.js", import.meta.url)) + "\n" +
+    "localStorage.clear();(" + shell + ")(Daemon," + [scene, models, limits.wait].map((value) => JSON.stringify(value)) + ")"
   const html = readFileSync(join(dist, "index.html"), "utf8")
     .replace("<head>", '<head><base href="' + pathToFileURL(dist) + '/"><script type="module">' + setup + "</script>")
   const page = await browser({ after: onTestFinished }, chrome, html, 1100, 760, true)

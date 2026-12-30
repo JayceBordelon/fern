@@ -2,13 +2,11 @@
 """Breaks the product on purpose, one break at a time, and lists which tests notice.
 
 usage: prove.py rust COV.json CRATE_DIR OUT.json [NUMBER...]     (CRATE_DIR: "." or "desktop/src-tauri")
-       prove.py ui OUT.json
 Run it in a scratch copy, never in a checkout you keep: it edits sources.
 A break is only run against the tests that reach its line, so COV.json must be from the same sources.
 """
-import concurrent.futures as futures, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
-import xml.etree.ElementTree as xml
-from breaks import CLI, DESKTOP, UI
+import concurrent.futures as futures, json, os, shutil, subprocess, sys, tempfile, time
+from breaks import CLI, DESKTOP
 
 def rust(cov, crate, out, *only):
     data, plan = json.load(open(cov))["tests"], CLI if crate == "." else DESKTOP
@@ -53,32 +51,4 @@ def rust(cov, crate, out, *only):
             print(number, name, "reached", len(reached), "failed", len(result[number]["failed"]), flush=True)
     json.dump({"failing without a break": sorted(flaky), "breaks": result}, open(out, "w"), indent=1)
 
-def ui(out):
-    def run(row):
-        number, name, path, old, new, files = row
-        work = pathlib.Path(tempfile.mkdtemp(prefix="u"))
-        for part in ("desktop", "cli", "assets", "docs", "prompts", "defaults"):
-            subprocess.run(["cp", "-Rc", part, work / part], check=True)
-        if number:
-            text = (work / path).read_text()
-            assert old in text, (number, "not found")
-            (work / path).write_text(text.replace(old, new, 1))
-        tests = [f"tests/{f}.test.mjs" for f in files.split()]
-        subprocess.run(["node", "--test", "--test-concurrency=2", "--test-timeout=60000", "--test-reporter=junit",
-            "--test-reporter-destination=out.xml", *tests], cwd=work / "desktop", capture_output=True)
-        failed, count = [], 0
-        for case in xml.parse(work / "desktop/out.xml").iter("testcase"):
-            count += 1
-            if case.find("failure") is not None: failed.append((case.get("file") or "").split("/")[-1].replace(".test.mjs", "") + " | " + case.get("name"))
-        shutil.rmtree(work, ignore_errors=True)
-        print(number, name, "ran", count, "failed", len(failed), flush=True)
-        return number, {"break": name, "ran": count, "failed": failed}
-    with futures.ThreadPoolExecutor(2) as pool:
-        every = " ".join(sorted({f for row in UI for f in row[5].split()}))
-        # Without a break nothing may fail, or the run proves nothing.
-        _, clean = run((0, "no break", None, None, None, every))
-        assert not clean["failed"], clean["failed"]
-        json.dump({"breaks": dict(pool.map(run, UI))}, open(out, "w"), indent=1)
-
 if sys.argv[1] == "rust": rust(*sys.argv[2:])
-else: ui(sys.argv[2])

@@ -1,0 +1,26 @@
+.as-of { align-self: center }
+.client-hint { max-width: 600px; padding: var(--space-xs) 0; text-wrap: pretty }
+.stands { display: flex; align-items: center; gap: 1ch; min-height: var(--control-l) }
+
+/* What to type in a terminal. */
+.to-type { display: flex; align-items: center; gap: var(--space-s); width: fit-content; max-width: 100%; margin: var(--space-xs) 0; padding-left: var(--space-s); border-left: 1px solid var(--border); color: var(--text) }
+
+/* A thin bar for each window of the plan. The words beside it say the same. */
+.limits { --name: 8ch; display: grid; gap: var(--space-xs); padding-top: var(--space-xs) }
+.limits[data-pools] { --name: 21ch }
+.limit { display: grid; grid-template-columns: var(--name) minmax(40px, 160px) 9ch auto; align-items: center; column-gap: var(--space-m) }
+@container window (width < 512px) {
+  .limit { grid-template-columns: var(--name) minmax(40px, 1fr) 9ch }
+  .limit-resets { grid-column: 2 / -1 }
+}
+.limit-track { height: 6px; border: 1px solid var(--edge) }
+.limit-used { height: 100%; background: var(--text) }
+
+/* The servers of a client, printed like the agents. */
+.servers { --line: var(--small-line); padding: var(--space-xs) 0 var(--space-s) }
+.servers-top { display: flex; align-items: center; gap: var(--space-m); min-height: var(--control-l) }
+.servers-top > span:first-child { margin-right: auto }
+.server { display: flex; flex-wrap: wrap; column-gap: 1ch; min-height: var(--line) }
+.server > .sign { margin-right: 1ch }
+.server > .state { margin-left: auto; line-height: 16px; align-self: center }
+.step-next { padding-left: 3ch; overflow-wrap: anywhere }

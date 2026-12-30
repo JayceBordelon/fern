@@ -5,6 +5,9 @@ import { Message } from "../src/state/conversation"
 import { fault } from "./page"
 import { show } from "./show"
 
+// The window loads the screens on demand. The first test that opens one would wait for all of their code.
+await import("../src/screens/Stage")
+
 test("While a long answer streams into 200 messages, only its own components render", async () => {
   // The old messages are short, because drawing them is most of the work here and none may render again.
   const { daemon, session, wait, entries, all } = await show("first", { before(daemon) {
@@ -75,6 +78,8 @@ test("A command shows its output and stops, and its links ask first", async () =
     await click(/^https:\/\/www\.example\.org/)
     expect(document.querySelector("[role=alertdialog]")!.textContent).toContain("https://www.example.org/login?next=/cli/8f3a")
     await click(answer)
+    // Nothing stays over the window.
+    expect(all(".veil")).toEqual([])
   }
   expect(opened()).toEqual([{ name: "open_reference", args: { href: "https://www.example.org/login?next=/cli/8f3a" } }])
   daemon.print("k6", "\nDone")
@@ -242,25 +247,18 @@ test("On a Mac with Apple silicon, the app for Intel offers the other one", asyn
   expect(bridge.calls.map(({ name }) => name)).toContain("download_native")
 })
 
-test("While nobody is signed in, the sign-in screen has the place of the chat, and a message stays unsent", async () => {
-  const { app, all, bridge, daemon, press, said, send, state, text, wait } = await show("finished"), chat = () => all("textarea").length > 0
+test("While nobody is signed in, the sign-in has the place of the message box, and a message stays unsent", async () => {
+  const { all, daemon, press, said, send, state, text, wait } = await show("finished"), field = () => all("textarea").length > 0, before = said()
   const look = async () => {
     window.dispatchEvent(new Event("focus"))
     await wait()
   }
   daemon.refuse.send = fault("signed_out", "Sign in with Google first.")
   daemon.signedOut = true
-  app.search.set("open")
   await send("Ship it")
-  expect([chat(), text(), state().error, app.search.get()]).toEqual([false, expect.stringMatching(/^Sign in to use Heldout/), "", "closed"])
-  await press("k", document.body, { ctrlKey: true })
-  await press("n", document.body, { ctrlKey: true })
-  expect([app.search.get(), app.confirmation.get(), daemon.calls.filter(({ op }) => op === "restart")]).toEqual(["closed", null, []])
-  // Without an answer of the shell, nothing changes.
-  bridge.answers.signed_in = () => Promise.reject("gone")
-  await look()
-  expect(chat()).toBe(false)
-  delete bridge.answers.signed_in
+  // The chat stays to be read.
+  expect([field(), all(".sign-in").length, state().error, said()]).toEqual([false, 1, "", before])
+  expect(text()).toContain("Everything is merged.")
   daemon.refuse = {}
   daemon.signedOut = false
   await look()
@@ -269,23 +267,27 @@ test("While nobody is signed in, the sign-in screen has the place of the chat, a
   expect(said().at(-1)).toBe("Ship it")
 })
 
-test("Signing out shows the sign-in screen, and a refusal leaves the chat", async () => {
-  const { app, all, bridge, wait } = await show("working")
-  bridge.answers.sign_out = () => Promise.reject({ message: "Could not sign out." })
-  await expect(app.signOut()).rejects.toThrow("Could not sign out.")
-  expect(all("textarea")).toHaveLength(1)
-  delete bridge.answers.sign_out
-  await app.signOut()
-  await wait()
-  expect(all("textarea")).toHaveLength(0)
+test("Without a sign-in and without chats, the first start fills the window", async () => {
+  const { all } = await show("outside")
+  await vi.waitFor(() => expect(all(".welcome")).toHaveLength(1))
+  expect(all("textarea")).toEqual([])
+})
+
+test("The gear in the top bar opens Settings, and Escape goes back to the draft", async () => {
+  const { all, app, click, press, type } = await show("finished")
+  type("Not sent yet")
+  await click("Settings")
+  await vi.waitFor(() => expect(all(".sheet h1").map(({ textContent }) => textContent)).toEqual(["Settings"]))
+  await press("Escape", document.activeElement!)
+  expect([app.screens.page.get(), document.querySelector("textarea")!.value]).toEqual([null, "Not sent yet"])
 })
 
 test("After a sign-out, a waiting message says why it waits", async () => {
-  const { click, daemon, text, texts, wait } = await show("queued")
+  const { app, click, daemon, texts, all, wait } = await show("queued")
   daemon.refuse.resume = fault("signed_out", "Sign in with Google first.")
   daemon.waiting("signed_out")
   await wait(50)
-  expect(texts(".follow-head [role=status]")).toEqual(["Paused because nobody is signed in"])
+  expect(texts(".queue [role=status]")).toEqual(["Paused because nobody is signed in"])
   await click("Resume")
-  expect(text()).toMatch(/^Sign in to use Heldout/)
+  expect([app.account.state.get().email, all(".sign-in").length]).toEqual([null, 1])
 })

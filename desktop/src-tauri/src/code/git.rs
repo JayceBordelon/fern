@@ -312,7 +312,7 @@ impl Checkout {
 
     pub async fn preview(&self, name: &str, side: Side) -> Result<String> {
         if name.ends_with('/') {
-            return Err("Untracked folder. Open it in your workspace to see its files.");
+            return Err("Untracked folder. Open it in your project to see its files.");
         }
         let path = Path::new(name)
             .strip_prefix(&self.path)

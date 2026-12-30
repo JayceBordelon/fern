@@ -1,14 +1,11 @@
-// Settings > Personalization. The local daemon owns every rule about notes, which are files, and quotes.
+// The notes, for the screen Personalization. The local daemon owns every rule about notes, which are files, and quotes.
 // This store holds all it keeps, asks before a conflict or a deletion, and adds nothing to a message on its
 // own. The replies are described in cli/src/memory.rs.
 import type { MemoryBody, MemoryChange, MemoryList, Note, Suggestion, UnusedFile } from "../bridge/data"
 import { product } from "../product"
 import { Store } from "./store"
 
-export const places: Record<string, string> = { workspace: "This workspace", everywhere: "All workspaces" }
-const day = (at: number) => new Date(at).toLocaleDateString([], { dateStyle: "medium" })
-const only = (stage: string) => (stage !== "any" ? "Only in " + stage.replaceAll("_", " ") : "")
-const joined = (parts: unknown[]) => parts.filter(Boolean).join(" · ")
+export const places = { workspace: "This project", everywhere: "All projects" } as const
 const quoted = (texts: string[]) => texts.map((text) => "“" + text + "”").join(", ")
 
 // What a reset could not delete, because nobody knows what is in it.
@@ -18,18 +15,6 @@ const left = (files: UnusedFile[] = []) => {
   return " " + (one ? "1 file stays" : files.length + " files stay") + ", because " + product + " can’t use " + (one ? "it" : "them") + ": " +
     named + (files.length > 3 ? " and " + (files.length - 3) + " more, listed below" : "")
 }
-
-// One line about a note: where it came from, where it applies and how it did.
-export const aboutNote = ({ source, scope, stage, always, helpful, enabled }: Note) =>
-  joined([
-    (source.kind === "learned" ? "From your corrections, confirmed " : "Saved by " + (source.author ?? "you") + " ") + day(source.at),
-    source.edited && "Edited " + day(source.edited), places[scope], only(stage), always && "Any message",
-    helpful != null && (helpful ? "Rated helpful" : "Rated not helpful"), !enabled && "Paused",
-  ])
-export const aboutSuggestion = ({ days, scope, stage }: Suggestion) =>
-  joined(["Said on " + days + (days === 1 ? " day" : " days"), places[scope], only(stage)])
-export const clashes = ({ conflicts = [] }: Pick<Note, "conflicts">) =>
-  conflicts.length ? "Goes against " + quoted(conflicts.map(({ text }) => text)) : ""
 
 export interface Draft {
   // The note that is being edited. A new one has no id.
@@ -131,7 +116,7 @@ export class Memory {
     }
   }
 
-  // The workspace can change between visits, so the last notes never show while the new ones load.
+  // The project can change between visits, so the last notes never show while the new ones load.
   async refresh() {
     this.state.patch({ list: null, question: null, ...(this.state.get().draft.id ? { draft: empty } : {}) })
     this.say("Loading…")
@@ -156,9 +141,9 @@ export class Memory {
     }]])
 
   readonly reset = () =>
-    this.ask("Clear correction history across workspaces and keep saved notes, or delete personalization for this workspace or everywhere?", [
+    this.ask("Clear the correction history of all projects and keep the saved notes, or delete the personalization of this project or of all of them?", [
       ["Corrections only", () => this.act({ op: "reset", scope: "corrections" }, "Cleared correction history. Notes kept.")],
-      ["This workspace", () => this.act({ op: "reset", scope: "workspace" }, "Deleted for this workspace.")],
+      ["This project", () => this.act({ op: "reset", scope: "workspace" }, "Deleted for this project.")],
       ["Everything", () => this.act({ op: "reset", scope: "all" }, "Deleted everything.")],
     ])
 }

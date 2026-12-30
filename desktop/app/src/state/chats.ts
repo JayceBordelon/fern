@@ -12,8 +12,8 @@ export interface Reading {
 }
 
 export class Chats {
-  // The newest one first.
-  readonly list = new Store<readonly StoredChat[]>([])
+  // The newest one first. Null until the daemon has said it.
+  readonly list = new Store<readonly StoredChat[] | null>(null)
   readonly reading = new Store<Reading | null>(null)
 
   constructor(private readonly request: (body: SessionBody) => Promise<SessionResult>) {}

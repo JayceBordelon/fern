@@ -7,7 +7,7 @@ const limit = 30000
 const ends: Record<string, string> = {
   running: "Running", stopping: "Stopping…", stopped: "Stopped", interrupted: "Interrupted", failed: "Failed",
 }
-const looks: Record<string, "inProgress" | "interrupted"> = {
+const looks: Partial<Record<string, "inProgress" | "interrupted">> = {
   running: "inProgress", stopping: "inProgress", stopped: "interrupted", interrupted: "interrupted",
 }
 
@@ -29,6 +29,9 @@ export function commandOutcome({ status, code, cut, file, reason }: CommandRow) 
     ].filter(Boolean).join(" "),
   }
 }
+
+// The sign of an agent that stands for the state of a command.
+export const commandSigns = { inProgress: "working", completed: "finished", failed: "failed", interrupted: "stopped" } as const
 
 export type Piece = string | { href: string }
 

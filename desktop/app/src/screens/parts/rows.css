@@ -1,0 +1,63 @@
+.group + .group { margin-top: var(--space-xl) }
+.group-top { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-s); min-height: var(--control-l); margin-bottom: var(--space-xs); border-bottom: 1px solid var(--border) }
+.group-top > h2 { font-size: var(--ui); font-weight: var(--strong) }
+.group-end { display: flex; gap: var(--space-xs); margin: 0 calc(-1 * var(--space-s)) 0 auto; white-space: nowrap }
+/* A group that opens. */
+summary.group-top { cursor: default }
+summary.group-top:hover > :is(.caret, .number) { color: var(--text) }
+[open] > summary > .caret { transform: rotate(90deg) }
+/* What all of a screen is about. */
+.about { max-width: 600px; margin-bottom: var(--space-l); text-wrap: pretty }
+.group-note { max-width: 600px; padding: var(--space-xs) 0; text-wrap: pretty }
+
+/* The text wraps before it reaches the control, which keeps to the first line, or goes below the text where there is no room. */
+.row { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: var(--space-xl); padding: var(--space-xs) 0; min-height: calc(var(--control-l) + 2 * var(--space-xs)) }
+.row-text { flex: 1 1 120px; min-width: 0; max-width: 600px; padding: calc((var(--control-l) - var(--ui-line)) / 2) 0; overflow-wrap: anywhere }
+.row-text > .quiet { text-wrap: pretty }
+.row-end { display: flex; align-items: center; gap: var(--space-s); flex: none; min-height: var(--control-l); margin-left: auto }
+/* What has no edge ends at the edge of the column with its text. */
+.row-end > .pick:last-child { margin-right: calc(-1 * var(--space-s)) }
+
+/* A line instead of rows: there are none, or they are on their way. */
+.none, .news { padding: var(--space-s) 0 }
+
+.problem { display: flex; align-items: flex-start; gap: var(--space-xs); overflow-wrap: anywhere }
+.problem > .sign { height: var(--ui-line); margin: 0 var(--space-xs) 0 2px }
+/* The first line stands in the middle of a button at its end. */
+.problem:has(> .button) > :not(.button) { margin-top: calc((var(--control-l) - var(--ui-line)) / 2) }
+.problem > .button { margin-left: auto }
+
+.strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); padding: var(--space-xs) 0 }
+.strip > p { flex: 1 1 200px; overflow-wrap: anywhere }
+.strip-end { display: flex; gap: var(--space-s) }
+
+/* On is the strongest thing it can be without blue, which is for the main action. */
+.switch { position: relative; width: 36px; height: 20px; border: 1px solid var(--edge); border-radius: var(--round) }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 2px; background: var(--quiet) }
+.switch::before { content: ""; position: absolute; inset: -7px }
+.switch:hover { background: var(--hover) }
+.switch[aria-checked="true"] { border-color: var(--text); background: var(--text) }
+.switch[aria-checked="true"]::after { left: 19px; background: var(--window) }
+.switch:focus-visible { outline-offset: 2px }
+:is(.switch, .segment, .pick, .button, .bar-button)[aria-disabled="true"] { opacity: 0.6 }
+
+.segments { display: flex; align-items: center; gap: var(--space-xs); min-height: var(--control-l) }
+.segment { height: var(--control-m); padding: 0 var(--space-s); border: 1px solid transparent; border-radius: var(--round); color: var(--quiet); white-space: nowrap }
+.segment:hover { background: var(--hover); color: var(--text) }
+.segment:active { background: var(--pressed) }
+.segment[aria-pressed="true"] { border-color: var(--edge); background: var(--chosen); color: var(--text) }
+
+.number-field { width: 72px; height: var(--control-m); padding: 0 var(--space-s); border: 1px solid var(--edge); border-radius: var(--round); background: none; text-align: right; }
+
+/* A command or a path in a sentence. */
+.sheet code { font-size: var(--small); overflow-wrap: anywhere }
+
+:is(.screen, .welcome) .link { border-radius: 2px; color: var(--accent); text-align: inherit; overflow-wrap: anywhere }
+:is(.screen, .welcome) .link:hover { text-decoration: underline }
+:is(.screen, .welcome) .link:focus-visible { outline-offset: 2px }
+
+.search-field { display: flex; align-items: center; gap: var(--space-s); flex: 1; min-width: 0; height: var(--control-l); padding: 0 var(--space-s); border: 1px solid var(--edge); border-radius: var(--round) }
+.search-field:has(input:focus) { border-color: var(--quiet) }
+.search-field > svg { color: var(--quiet) }
+.search-field > input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none }
+.search-field > input:focus-visible { outline: 0 }

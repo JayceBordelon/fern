@@ -1,7 +1,6 @@
 mod account;
 mod chat;
 mod code;
-mod console;
 mod diagnostics;
 mod dock;
 mod history;
@@ -9,7 +8,6 @@ mod live;
 mod paths;
 #[cfg(feature = "preview-ledger")]
 mod prices;
-mod pty;
 mod session;
 mod settings;
 mod translated;
@@ -120,24 +118,21 @@ fn main() {
     context.config_mut().version = Some(fern::VERSION.into());
     let app = tauri::Builder::default()
         .manage(Live::new())
-        .manage(pty::Console::default())
         .manage(chat::Chat::default())
         .manage(code::Code::default())
         .manage(session::Bridge::default())
         .manage(account::SignIn::default())
         .invoke_handler(tauri::generate_handler![
-            console::console_open,
-            console::console_input,
-            console::console_resize,
-            console::console_close,
             recent_failures,
-            account::signed_in,
             account::sign_in,
             account::sign_in_cancel,
             account::account,
             account::sign_out,
             settings::awake,
             settings::results,
+            settings::agent_failures,
+            settings::client_status,
+            settings::stop_all,
             dock::dock_icon,
             render_failed,
             translated::translated,
@@ -160,10 +155,6 @@ fn main() {
         .setup(move |app| {
             let window = app.config().app.windows[0].clone();
             let view = WebviewWindowBuilder::from_config(app, &window)?
-                .initialization_script(format!(
-                    "window.fernPalette = {};",
-                    include_str!("../../../cli/assets/palette.json")
-                ))
                 .on_navigation(navigable)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
@@ -193,13 +184,9 @@ fn main() {
         })
         .build(context)
         .expect("failed to build Fern");
-    app.run(|app, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
-            use tauri::Manager;
-            app.state::<pty::Console>().shutdown();
-        }
+    app.run(|_app, _event| {
         #[cfg(target_os = "macos")]
-        dock::on_event(app, event);
+        dock::on_event(_app, _event);
     });
 }
 

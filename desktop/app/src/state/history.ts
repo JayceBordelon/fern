@@ -71,12 +71,3 @@ export class History {
     }
   }
 }
-
-// What a row says, in two lines.
-export const describeRow = ({ kind, tool, status, ts_ms, recv_ms, harness, model, agent_id }: LedgerRow) => {
-  const at = ts_ms || recv_ms
-  return {
-    title: [kind, tool, status].filter(Boolean).join(" · "),
-    detail: [at && new Date(at).toLocaleString(), harness, model, agent_id].filter(Boolean).join(" · "),
-  }
-}

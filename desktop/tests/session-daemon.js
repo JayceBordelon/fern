@@ -417,7 +417,6 @@ export class Daemon {
       if (this.refuse.open) throw this.refuse.open
       return void (this.busy ? this.emit("session-event",{type:"engine_wait"}) : this.show())
     }
-    if (name === "signed_in") return !this.signedOut
     // `arrive` is what comes back from the browser.
     if (name === "sign_in") return new Promise((resolve,reject) => {
       this.arrive = message => message ? reject({message}) : (this.signedOut = false,resolve(null))
@@ -428,6 +427,9 @@ export class Daemon {
     if (name === "follow") return void setTimeout(() => this.follow(args.run))
     if (name === "code_files") return this.groups ?? []
     if (name === "local_data") return {}
+    if (name === "client_status") return {signIn:{state:"signed-in",who:null,plan:null},limits:[]}
+    if (name === "agent_failures") return {days:30,agents:{},briefs:{}}
+    if (name === "recent_failures") return []
     if (name === "awake") return {mode:"closed",lid:true,state:"Awake: 2 agents working."}
     if (name === "results") return {on:args.on ?? true}
     return null

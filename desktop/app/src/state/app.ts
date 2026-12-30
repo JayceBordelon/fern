@@ -5,18 +5,19 @@ import { parseLink, viewerLink } from "../lib/links"
 import { pageTimers, type Timers } from "../lib/clock"
 import { pageClock, type Clock } from "../lib/stream"
 import { count } from "../lib/words"
-import { screens } from "../screens/screens"
+import { Account } from "./account"
 import { Agents } from "./agents"
 import { Chats } from "./chats"
+import { Clients } from "./clients"
 import { Edits } from "./edits"
 import { Questions } from "./questions"
+import { Screens } from "./screens"
 import { Session } from "./session"
 import { Settings, type Appearance } from "./settings"
 import { Store } from "./store"
-import { Terminal } from "./terminal"
 import { Viewer } from "./viewer"
 
-// What the user has to confirm, because it stops work or deletes something.
+// What the user has to confirm, because it stops work, deletes something or leads out of the app.
 export interface Confirmation {
   title: string
   text: string
@@ -43,11 +44,11 @@ export class App {
   readonly edits: Edits
   readonly questions: Questions
   readonly settings: Settings
-  readonly terminal: Terminal
+  readonly account: Account
+  readonly clients: Clients
   readonly chats: Chats
+  readonly screens: Screens
   readonly appearance: Store<Appearance>
-  // Whether somebody is signed in. Otherwise the daemon starts nothing, and the sign-in screen stands in the place of the chat.
-  readonly signedIn = new Store(true)
   // Search. Once it is closed, the focus is back where it was. Once it is left, the focus belongs to what opens instead.
   readonly search = new Store<"closed" | "open" | "left">("closed")
   readonly confirmation = new Store<Confirmation | null>(null)
@@ -57,6 +58,8 @@ export class App {
   constructor({ bridge, hidden = () => document.hidden, narrow = () => innerWidth < 960, openImage, clock = pageClock, timers = pageTimers, appearance = new Store("dark") }: AppOptions) {
     this.bridge = bridge
     this.appearance = appearance
+    this.account = new Account(bridge)
+    this.clients = new Clients(bridge)
     const text = () => this.session.composer.text.get()
     this.questions = new Questions((text) => {
       const { conversation } = this.session
@@ -64,6 +67,7 @@ export class App {
     }, () => !!text().trim())
     this.edits = new Edits(bridge, timers)
     this.viewer = new Viewer({ bridge, timers, viewing: (agent) => this.session.setViewing(agent), covered: () => narrow() && !!text() })
+    this.screens = new Screens(this.viewer, this.account)
     this.agents = new Agents({
       bridge, clock, timers, hidden, questions: this.questions,
       file: (row, live) => {
@@ -75,7 +79,7 @@ export class App {
       },
     })
     this.session = new Session({
-      bridge, clock, timers, openImage, questions: this.questions, view: this.viewer.suggest, signedOut: () => this.signedIn.set(false),
+      bridge, clock, timers, openImage, questions: this.questions, view: this.viewer.suggest, signedOut: this.account.ended,
       follow: (run) => {
         if (run === this.run) return
         this.run = run
@@ -103,26 +107,30 @@ export class App {
     this.session.open = (place) => {
       if (place === "chat") this.newChat()
       else if (place === "attach" || place === "model") this.session.composer.field?.[place]()
-      else screens.open(place)
+      else this.screens.open(place === "tools" ? "connections" : place)
     }
     this.settings = new Settings(bridge, timers)
-    this.terminal = new Terminal(bridge, (reason) => this.session.state.patch({ error: String(reason) }))
-    // Its commands can sign out too.
-    this.terminal.state.subscribe(() => {
-      if (!this.terminal.state.get()) void this.checkSignIn()
-    })
-    // Nothing leads around the sign-in screen.
-    this.signedIn.subscribe(() => {
-      if (this.signedIn.get()) return
+    this.account.state.subscribe(this.greet)
+    this.chats.list.subscribe(this.greet)
+  }
+
+  // Without a chat there is nothing to read yet, so the first start gets the whole window, and nothing leads around it. With one,
+  // the sign-in only takes the place of the message box. Whoever is signed in goes straight to the chat.
+  private readonly greet = () => {
+    const chats = this.chats.list.get(), { welcome } = this.screens
+    if (this.account.state.get().email !== null || !chats) return
+    const first = !chats.length
+    if (first && !welcome.get()) {
+      this.screens.leave()
       this.search.set("closed")
       this.confirmation.set(null)
-    })
+    }
+    welcome.set(first)
   }
 
   async start() {
-    await this.checkSignIn()
+    await this.account.check()
     await this.agents.start()
-    await this.terminal.start()
     void this.settings.checkTranslated()
     void this.settings.setDockIcon()
     try {
@@ -132,27 +140,32 @@ export class App {
     }
   }
 
-  // Signing out in a terminal, or a sign-in that the server ended, shows as soon as somebody looks. No answer changes nothing.
-  readonly checkSignIn = async () => {
-    try {
-      this.signedIn.set(await this.bridge.invoke("signed_in"))
-    } catch { /* The daemon still refuses what needs a sign-in. */ }
-  }
+  // The three of them reject with a reason to show. This one ends the daemon and every agent, in all projects.
+  readonly stopAll = () => this.bridge.invoke("stop_all")
 
-  // Agents that run finish. Rejects with a reason to show.
-  readonly signOut = async () => {
-    await this.bridge.invoke("sign_out")
-    this.signedIn.set(false)
-  }
+  // A page of the website, in the browser.
+  readonly openPage = (page: "privacy" | "terms") => this.bridge.invoke("open_page", { page })
+
+  // The folder with the notes, in the file manager.
+  readonly openNotes = () => this.bridge.invoke("open_notes")
+
+  // Asks before something that cannot be undone.
+  readonly ask = (title: string, text: string, act: string, run: () => unknown) => this.confirmation.set({ title, text, act, run: () => void run() })
 
   // A control that goes away with its click leaves the focus to the message field.
   readonly focusField = () => this.session.composer.field?.focus()
 
+  // The open chat, without anything over it.
+  readonly showChat = () => {
+    this.screens.leave()
+    this.chats.close()
+    this.focusField()
+  }
+
   // The daemon holds one open chat, so a new one closes it. What still runs ends with it, and the user has to say so.
   readonly newChat = () => {
     const { session, agents } = this, { run, empty, phase, commands } = session.state.get()
-    this.chats.close()
-    this.focusField()
+    this.showChat()
     if (!run || empty) return
     const waiting = session.queue.size, working = agents.running.get().filter(({ state }) => !["failed", "stopped", "finished"].includes(state)).length
     const work = [
@@ -160,11 +173,8 @@ export class App {
       session.handoffs.size && "a handoff", waiting && count(waiting, "waiting message"),
     ].filter(Boolean)
     if (!work.length) return void session.restart()
-    this.confirmation.set({
-      title: "Stop the work and start a new chat?",
-      text: "This ends " + new Intl.ListFormat("en").format(work as string[]) + ". What agents have changed on disk is kept.",
-      act: "Stop and start a new chat", run: () => void session.restart(true),
-    })
+    const what = new Intl.ListFormat("en").format(work as string[])
+    this.ask("Stop the work and start a new chat?", "This ends " + what + ". What agents have changed on disk is kept.", "Stop and start a new chat", () => session.restart(true))
   }
 
   // The window goes to the background or closes, so what only it knows must not get lost.
@@ -185,10 +195,8 @@ export class App {
   // A page in the browser, which the reader has to allow first.
   private browse(href: string) {
     const { run } = this
-    this.confirmation.set({
-      title: "Open this page in your browser?", text: href, act: "Open", run: () => void this.bridge.invoke("open_reference", { href }).catch((reason) => {
-        if (run === this.run) this.session.state.patch({ error: String(reason) })
-      }),
-    })
+    this.ask("Open this page in your browser?", href, "Open", () => this.bridge.invoke("open_reference", { href }).catch((reason) => {
+      if (run === this.run) this.session.state.patch({ error: String(reason) })
+    }))
   }
 }

@@ -20,14 +20,12 @@ list() {
   LLVM_PROFILE_FILE="$out/target/build-%p.profraw" \
   cargo nextest list --manifest-path "$1" --all-features --locked --message-format json > "$2"
 }
-(cd desktop && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
 list cli/Cargo.toml "$out/cli-list.json"
 list desktop/src-tauri/Cargo.toml "$out/desktop-list.json"
 python3 "$here/per_test_coverage.py" "$out/cli-list.json" "$out/cli-cov.json" "$jobs"
 python3 "$here/per_test_coverage.py" "$out/desktop-list.json" "$out/desktop-cov.json" "$jobs"
-node "$here/../../desktop/tests/ui_coverage.mjs" desktop "$out/ui-cov.json" "$jobs"
 
 python3 "$here/surfaces.py" . "$out/cli-cov.json" "$out/desktop-cov.json" > "$out/surfaces.md"
-python3 "$here/report.py" modules "$out/cli-cov.json" "$out/desktop-cov.json" "$out/ui-cov.json" > "$out/modules.txt"
-for part in cli desktop ui; do python3 "$here/report.py" overlap "$out/$part-cov.json" > "$out/overlap-$part.txt"; done
+python3 "$here/report.py" modules "$out/cli-cov.json" "$out/desktop-cov.json" > "$out/modules.txt"
+for part in cli desktop; do python3 "$here/report.py" overlap "$out/$part-cov.json" > "$out/overlap-$part.txt"; done
 echo "Tables are in $out: surfaces.md, modules.txt, overlap-*.txt"

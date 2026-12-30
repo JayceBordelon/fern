@@ -6,6 +6,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
     io::{self, IsTerminal, Write},
+    path::Path,
     process::Stdio,
     time::Duration,
 };
@@ -59,7 +60,8 @@ struct Tier {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Account {
-    who: String,
+    /// The client did not always say.
+    who: Option<String>,
     plan: Option<String>,
 }
 
@@ -535,6 +537,12 @@ fn labeled(label_name: &str, rows: &[String]) -> Vec<String> {
 /// Print the local failure counts reported by the daemon.
 pub async fn failures() -> Result<()> {
     crate::ensure_daemon().await?;
+    println!("{}", format_failures(&failure_counts().await?));
+    Ok(())
+}
+
+/// How many failures the daemon has counted for each model, of the agents and of the Orchestrator.
+pub async fn failure_counts() -> Result<Value> {
     let response = crate::local::http()
         .get(format!("{}/failures", crate::daemon_url()))
         .timeout(Duration::from_secs(2))
@@ -547,12 +555,10 @@ pub async fn failures() -> Result<()> {
             response.status().as_u16()
         );
     }
-    let counts: Value = response
+    response
         .json()
         .await
-        .context("fern: daemon returned invalid failure counts.")?;
-    println!("{}", format_failures(&counts));
-    Ok(())
+        .context("fern: daemon returned invalid failure counts.")
 }
 
 fn format_failures(counts: &Value) -> String {
@@ -843,7 +849,7 @@ fn harness_row(entry: &HarnessEntry) -> String {
             "  {} {}  {}{}",
             ok(),
             bold(&name),
-            account.who,
+            account.who.as_deref().unwrap_or("signed in"),
             account
                 .plan
                 .as_ref()
@@ -854,16 +860,56 @@ fn harness_row(entry: &HarnessEntry) -> String {
 }
 
 async fn check_harness(name: &'static str) -> HarnessEntry {
-    let mut command = match login_command(name).await {
-        Ok(command) => command,
-        Err(error) => {
-            let state = if error.is::<tokio::time::error::Elapsed>() {
-                HarnessState::TimedOut(error.to_string())
-            } else {
-                HarnessState::Missing
-            };
-            return HarnessEntry { name, state };
+    let state = sign_in_of(name, login_command(name).await).await;
+    HarnessEntry { name, state }
+}
+
+/// Who is signed in to a client that the app found, and how much of its plan is used.
+pub async fn client_status(tools: &crate::lead::Tools, name: &str, cwd: &Path) -> Value {
+    let client = crate::harness::desktop_harness(name, "", tools.exe(name), &tools.path, cwd).await;
+    let command = client.map(|client| {
+        let mut command = Command::new(client.exe);
+        crate::harness::clean_env(&mut command);
+        command.env("PATH", client.path);
+        command
+    });
+    let (state, usage) = tokio::join!(sign_in_of(name, command), fetch_usage());
+    let sign_in = match state {
+        HarnessState::Account(Account { who, plan }) => {
+            json!({"state":"signed-in","who":who,"plan":plan})
         }
+        HarnessState::Out => json!({"state":"signed-out"}),
+        HarnessState::Missing => json!({"state":"missing"}),
+        HarnessState::TimedOut(reason) => json!({"state":"failed","reason":reason}),
+    };
+    json!({"signIn":sign_in,"limits":limits_of(name, usage.as_ref())})
+}
+
+/// Antigravity has one plan for its own models and one for the others, so only its rows name a pool.
+fn limits_of(name: &str, usage: Option<&Value>) -> Vec<Value> {
+    let family = match name {
+        "claude" => "Claude",
+        "codex" => "GPT",
+        _ => "AGY",
+    };
+    let rows = usage.map(|usage| read_quotas(Some(usage)).0);
+    rows.into_iter()
+        .flatten()
+        .filter(|row| family_of(&row.plan) == family)
+        .map(|row| {
+            let pool = row.plan.strip_prefix("Antigravity ");
+            json!({"pool":pool,"window":row.window,"used":row.used,"resetsAt":row.reset})
+        })
+        .collect()
+}
+
+async fn sign_in_of(name: &str, command: Result<Command>) -> HarnessState {
+    let mut command = match command {
+        Ok(command) => command,
+        Err(error) if error.is::<tokio::time::error::Elapsed>() => {
+            return HarnessState::TimedOut(crate::lead::sentence(&error));
+        }
+        Err(_) => return HarnessState::Missing,
     };
     let args = STATUS_ARGS
         .iter()
@@ -875,7 +921,7 @@ async fn check_harness(name: &'static str) -> HarnessEntry {
         command.args(args).stdin(Stdio::null()).output(),
     )
     .await;
-    let state = match result {
+    match result {
         Ok(Ok(output)) if output.status.success() => {
             let text = format!(
                 "{}{}",
@@ -887,8 +933,7 @@ async fn check_harness(name: &'static str) -> HarnessEntry {
                 .unwrap_or(HarnessState::Out)
         }
         _ => HarnessState::Out,
-    };
-    HarnessEntry { name, state }
+    }
 }
 
 fn parse_account(name: &str, output: &str) -> Option<Account> {
@@ -901,8 +946,7 @@ fn parse_account(name: &str, output: &str) -> Option<Account> {
             let who = value
                 .get("email")
                 .and_then(Value::as_str)
-                .unwrap_or("signed in")
-                .to_string();
+                .map(str::to_owned);
             let plan = value
                 .get("planTier")
                 .or_else(|| value.get("subscriptionType"))
@@ -914,16 +958,14 @@ fn parse_account(name: &str, output: &str) -> Option<Account> {
             let who = output
                 .split_once("Signed in as ")
                 .and_then(|(_, value)| value.split_whitespace().next())
-                .unwrap_or("signed in")
-                .to_string();
+                .map(str::to_owned);
             Some(Account { who, plan: None })
         }
         "codex" => {
             let who = output
                 .lines()
                 .find_map(|line| line.trim().strip_prefix("Logged in using "))
-                .map(|kind| format!("via {}", kind.trim()))
-                .unwrap_or_else(|| "signed in".to_string());
+                .map(|kind| format!("via {}", kind.trim()));
             Some(Account { who, plan: None })
         }
         _ => None,
@@ -1641,6 +1683,58 @@ mod tests {
         assert_eq!(family_of("Antigravity Pro"), "AGY");
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_window_learns_who_is_signed_in_to_a_client() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("claude");
+        let tools = crate::lead::Tools {
+            codex: None,
+            claude: Some(exe.clone()),
+            agy: None,
+            fern: "fern".into(),
+            path: "/usr/bin:/bin".into(),
+        };
+        let look = || client_status(&tools, "claude", dir.path());
+        assert_eq!(look().await["signIn"], json!({"state":"missing"}));
+        for (reply, expected) in [
+            (
+                r#"{"loggedIn":true,"email":"a@example.com","subscriptionType":"max"}"#,
+                json!({"state":"signed-in","who":"a@example.com","plan":"Max"}),
+            ),
+            (
+                r#"{"loggedIn":true}"#,
+                json!({"state":"signed-in","who":null,"plan":null}),
+            ),
+            (r#"{"loggedIn":false}"#, json!({"state":"signed-out"})),
+        ] {
+            std::fs::write(&exe, format!("#!/bin/sh\necho '{reply}'\n")).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(look().await["signIn"], expected, "{reply}");
+        }
+    }
+
+    #[test]
+    fn each_client_gets_the_limits_of_its_own_plan() {
+        let row = |plan: &str, window: &str| json!({"plan":plan,"window":window,"used":12,"resets_at":"1970-01-01T00:00:01Z"});
+        let usage = json!({"version":1,"rows":[
+            row("Claude Max 20x", "5h"), row("ChatGPT", "week"),
+            row("Antigravity Gemini", "5h"), row("Antigravity Claude/GPT", "5h")
+        ]});
+        let limit = |pool: Option<&str>, window: &str| json!({"pool":pool,"window":window,"used":12,"resetsAt":1000});
+        for (name, limits) in [
+            ("claude", vec![limit(None, "5h")]),
+            ("codex", vec![limit(None, "week")]),
+            (
+                "agy",
+                vec![limit(Some("Gemini"), "5h"), limit(Some("Claude/GPT"), "5h")],
+            ),
+        ] {
+            assert_eq!(limits_of(name, Some(&usage)), limits, "{name}");
+        }
+        assert!(limits_of("claude", None).is_empty());
+    }
+
     #[test]
     fn provider_login_status_parsing_never_assumes_claude_login() {
         assert_eq!(parse_account("claude", r#"{"loggedIn":false}"#), None);
@@ -1650,14 +1744,14 @@ mod tests {
                 r#"{"loggedIn":true,"email":"a@example.com","planTier":"max_20x"}"#
             ),
             Some(Account {
-                who: "a@example.com".into(),
+                who: Some("a@example.com".into()),
                 plan: Some("Max 20x".into())
             })
         );
         assert_eq!(
             parse_account("codex", "Logged in using ChatGPT"),
             Some(Account {
-                who: "via ChatGPT".into(),
+                who: Some("via ChatGPT".into()),
                 plan: None
             })
         );

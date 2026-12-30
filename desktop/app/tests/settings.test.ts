@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, test, vi } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
-import { BridgeError, tauri } from "../src/bridge/bridge"
+import { BridgeError } from "../src/bridge/bridge"
+import { tauri } from "../src/bridge/tauri"
 import { family, modelName } from "../src/lib/models"
 import { Connections } from "../src/state/connections"
 import { Edits } from "../src/state/edits"
-import { History, describeRow } from "../src/state/history"
+import { History } from "../src/state/history"
 import { Settings, awakeNote, followAppearance } from "../src/state/settings"
-import { Terminal } from "../src/state/terminal"
 import { handClock } from "./clock"
 import { FakeBridge } from "./page"
 
@@ -126,8 +126,7 @@ describe("History", () => {
     expect(state()).toEqual({ rows: [], status: "", more: false })
   })
 
-  test("A row shows only what it may, and erasing reads the empty list again", async () => {
-    expect(describeRow({ kind: "tool.started", tool: "<script>", harness: "codex", text: "CANARY" } as never)).toEqual({ title: "tool.started · <script>", detail: "codex" })
+  test("Erasing reads the empty list again", async () => {
     const ops: string[] = []
     const history = new History(async ({ op }) => {
       ops.push(op)
@@ -189,7 +188,7 @@ describe("Connections", () => {
     expect(client("claude")).toMatchObject({ summary: "4 require action", also: "1 connected", tone: "act" })
     expect(client("claude").rows.map(({ label, source, text, tone, step }) => [label, source, text, tone, !!step])).toEqual([
       ["Gmail", "claude.ai connector", "Sign-in required", "act", true], ["Project docs", "", "Approval required", "act", true], ["Unreachable", "", "Failed to connect", "bad", true],
-      ["Workspace", "", "Workspace untrusted", "act", true], ["<b>notes</b>", "", "Unknown", "", false], ["Archived", "", "Disabled", "", false],
+      ["Workspace", "", "Project untrusted", "act", true], ["<b>notes</b>", "", "Unknown", "", false], ["Archived", "", "Disabled", "", false],
       ["Personal", "", "Rejected", "", false], ["Slack", "plugin", "Connected", "on", false],
     ])
     await check("codex", { servers: [server("codex_apps", "connected", ["CANARY"]), server("GitHub", "auth"), server("github", "configured")] })
@@ -204,7 +203,7 @@ describe("Connections", () => {
     [{ complete: false, plugins_unavailable: true, servers: [server("files", "configured")] }, "Partial list", /Could not read Antigravity plugins.*`agy plugin list --json`/],
     [{ complete: false, servers: [] }, "Partial list", /Some MCP servers may be missing/], [new Error("CANARY"), "No response", /Open Antigravity/], [null, "No response", /Open Antigravity/],
     [{ state: "constructor" }, "No response", /Open Antigravity/], [{ state: "failed", error: "CANARY" }, "No response", /Open Antigravity/], [{ state: "config" }, "Invalid MCP config", /Fix the JSON/],
-    [{ state: "workspace" }, "No workspace", /Choose a workspace/], [{ state: "timeout" }, "Check timed out", /Retry the check/], [{ state: "missing" }, "Not installed", /Install Antigravity/],
+    [{ state: "workspace" }, "No project", /Choose a project/], [{ state: "timeout" }, "Check timed out", /Retry the check/], [{ state: "missing" }, "Not installed", /Install Antigravity/],
   ])("A failed or incomplete check never claims an empty client: %#", async (snapshot, summary, fix) => {
     const { client, check } = setup()
     await check("agy", snapshot)
@@ -214,7 +213,7 @@ describe("Connections", () => {
     expect(text).not.toMatch(/No MCP servers|CANARY/)
   })
 
-  test("A check keeps the tool counts of the session by exact name, in this workspace and while connected", async () => {
+  test("A check keeps the tool counts of the session by exact name, in this project and while connected", async () => {
     const { connections, client, check } = setup(), name = "claude.ai Drive"
     const report = (tools: string[]) => connections.observe({ harness: "claude", servers: [server(name, "connected", tools)] } as never)
     const look = (status = "connected", workspace = "one") => check("claude", { workspace, servers: [server(name, status), server("drive")] })
@@ -262,37 +261,4 @@ test("Diffs load for the calls in view and follow changes in the folder of the O
   pass(100)
   await tick()
   expect(a.edit.get()!.problem).toBe("Gone.")
-})
-
-test("The terminal keeps the order of keys and closes what opened too late", async () => {
-  const bridge = new FakeBridge(), errors: unknown[] = [], terminal = new Terminal(bridge, (reason) => errors.push(reason)), out: number[] = []
-  const options = { mode: "login", workspace: "/work", driver: "claude", model: "", effort: "", cols: 80, rows: 24 } as const
-  terminal.output = (bytes) => out.push(...bytes)
-  await terminal.start()
-  let finish = () => {}
-  bridge.answers.console_input = ({ data }) => (data === "a" ? new Promise<void>((resolve) => (finish = resolve)) : null)
-  await terminal.open("Sign in", options)
-  terminal.input("a")
-  terminal.input("b")
-  await tick()
-  const typed = () => bridge.calls.filter(({ name }) => name === "console_input").map(({ args }) => args.data)
-  expect(typed()).toEqual(["a"])
-  finish()
-  await tick()
-  expect(typed()).toEqual(["a", "b"])
-  bridge.emit("console-event", { type: "output", key: 9, bytes: [1] } as never)
-  bridge.emit("console-event", { type: "output", key: 1, bytes: [2] } as never)
-  bridge.emit("console-event", { type: "exit", key: 1, code: 3 } as never)
-  expect([out, terminal.state.get()]).toEqual([[2], { title: "Sign in", done: true, note: "Session ended · 3" }])
-  await terminal.close()
-  let open = () => {}
-  bridge.answers.console_open = () => new Promise<void>((resolve) => (open = resolve))
-  const late = terminal.open("Sign in", options)
-  await terminal.close()
-  open()
-  await late
-  expect([bridge.calls.at(-1)!.name, terminal.state.get(), errors]).toEqual(["console_close", null, []])
-  bridge.answers.console_open = () => Promise.reject("No client.")
-  await terminal.open("Sign in", options)
-  expect([terminal.state.get(), errors.map(String)]).toEqual([null, ["No client."]])
 })

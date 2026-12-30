@@ -3,7 +3,7 @@ title: The app
 description: The chat, the agents, the viewer and Settings in the desktop app.
 ---
 
-The desktop app is one window: the chat with the Orchestrator in the middle, its agents on the left while they work and files on the right. It is dark unless you choose the light appearance in Search.
+The desktop app is one window: the chat with the Orchestrator in the middle, its agents on the left while they work and files on the right. It is dark unless you choose another appearance in Search or [Settings](#settings).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/app-window-dark.svg">
@@ -25,7 +25,7 @@ The desktop app is one window: the chat with the Orchestrator in the middle, its
 
 ## Send and steer
 
-- **Enter** sends. During a reply, Codex and Claude Code can take a follow-up into the current turn. Otherwise it waits in order in the daemon, also with the window closed, and you can edit or cancel it.
+- **Enter** sends. During a reply, Codex and Claude Code can take a follow-up into the current turn. Otherwise it waits in order in the daemon, also with the window closed. It stands above the message box, where you can edit or remove it.
 - **Cmd+Enter** (**Ctrl+Enter** on Linux) stops the reply and sends your message now.
 - **Escape** stops the reply. Waiting messages stay paused until you press **Resume**.
 - **Escape** does nothing while an approval or a question from the client is open. Answer it, or press the stop button. In the viewer or a menu, **Escape** closes that first.
@@ -47,6 +47,7 @@ Start a message with `!` to run the rest as a shell command on your computer, su
 - When it ends, the Orchestrator gets the command, the exit code and the output, and answers. During a reply the result waits like a follow-up, and **Remove** keeps it from the Orchestrator.
 - The Orchestrator gets the result of a command you stopped only with your next message.
 - The chat and the Orchestrator get the last 30,000 characters without color codes. The whole output is then in a file, which the chat names.
+- **Open the output** shows it beside the chat, with a search.
 - Up to eight commands run at once. They don't [keep the computer awake](#keep-awake).
 - A command ends with the daemon. The chat then shows it as interrupted, and Heldout never runs it again. The daemon waits for commands before it updates itself.
 
@@ -102,9 +103,8 @@ Heldout shows the choices each client offers. A one-time decision ends with that
 - Heldout declines commands over 64 KiB, lines over 4 KiB and characters you could not see or would take for a normal space, such as zero-width characters, no-break spaces and variation selectors, except the one that gives an emoji its color. Put long text in a file, such as `gh pr create --body-file NOTES.md`.
 - It also declines a command, a reason or a file name that looks sensitive: words such as `token` or `password`, URLs, and runs of 32 or more letters and digits. In a command it shows two of these for approval: `http://` addresses of `localhost`, `127.0.0.1` or `[::1]`, and the ID of the current run, which is in the folder of each of its agents. The folder of a request and the folders above a file can have any name.
 - The chat says why it declined. Split the command, or do that step in the client itself.
-- With Antigravity as Orchestrator, Heldout's task and agent tools run without prompting. To see Antigravity's conversations and approvals, choose **Settings > Advanced > Open Agent View**.
-- Agent View does not list Heldout's agents, so ask Antigravity for `task_list`.
-- **Permissions** in Settings lists session grants. **Clear session grants** restarts the client process and keeps the session and its agents.
+- With Antigravity as Orchestrator, Heldout's task and agent tools run without prompting. Its own conversations and approvals are in `agy agentview`, which you run in a terminal. That list leaves out Heldout's agents, so ask Antigravity for `task_list`.
+- **Permissions** in Settings lists session grants. **Clear…** restarts the client process and keeps the session and its agents.
 - Codex keeps session grants in its process, so they end with it.
 - Permanent rules and computer access stay in the client and your system settings. Heldout can't install plugins or grant OS access.
 
@@ -125,7 +125,7 @@ Heldout shows the choices each client offers. A one-time decision ends with that
 
 ## Viewer
 
-The viewer on the right shows files and diffs, read only.
+The viewer on the right shows files and diffs, read only. In a narrow window it covers the chat.
 
 | It opens | As |
 |---|---|
@@ -141,14 +141,14 @@ The viewer on the right shows files and diffs, read only.
 - It never replaces what you're reading. While you read a file, or type where the viewer would cover your message, it only offers the next one with **Show**.
 - Switch with **Diff** and **File**, or **Render** and **Source**. Back and forward return to earlier views.
 - Select the name of an agent in the chat and choose **View changes** to see what it changed, grouped by author.
-- Expand an edit in chat for the file's current diff. Select a line to read the file, and **← Diff** to return. Removed lines open the original.
+- Expand an edit in chat for the file's current diff.
 
 Limits:
 
 - Text, office files and file lists show their first 2 MiB, and notebooks their first 16 MiB. A diff over 2 MiB shows a notice.
 - Media over 32 MiB gets the card. HEIC and TIFF show only where the system web view can draw them.
 - Tables stop at 2,000 rows and archive lists at 2,000 entries.
-- Private files, such as `.env` and keys, and links that leave the workspace show a notice.
+- Private files, such as `.env` and keys, and links that leave the project show a notice.
 
 How changes are measured:
 
@@ -159,19 +159,20 @@ How changes are measured:
 
 ## Settings
 
-| Setting | What it changes |
+The gear beside **Search** opens Settings, and so do `Cmd+,` and Search. **Settings**, **Personalization**, **History** and **Connections** are its tabs. They take the place of the chat, which goes on meanwhile, and **Escape** leads back to it with your draft unchanged.
+
+| Group in Settings | What it holds |
 |---|---|
-| Model, Reasoning effort | The Orchestrator's, from the next turn |
-| Appearance | Dark, or Light on request |
-| Keep awake while agents work | See [Keep awake](#keep-awake) |
-| Dock icon (macOS) | The icon while Heldout runs: System, Light or Dark |
-| Workspace | The session's folder, until the first message |
-| MCP servers | What each client reports, and which agents can use it |
-| Permissions | Session grants |
-| Personalization | [Saved notes and corrections](learning.md#what-you-prefer), the folder with the notes, whether the Orchestrator saves some, and whether Heldout keeps [results of tasks](learning.md#results-of-tasks) |
-| Event log | Search, export or delete what Heldout recorded in this workspace. Deleting includes the results of its project's tasks |
-| Advanced | Status, preferences, failures, signing out and stopping Heldout |
-| Privacy, Terms | Open [Privacy](privacy.md) or Terms in your browser |
+| Account | Your email address, signing in and out |
+| Appearance | Dark, light or like the system, and on a Mac the Dock icon while Heldout runs |
+| Work | The Orchestrator's model and effort from the next turn, and [Keep the computer awake](#keep-awake) |
+| Learning | What Heldout may [keep from your work](learning.md) |
+| Permissions | What you allowed for the whole chat |
+| About | [Privacy](privacy.md) and Terms in your browser, and stopping Heldout |
+
+- **Personalization** has the [notes and suggestions](learning.md#what-you-prefer).
+- **History** has the **Event log** of this project to search, export or delete, and the **Failure history**. That one counts the mistakes of agents and of the Orchestrator by model, and up to 100 grouped problems of the app with client, stage, code, time and count, never messages or paths.
+- **Stop Heldout** ends the daemon, the Orchestrator and every agent, in every project. They stay stopped until you choose **Try again**, send a message or open the app again.
 
 ### Keep awake
 
@@ -188,22 +189,19 @@ Heldout keeps the computer awake while the Orchestrator replies or an agent's pr
 - With the lid closed, the computer may sleep at 20% battery or less, or on a Mac under serious heat. Settings says why.
 - Keep a closed computer on a hard surface, not in a bag.
 
-## MCP servers and handoffs
+## Connections
 
-**Settings > MCP servers** has one section per client, with its servers, their status and their tool counts.
+**Connections** has one section per client: whether you are signed in to it, how much of your plan is used, and its MCP servers with their status and tool counts. A client that is missing or signed out shows the command to type in a terminal.
 
-- Press **Check** to ask a client for its servers. Checks can start MCP servers, so check only trusted workspaces.
+- Press **Check** to ask a client again. Checks can start MCP servers, so check only in projects you trust.
 - Antigravity does not report whether a plugin's server is connected, so it shows as **On, not tested**.
 - Add and sign in to servers with each client's own commands. Heldout never copies a credential into an agent's prompt.
 - Of Heldout's agents, only Antigravity agents and Claude Code agents with full access can use their client's servers.
-- When the Orchestrator can't reach a tool, it can propose a **handoff**: one call by a new session of Codex or Claude Code.
+
+### Handoffs
+
+When the Orchestrator can't reach a tool, it can propose a **handoff**: one call by a new session of Codex or Claude Code.
+
 - Review the tool, resource, recipient and arguments, then allow that client once or decline.
 - That client uses its own account and rules. If its rules allow something different without asking, Heldout may notice too late.
 - Read the result before you send it to the Orchestrator, or dismiss it. It stays in the chat until then, also in a new window. It is only in memory, so `/restart` or a restart of the daemon removes it.
-
-## Advanced
-
-- **Open** runs Preferences, Status & accounts (with plan usage), Failure history, Sign out or Command help in a terminal inside the window. **Back to chat** closes it.
-- **Stop Fern and all agents**, in the same list, stops the daemon, the Orchestrator and every agent. They stay stopped until you choose **Try again**, send a message or open the app again.
-- With Antigravity as Orchestrator, **Open Agent View** opens Antigravity's own list of conversations and approvals.
-- **Desktop failures** lists up to 100 grouped problems with client, stage, code, time and count, never messages or paths.

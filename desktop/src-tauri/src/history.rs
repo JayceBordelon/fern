@@ -5,14 +5,14 @@ use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 
 const UNAVAILABLE: &str =
-    "Could not reach this workspace’s local history. Check the running Fern version and home.";
+    "Could not reach the local history of this project. Check the running Fern version and home.";
 
 fn scoped(workspace: PathBuf, body: &mut Value) -> Result<(), String> {
     if !body.is_object() {
         return Err("Invalid local request.".into());
     }
     body["workspace_id"] = fern::local::workspace_id(&workspace)
-        .map_err(|_| "Choose an existing workspace first.")?
+        .map_err(|_| "Choose an existing project first.")?
         .into();
     // Local profiles are scoped to this OS user and FERN_HOME, never to a remote login.
     body["profile_id"] = "local".into();
@@ -148,11 +148,11 @@ pub async fn discover_connections(workspace: PathBuf, harness: String) -> Result
         || !workspace.is_dir()
         || !matches!(harness.as_str(), "claude" | "agy" | "codex")
     {
-        return Err("Choose a workspace and a supported client.".into());
+        return Err("Choose a project and a supported client.".into());
     }
     let root = workspace
         .canonicalize()
-        .map_err(|_| "Cannot open this workspace.")?;
+        .map_err(|_| "Cannot open this project.")?;
     let tools = find()?;
     if harness == "codex" {
         return fern::lead::inventory::discover(&tools, &root).await;
@@ -179,7 +179,7 @@ pub mod tests {
     };
 
     const UNSUPPORTED: &str = "Unsupported local operation.";
-    const NO_FOLDER: &str = "Choose an existing workspace first.";
+    const NO_FOLDER: &str = "Choose an existing project first.";
 
     /// The folder of Fern comes from the environment. So the test runs once more, in a process
     /// with a folder of its own, no program to find and ports that nobody may take.
@@ -588,7 +588,7 @@ pub mod tests {
             let result = discover_connections(folder.clone(), client.into()).await;
             assert_eq!(
                 result,
-                Err("Choose a workspace and a supported client.".into()),
+                Err("Choose a project and a supported client.".into()),
                 "history.rs, {client:?} in {folder:?}"
             );
         }

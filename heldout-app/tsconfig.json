@@ -5,6 +5,7 @@
     "types": ["vite/client", "node"],
     "paths": {
       "@app/*": ["../desktop/app/src/*"],
+      "vite": ["./node_modules/vite/dist/node/index.d.ts"],
       "*": ["./node_modules/@types/*", "./node_modules/*"]
     }
   },

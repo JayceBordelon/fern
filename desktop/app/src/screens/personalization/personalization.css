@@ -1,0 +1,11 @@
+/* What just happened stays in sight, because the button for it can be far down. It also covers the space above the first line. */
+.latest:has(.news, .problem) { position: sticky; z-index: 1; top: calc(-1 * var(--space-m)); margin-top: calc(-1 * var(--space-m)); padding: var(--space-xs) 0; background: var(--window) }
+.chat[data-above] .latest:has(.news, .problem) { border-bottom: 1px solid var(--border) }
+
+/* A sentence of the user below what follows from it. */
+.quote { display: block }
+
+.note-form { padding: var(--space-m) 0 var(--space-l) }
+.note-text > textarea, .note-text::after { max-height: 240px; padding: var(--space-s) var(--space-m) }
+.note-where { margin-top: var(--space-s) }
+.note-end { display: flex; justify-content: flex-end; gap: var(--space-s); margin-top: var(--space-s) }

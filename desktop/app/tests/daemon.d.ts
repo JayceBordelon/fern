@@ -1,4 +1,4 @@
-// The scripted daemon of the old page is plain JavaScript. These are the parts that the tests touch.
+// The scripted daemon is plain JavaScript. These are the parts that the tests touch.
 declare module "*/session-daemon.js" {
   type Fields = Record<string, any>
   type Row = import("../src/bridge/data").Row
@@ -44,7 +44,4 @@ declare module "*/chromium.mjs" {
     send(method: string, params: object): Promise<unknown>
     until(condition: string, value?: string): Promise<unknown>
   }>
-}
-declare module "*/sidebar-page.mjs" {
-  export const bridge: (...args: unknown[]) => void
 }

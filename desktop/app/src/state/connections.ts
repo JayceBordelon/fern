@@ -21,8 +21,8 @@ const states: Record<string, State> = {
   connected: ["Connected", "on"],
   configured: ["On, not tested"],
   auth: ["Sign-in required", "act"],
-  approval: ["Approval required", "act", "Open Claude Code in this workspace and approve the MCP server."],
-  unchecked: ["Workspace untrusted", "act", "Open Claude Code in this workspace and review the trust prompt."],
+  approval: ["Approval required", "act", "Open Claude Code in this project and approve the MCP server."],
+  unchecked: ["Project untrusted", "act", "Open Claude Code in this project and review the trust prompt."],
   denied: ["Rejected"],
   disabled: ["Disabled"],
   failed: ["Failed to connect", "bad", "Check the MCP server with `/mcp` in Claude Code, then retry."],
@@ -31,8 +31,8 @@ const problems: Record<string, [text: string, step: string]> = {
   missing: ["Not installed", "Install the client, then check again."],
   timeout: ["Check timed out", "Retry the check when the client is ready."],
   config: ["Invalid MCP config", "Fix the JSON in `~/.gemini/config/mcp_config.json`, then retry."],
-  workspace: ["No workspace", "Choose a workspace, then check again."],
-  failed: ["No response", "Open the client in this workspace, then retry the check."],
+  workspace: ["No project", "Choose a project, then check again."],
+  failed: ["No response", "Open the client in this project, then retry the check."],
 }
 const codexNames: Record<string, string> = {
   codex_apps: "Codex apps", codex_app: "Codex app", cua_repl: "Computer use", node_repl: "Node.js REPL",

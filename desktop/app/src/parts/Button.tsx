@@ -27,6 +27,9 @@ interface Labeled extends ComponentProps<"button"> {
   icon: Icon
 }
 
+// WebKit gives the focus only to a button that has a `tabIndex`. Without one, neither a click nor Tab leads there.
+export const Button = ({ className = "button", ...rest }: ComponentProps<"button">) => <button type="button" className={className} tabIndex={0} {...rest} />
+
 export function IconButton({ label, keys, icon: Icon, side = "bottom", className = "", ...rest }: Labeled & { side?: TipProps["side"] }) {
   return (
     <Tip label={label} keys={keys} side={side}>

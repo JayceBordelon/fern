@@ -22,10 +22,10 @@ bin="$app/Contents/MacOS"
 dmg="Fern-Desktop-$suffix.dmg"
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$tmp/cli" "$desktop/scripts" "$desktop/src-tauri/target/release" "$tmp/release"
-cp "$root/scripts/build-macos.sh" "$root/scripts/page.sh" "$root/scripts/package-macos.sh" "$desktop/scripts/"
+cp "$root/scripts/build-macos.sh" "$root/scripts/package-macos.sh" "$desktop/scripts/"
 cp "$root/src-tauri/Cargo.toml" "$root/src-tauri/tauri.conf.json" "$desktop/src-tauri/"
 cp "$root/../cli/Cargo.toml" "$tmp/cli/"
-ln -s "$root/ui" "$desktop/ui"
+ln -s "$root/dock" "$desktop/dock"
 cd "$tmp"
 # Provide tiny executables so the real bundle and icon steps run without Cargo and npm.
 echo 'int main(void) { return 0; }' > fixture.c
@@ -39,7 +39,7 @@ PATH="$tmp:$PATH" CARGO_TARGET_DIR="$tmp" FERN_PREVIEW_LEDGER=0 "$desktop/script
 # A running app can hide an incorrect Finder icon. Check the signed bundle alone.
 icon=$(plutil -extract CFBundleIconFile raw -o - "$app/Contents/Info.plist")
 iconutil -c iconset "$app/Contents/Resources/$icon" -o Fern.iconset
-sips -z 128 128 "$root/ui/dock/dark.png" --out expected.png >/dev/null
+sips -z 128 128 "$root/dock/dark.png" --out expected.png >/dev/null
 cmp expected.png Fern.iconset/icon_128x128.png
 
 sign_app() {

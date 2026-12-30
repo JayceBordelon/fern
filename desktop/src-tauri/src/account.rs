@@ -11,13 +11,8 @@ use tokio::sync::oneshot;
 #[derive(Default)]
 pub struct SignIn(Mutex<Option<oneshot::Sender<()>>>);
 
-/// A session file that cannot be read counts as none, and the next sign-in writes it again.
-#[tauri::command]
-pub async fn signed_in() -> bool {
-    matches!(account::load_session().await, Ok(Some(_)))
-}
-
-/// Who is signed in, for the window alone. Nothing here logs it.
+/// Who is signed in, for the window alone. Nothing here logs it. A session file that cannot be read
+/// counts as none, and the next sign-in writes it again.
 #[tauri::command]
 pub async fn account() -> Option<Value> {
     let session = account::load_session().await.ok().flatten()?;

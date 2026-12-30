@@ -1,0 +1,11 @@
+.log-choice { display: flex; margin-bottom: var(--space-m) }
+.find { display: flex; gap: var(--space-s); margin-top: var(--space-m) }
+.found { display: flex; align-items: center; min-height: var(--control-l); margin-top: var(--space-xs) }
+
+/* The day of the first event in sight stays above them. */
+.day { margin-bottom: var(--space-l) }
+.day > h2 { position: sticky; z-index: 1; top: calc(-1 * var(--space-m)); padding: var(--space-xs) 0; border-bottom: 1px solid var(--border); background: var(--window); font-weight: var(--regular) }
+/* A line for what happened. Who did it stands at its end, or below it where there is no room. */
+.event { display: grid; grid-template-columns: 8ch minmax(0, 1fr) auto; column-gap: 1ch; padding: 3px 0; overflow-wrap: anywhere }
+.event-what { display: flex; flex-wrap: wrap; column-gap: 1ch }
+@container window (width < 700px) { .event-who { grid-column: 2 } }

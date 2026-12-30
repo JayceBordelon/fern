@@ -2,6 +2,8 @@ import { ArrowUpLeftIcon, CaretDownIcon, FolderOpenIcon } from "@phosphor-icons/
 import { Menu } from "@base-ui/react/menu"
 import { product } from "../product"
 import { Choices } from "../parts/Choices"
+import { useValue } from "../parts/hooks"
+import { SignIn } from "../screens/welcome/SignIn"
 import { folderName } from "../state/session"
 import { useStore } from "../state/use"
 import { useApp } from "./app"
@@ -19,7 +21,7 @@ const examples = [
 // A chat without a message. Before the first answer of the daemon, there is nothing to show yet, and what it is waiting for or
 // what went wrong stands above the message box.
 export function Start() {
-  const app = useApp(), { composer, state } = app.session, { run, error, blocked, receipt } = useStore(state)
+  const app = useApp(), { composer, state } = app.session, signedOut = useValue(app.account.state, ({ email }) => email === null), { run, error, blocked, receipt } = useStore(state)
   // An example goes below what the user wrote. Another one takes its place.
   function take(example: string) {
     const own = composer.text.get().split("\n\n").filter((part) => !examples.includes(part))
@@ -32,12 +34,14 @@ export function Start() {
       <div className="column">
         <h2>New job in <Folder /></h2>
         <div className="start-news"><Notices /><div className="mono status"><Status /></div></div>
-        <Composer placeholder="Describe the job" />
+        {signedOut ? <SignIn /> : <Composer placeholder="Describe the job" />}
         <p className="quiet">The Orchestrator splits the job into tasks, starts an agent for each one and checks the work before it accepts it. It asks you when only you can decide.</p>
-        <h3 className="small strong quiet">Examples</h3>
-        <ul role="list">{examples.map((example) => (
-          <li key={example}><button type="button" className="fold" onClick={() => take(example)}><ArrowUpLeftIcon />{example}</button></li>
-        ))}</ul>
+        {!signedOut && <>
+          <h3 className="small strong quiet">Examples</h3>
+          <ul role="list">{examples.map((example) => (
+            <li key={example}><button type="button" className="fold" onClick={() => take(example)}><ArrowUpLeftIcon />{example}</button></li>
+          ))}</ul>
+        </>}
         <Translated />
       </div>
     </div>
@@ -53,7 +57,7 @@ function Translated() {
 // The folder of the job: one from another chat, or any other.
 function Folder() {
   const { chats, session } = useApp(), list = useStore(chats.list), { workspace, folderLocked } = useStore(session.state), name = folderName(workspace)
-  const folders = [...new Set([workspace, ...list.map((chat) => chat.workspace)])].flatMap((path) => (path ? [{ value: path, label: folderName(path) ?? path }] : []))
+  const folders = [...new Set([workspace, ...(list ?? []).map((chat) => chat.workspace)])].flatMap((path) => (path ? [{ value: path, label: folderName(path) ?? path }] : []))
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger className="project" disabled={folderLocked} title={workspace ?? undefined} aria-label={name ? name + ", folder of the job" : "Choose a folder for the job"}>{name ?? "a folder"}<CaretDownIcon size={14} /></Menu.Trigger>

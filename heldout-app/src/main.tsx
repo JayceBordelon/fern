@@ -7,15 +7,13 @@ import { icons } from "@app/parts/icons"
 import { followAppearance } from "@app/state/settings"
 import "@app/tokens.css"
 import "@app/base.css"
-import { read } from "./preview/address"
 import { Preview } from "./preview/Preview"
-import { begin } from "./preview/session"
 
 const root = document.getElementById("root"), appearance = followAppearance(document.documentElement)
 if (!root) throw new Error("index.html has no element with the id root")
 
 createRoot(root).render(
   <StrictMode>
-    <IconContext value={icons}><Preview first={begin(read(), appearance)} appearance={appearance} /></IconContext>
+    <IconContext value={icons}><Preview appearance={appearance} /></IconContext>
   </StrictMode>,
 )

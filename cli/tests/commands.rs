@@ -447,7 +447,7 @@ fn a_saved_sign_in_is_used_shown_and_removed_without_a_network() {
 }
 
 #[test]
-fn every_action_of_the_apps_terminal_starts_with_the_daemon_it_needs() {
+fn every_command_that_people_type_starts_with_the_daemon_it_needs() {
     let home = Home::new();
     // The daemon leaves the process group of this test. `stop` is what ends it.
     struct Stop<'a>(&'a Home);
@@ -502,12 +502,6 @@ fn every_action_of_the_apps_terminal_starts_with_the_daemon_it_needs() {
     ];
     check(&home, rows);
     assert!(TcpStream::connect(("127.0.0.1", home.ports[0])).is_err());
-    let mut tried: Vec<_> = rows.iter().map(|row| row.1[0]).collect();
-    // The window signs in on its own.
-    let mut offered = [&fern::args::TERMINAL[..], &["login"]].concat();
-    tried.sort_unstable();
-    offered.sort_unstable();
-    assert_eq!(tried, offered);
 }
 
 #[test]

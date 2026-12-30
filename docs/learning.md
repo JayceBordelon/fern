@@ -24,7 +24,7 @@ Heldout records each failure: the kind of task, the model, what happened and who
 
 - **Stored:** on your computer, up to 1,000 records. They survive a restart and [never hold text](account.md#what-stays-on-your-computer). They count for this computer, whoever signs in.
 - **Default:** on.
-- **See it:** **Settings > Advanced**, set **Open** to **Failure history**, counted by agent model and by Orchestrator model.
+- **See it:** **History > Failure history**, counted by agent model and by Orchestrator model.
 - **Undo it:** name the model you want. A record stops counting after 14 days, or the days set in `FERN_FAILURE_WINDOW_DAYS` before the daemon starts.
 
 ### What the Orchestrator sees
@@ -48,7 +48,7 @@ Heldout keeps one record for each agent that worked on a task: its kind, prompt,
 - **Project:** a repository with its worktrees, or a folder outside Git. A second clone is a project of its own, even with the same remote.
 - **Stored:** on your computer for 180 days, at most the 2,000 newest.
 - **Default:** on. After an update from 1.1.0, the finished tasks still stored become the first records.
-- **Undo it:** turn off **Settings > Personalization > Keep results of tasks**, which deletes the records of every project. **Settings > Event log > Delete…** deletes those of the open one.
+- **Undo it:** turn off **Keep results of tasks** in Settings, which deletes the records of every project. **History > Event log > Delete…** deletes those of the open one.
 
 ## What you prefer
 
@@ -56,7 +56,7 @@ Heldout keeps one record for each agent that worked on a task: its kind, prompt,
 
 All models share the notes, whichever client you chat with.
 
-- **Trigger:** you add one under **Settings > Personalization**, save a suggestion or write a [file](#notes-are-files). The Orchestrator can save one too.
+- **Trigger:** you add one under **Personalization**, save a suggestion or write a [file](#notes-are-files). The Orchestrator can save one too.
 - **Changes:** notes reach a model in three ways, and then its provider gets them.
   - As you type, Heldout offers up to three that match, about 300 tokens. Only the ones you tick are sent. Editing a waiting message drops its notes.
   - If it had none to offer while you typed, for example because you sent at once, the first message of a chat takes the matching ones along. The limit counts everything that is added. They are marked as notes and not as your instructions, and a line in the chat names them. In a terminal, only notes for any message go along.
@@ -104,7 +104,7 @@ Use pnpm instead of npm.
 
 - **Trigger:** you state the same lasting choice on two different days, such as "use pnpm, not npm", and on more days than you say otherwise. Questions, passing requests ("for now") and sentences about permissions or secrets don't count.
 - **Changes:** Heldout suggests a note and shows your quotes. Nothing uses it until you choose **Save as note**.
-- **Stored:** up to 200 sentences per workspace on your computer, plus daily counts of note use for four weeks.
+- **Stored:** up to 200 sentences per project on your computer, plus daily counts of note use for four weeks.
 - **Default:** off. Turn on **Learn from my corrections**.
 - **See it:** **Personalization**, under **Suggestions** and **Heard, but not suggested**.
 - **Undo it:** **Never suggest**, **Forget** or **Reset**. Turning it off stops collection and clears the counts.

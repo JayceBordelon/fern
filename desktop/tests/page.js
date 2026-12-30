@@ -2,7 +2,8 @@
 // build-fixture.py --self-test.
 localStorage.clear();
 const {invoke}=window.__TAURI__.core;
-const all=(selector,root=document)=>[...root.querySelectorAll(selector)];
+// Nothing is in a root that is not on the page yet.
+const all=(selector,root=document)=>root?[...root.querySelectorAll(selector)]:[];
 const one=selector=>document.querySelector(selector);
 const text=selector=>one(selector)?.textContent??"";
 const button=(name,root=document)=>all("button",root).find(node=>(node.getAttribute("aria-label")??node.textContent)===name&&!node.disabled);
@@ -98,7 +99,25 @@ async function suite(){
   if(!letters)throw Error("no message of the agent to the Orchestrator");
   await until("line with the finished agent",()=>text(".settled").includes("1 agent finished"));
   await click("Fix the greeting",()=>one(".settled"));
-  await until("report of the agent",()=>!!button("View changes",one(".report")??undefined));
+  await until("report of the agent",()=>!!button("View changes",one(".report")));
+
+  // The screens leave the chat and the message in it as they are.
+  const draft="A draft that stays";
+  const back=async from=>{
+    press("Escape");
+    await until("chat after "+from,()=>!one(".screen")&&field()?.value===draft);
+  };
+  fill(field(),draft,"input");
+  await click("Settings");
+  for(const [tab,content] of [["Settings",/Stop Heldout/],["Personalization",/Notes/],["History",/[1-9]\d* events/],["Connections",/Codex/]]){
+    await click(tab,()=>one(".tabs"));
+    await until(tab,()=>text(".sheet h1")===tab&&content.test(text(".sheet"))&&!text(".sheet").includes("Loading…"));
+  }
+  await back("the screens");
+  await click("View changes",()=>one(".report"));
+  await until("change of the agent",()=>all(".hunk-line[data-change]").some(node=>node.textContent.includes("Good morning, Ada")));
+  await back("the change");
+  fill(field(),"","input");
 
   if(!await invoke("fixture_end_daemon"))throw Error("no daemon to end");
   await until("lost connection",()=>document.body.textContent.includes(lost));

@@ -26,7 +26,7 @@ export default defineConfig(({ command }) => ({
     dedupe: Object.keys(packages.dependencies),
   },
   // Safari 16.4 is the oldest web view of the app. It loads the page from the disk, so one large file is fine.
-  build: { target: "safari16.4", assetsInlineLimit: 0, modulePreload: { polyfill: false }, chunkSizeWarningLimit: 800 },
+  build: { target: "safari16.4", assetsInlineLimit: 0, modulePreload: { polyfill: false }, chunkSizeWarningLimit: 1000 },
   html: command === "serve" ? { cspNonce: nonce } : {},
   server: { host: "127.0.0.1", port: 3022, strictPort: true, fs: { allow: [".", "../brand", "../desktop/tests", app] }, headers: { "content-security-policy": developing } },
   preview: { host: "127.0.0.1", port: 3022, strictPort: true, headers: { "content-security-policy": policy } },

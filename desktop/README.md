@@ -64,12 +64,12 @@ The script stages both executables, a desktop entry and an icon in `desktop/dist
                          ┌────────────┼────────────┐
                    src/window    src/palette   src/screens
                    the chat and  Search        what opens over the chat,
-                   the agents                  such as Settings
+                   the agents                  and beside it
 ```
 
 - A component reads a store with `useStore`, which renders it again only when that store changes. A streaming answer has a store of its own, so the conversation around it stays as it is.
-- A screen in `list` of `src/screens/screens.ts` has an entry in Search and its keys. `src/screens/Screens.tsx` draws the one that is open.
-- `src/screens/SignIn.tsx` stands in the place of the chat while `signedIn` of `src/state/app.ts` is false.
+- `src/state/screens.ts` knows which screen is open, and `src/screens/Stage.tsx` draws it. Each screen has a folder there.
+- `src/state/account.ts` knows who is signed in. `src/screens/welcome` draws the first start and the sign-in in the place of the message box.
 - [The rules](../heldout-app/STANDARDS.md) say how the code is written, and [the preview](../heldout-app/README.md) plays scripted chats in the same window without Rust.
 
 | Task | Command, from the repository root |
@@ -77,7 +77,6 @@ The script stages both executables, a desktop entry and an icon in `desktop/dist
 | Develop with hot reload | `./desktop/scripts/dev.sh`, whose options go to the app |
 | Check its types, build, rules and tests, and those of the preview | `./scripts/ci desktop-page` |
 | Run it in the real shell with stand-in clients | [The automated run](tests/chat-evaluation.md#automated-run) |
-| Build an app with the page before it, `desktop/ui` | `FERN_DESKTOP_UI=old ./desktop/scripts/build-macos.sh`, or `build-linux.sh` |
 
 - `dev.sh` starts the engine it built, which would share the folder and the ports of an installed Fern. Set `FERN_HOME`, `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to keep them apart.
 - In development Vite sends the content security policy of `tauri.conf.json` plus what reloading needs. No build contains it.

@@ -119,13 +119,3 @@ CLI = [
 ]
 # None yet for the app. Its rules are in the engine.
 DESKTOP = []
-UI = [
- (51, "bursts of text keep only the latest speed", "desktop/ui/stream.js", "row.rate = Math.max(row.rate, row.text.length / (row.until - row.last));", "row.rate = row.text.length / (row.until - row.last);", "stream"),
- (52, "a trailing joiner is shown at once", "desktop/ui/stream.js", 'if (!finish && segment.endsWith("\\u200d")', 'if (false && segment.endsWith("\\u200d")', "stream"),
- (53, "large bursts are not grouped", "desktop/ui/flights.js", "if (messages.length <= individual) return messages", "return messages", "frond tree-motion tree-layout"),
- (54, "rejected messages still travel", "desktop/ui/flights.js", "if (!rejected) return true", "return true", "frond tree-motion tree-layout"),
- (58, "code spans have no limit", "desktop/ui/highlight.js", "spanLimit = 8000", "spanLimit = 8e9", "highlight markdown viewer viewer-layout"),
- (59, "message history has no limit", "desktop/ui/crew.js", "MAX_HISTORY=60", "MAX_HISTORY=6e9", "crew live-state tree"),
- (62, "tree rows are 4 pixels taller", "desktop/ui/tree.css", ".node {", ".node { margin-bottom:4px;", "tree-layout tree-motion frond tree"),
- (63, "a palette color loses its contrast", "cli/assets/palette.json", '"hex": "#a4a7a4"', '"hex": "#404240"', "theme palette connections followups images dock"),
-]

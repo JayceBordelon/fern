@@ -100,7 +100,7 @@ function setup() {
     code_files: () => groups.map((group) => ({ ...group })),
     view_reveal: () => null,
     view_load: async ({ request: { path, agent } }: { request: ViewRequest }) => {
-      if (!files.has(path!)) throw "File removed or outside this workspace."
+      if (!files.has(path!)) throw "File removed or outside this project."
       return { path, agent: agent || "lead", reveal: true, ...(await files.get(path!)) }
     },
   })

@@ -1,8 +1,5 @@
-//! What follows `fern` on the command line. The app reads its own launches with the same parser.
+//! What follows `fern` on the command line.
 use anyhow::{Context, Result, bail, ensure};
-
-/// The commands that the terminal of the app opens by name.
-pub const TERMINAL: [&str; 6] = ["pref", "status", "failures", "logout", "stop", "help"];
 
 // Flags that take no value. Other supported options take the next argument.
 const BOOLEAN: [&str; 9] = [

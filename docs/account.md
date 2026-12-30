@@ -11,11 +11,12 @@ You sign in with Google to use Heldout. Online, Heldout keeps your email address
 2. Sign in with Google in your browser. You have five minutes.
 3. Go back to Heldout once the page says you're signed in.
 
+- Until you do, the first start fills the window. If there are chats already, the sign-in takes only the place of the message box.
 - **Needs a sign-in:** starting a chat, a command with `!` or a task.
-- **Works without:** reading your conversation, Personalization, the Event log and its export, `fern status` and `fern stop`.
+- **Works without:** reading your conversation, Personalization, History and its export, `fern status` and `fern stop`.
 - **Offline:** a saved sign-in works for as long as you like. About once a day Heldout asks the server whether it still holds. No answer changes nothing.
 - **Asks again** only after you sign out, or when the server says that the sign-in was revoked or the account deleted. Agents that already work finish either way. A message that still waits stays, and you resume it after the next sign-in.
-- **Sign out** is under **Settings > Advanced**, or run `fern logout`.
+- **Sign out** is under **Settings > Account**, or run `fern logout`.
 - A sign-in from version 1.1.0 stays valid.
 - If an older daemon refuses the sign-in, let agents finish, stop Heldout and try again.
 
@@ -58,12 +59,12 @@ Heldout has no server for anything else, so your conversation, Event log, result
 | Finished task briefs and results, with their criteria and grades | 30 days, longer while a queued task depends on them |
 | [Results of tasks](learning.md#results-of-tasks): prompt, model, tokens, cost, how it ended and which areas failed | 180 days, at most the 2,000 newest, or until you turn this off |
 | [Failure records](learning.md#when-a-task-goes-wrong): model, kind of task, cause, fault and time, never message text | 14 days by default, longer until a plan limit resets |
-| Event log, searchable and exportable in **Settings > Event log** | 30 days |
+| Event log, searchable and exportable in **History > Event log** | 30 days |
 | File changes (relative paths and times) | 1 day |
 | Telemetry events | 1 day, longer for what resumes an agent while its session is open or has open tasks |
 | [Saved notes](learning.md#notes-are-files), one file each | Until you delete or reset them |
 | Notes from before they were files, as a backup in `fern.db` | Until you reset them |
-| [Corrections](learning.md#suggestions-from-your-corrections) | Until you forget or reset them, at most the 200 newest per workspace |
+| [Corrections](learning.md#suggestions-from-your-corrections) | Until you forget or reset them, at most the 200 newest per project |
 | A damaged database that Heldout [set aside](config.md#where-things-live) | 30 days |
 | Your sign-in: email address and the token that renews it, readable only by you | Until you sign out |
 | One-line status updates | Not stored |

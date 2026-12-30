@@ -62,4 +62,4 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 | `handoff-brief.txt` | To the other client, for one approved call | `handoff.rs` |
 | `handoff-acknowledged.txt` | As the next step after the Orchestrator asks | `handoff.rs` |
 | `handoff-declined.txt` | To the other client when you decline | `handoff/session.rs` |
-| `handoff-report-declined.txt`, `handoff-report-reply.txt` | To the Orchestrator: your decline, or the client's reply | `desktop/src-tauri/src/chat.rs`, `desktop/ui/handoff.js` |
+| `handoff-report-declined.txt`, `handoff-report-reply.txt` | To the Orchestrator: your decline, or the client's reply | `desktop/src-tauri/src/chat.rs`, `desktop/app/src/state/handoffs.ts` |

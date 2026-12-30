@@ -1,11 +1,14 @@
 // The daemon behind the window of the preview. It is the scripted one of the app's tests, on the time of the playback. What the
 // Orchestrator and the agents do comes from the scripts in `chats/`.
-import type { Bridge, Command, Commands, Events } from "@app/bridge/bridge"
+import { failure, type Bridge, type Command, type Commands, type Events } from "@app/bridge/bridge"
 import type { Model, SessionBody } from "@app/bridge/data"
 import { Daemon } from "../../../desktop/tests/session-daemon.js"
 import { fresh } from "./chats/fresh"
 import { Job } from "./job"
 import { Playback } from "./playback"
+
+// What the shell says instead of the scripted daemon.
+export type Answers = { [Name in Command]?: (args: Commands[Name]["args"]) => Commands[Name]["result"] | Promise<Commands[Name]["result"]> }
 
 // A chat with its script.
 export interface Chat {
@@ -32,6 +35,7 @@ const stored = (chat: Chat, days: number) => {
 export class Host extends Daemon implements Bridge {
   readonly pace = 30
   job: Job
+  answers: Answers = {}
   // When the preview began, seen from the daemon.
   private readonly began: number
   private readonly handlers = new Map<string, (payload: never) => void>()
@@ -83,8 +87,13 @@ export class Host extends Daemon implements Bridge {
 
   override async invoke<Name extends Command>(name: Name, ...args: unknown[]): Promise<Commands[Name]["result"]> {
     if (name === "chat_info") return { models, workspace: null, problem: null, handoff: { declined: "", reply: "" } } as Commands[Name]["result"]
-    // oxlint-disable-next-line typescript/no-unsafe-return -- The scripted daemon is plain JavaScript, and it answers like the real one.
-    return super.invoke(name, args[0])
+    const answer = this.answers[name]
+    try {
+      // oxlint-disable-next-line typescript/no-unsafe-return, typescript/no-unsafe-type-assertion -- The scripted daemon is plain JavaScript, and it answers like the real one.
+      return await (answer ? answer(args[0] as Commands[Name]["args"]) : super.invoke(name, args[0]))
+    } catch (reason) {
+      throw failure(reason)
+    }
   }
 
   async listen<Name extends keyof Events>(name: Name, handle: (payload: Events[Name]) => void) {

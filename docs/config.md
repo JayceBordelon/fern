@@ -86,7 +86,7 @@ Queued tasks wait while space, slots or starts run out, and show why.
 
 ## Command line
 
-The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` in the Mac app). **Settings > Advanced** already covers status, failures, signing out and shutdown.
+The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` in the Mac app). [The window](app.md#settings) already covers status, failures, signing out and shutdown.
 
 | Command | What it does |
 |---|---|

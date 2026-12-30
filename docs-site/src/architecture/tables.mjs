@@ -43,11 +43,11 @@ export const tables = [
   {title: "Source files", columns: ["Part", "Files", "Start at"], below: [
     "Checked against the code on 29 December 2026.",
   ], parts: [
-    {folder: "desktop/ui", rows: [
-      ["Agent tree", "`tree.js` `outline.js` `flights.js`", "`createTree` `outline` `createFlights`"],
-      ["Conversation", "`timeline.js` `stream.js`", "`Timeline` `Stream`"],
-      ["User questions", "`questions.js`", "`createQuestions`"],
-      ["Viewer", "`viewer.js` `viewer.*.js`", "`createViewer`"],
+    {folder: "desktop/app/src", rows: [
+      ["Agent tree", "`lib/tree.ts` `lib/outline.ts` `lib/flights.ts`", "`grow` `outline` `Flights`"],
+      ["Conversation", "`state/conversation.ts` `lib/stream.ts`", "`Conversation` `Stream`"],
+      ["User questions", "`state/questions.ts`", "`Questions`"],
+      ["Viewer", "`state/viewer.ts` `screens/viewer`", "`Viewer`"],
     ]},
     {folder: "desktop/src-tauri/src", rows: [
       ["Session client", "`session.rs`", "`session_open` `session`"],

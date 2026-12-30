@@ -51,3 +51,15 @@ fn clean_up() {
     let _ = std::process::Command::new(fern).args(["daemon", "stop"]).status();
     let _ = std::fs::remove_dir_all(std::env::var_os(HOME).unwrap());
 }
+
+/// Ends the daemon under the page. The app starts it again, unlike after `fern daemon stop`.
+#[tauri::command(async)]
+fn fixture_end_daemon() -> bool {
+    let engine = std::env::current_exe().unwrap().with_file_name("fern");
+    let own = format!("{} daemon", engine.display());
+    let list = std::process::Command::new("ps").args(["-ww", "-axo", "pid=,args="]).output().unwrap().stdout;
+    let list = String::from_utf8(list).unwrap();
+    let Some(row) = list.lines().find(|row| row.ends_with(&own)) else { return false };
+    let pid = row.split_whitespace().next().unwrap();
+    std::process::Command::new("kill").arg(pid).status().unwrap().success()
+}

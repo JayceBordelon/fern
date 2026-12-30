@@ -38,6 +38,7 @@ What the code of the window keeps to, in `desktop/app/src/{window,parts,palette,
 
 | Rule | Checked by |
 |---|---|
+| What comes from a file runs nothing and loads nothing. A page stands in [a frame with an empty sandbox](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe#sandbox), and a drawing is an image | Test |
 | TypeScript is [strict](https://www.typescriptlang.org/tsconfig/#strict) | Compiler |
 | No `any`, no `!`, and no [assertion](https://typescript-eslint.io/rules/no-unsafe-type-assertion/) without a reason | Linter |
 | Whoever starts a promise [handles its end](https://typescript-eslint.io/rules/no-floating-promises/), also a bad one | Linter |

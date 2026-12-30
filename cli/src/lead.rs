@@ -258,7 +258,7 @@ fn no_login(account: &Value) -> bool {
 }
 
 /// An error of the harness code as a sentence for the chat.
-fn sentence(error: &anyhow::Error) -> String {
+pub(crate) fn sentence(error: &anyhow::Error) -> String {
     let error = error.to_string();
     let mut message = error.trim_start_matches("fern: ").to_owned();
     if let Some(first) = message.get_mut(..1) {
