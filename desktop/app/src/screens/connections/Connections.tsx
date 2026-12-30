@@ -57,7 +57,7 @@ function ClientGroup({ harness, servers, client: { signIn, limits, checking }, o
       </>
     }>
       {signIn && <Account harness={harness} name={name} signIn={signIn} />}
-      {signIn?.state === "signed-in" && limits.length > 0 && <Row label="Plan limits" note={<span className="limits">{limits.map((limit) => <Used key={limit.window} limit={limit} />)}</span>} />}
+      {signIn?.state === "signed-in" && limits.length > 0 && <Row label="Plan limits" note={<span className="limits" data-pools={limits.some(({ pool }) => pool) || undefined}>{limits.map((limit) => <Used key={(limit.pool ?? "") + limit.window} limit={limit} />)}</span>} />}
       {signIn?.state !== "missing" && <Servers servers={servers} />}
       {[...notices, ...(signIn?.state === "missing" ? [] : hints)].map((text) => <p key={text} className="quiet client-hint"><Ticks text={text} /></p>)}
     </Group>
@@ -80,11 +80,11 @@ const Command = ({ before, text }: { before: string; text: string }) => <>{befor
 
 const windows: Record<PlanLimit["window"], string> = { "5h": "5 hours", week: "Week" }
 
-function Used({ limit: { window, used, resetsAt } }: { limit: PlanLimit }) {
+function Used({ limit: { pool, window, used, resetsAt } }: { limit: PlanLimit }) {
   const share = Math.round(used), resets = resetsAt ? "resets " + new Date(resetsAt).toLocaleString("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : ""
   return (
     <Meter.Root className="limit" value={share} getAriaValueText={() => `${share}% used`}>
-      <Meter.Label className="limit-name">{windows[window]}</Meter.Label>
+      <Meter.Label className="limit-name">{pool && pool + " · "}{windows[window]}</Meter.Label>
       <Meter.Track className="limit-track"><Meter.Indicator className="limit-used" /></Meter.Track>
       <span className="number">{share >= 100 ? "used up" : share + "% used"}</span>
       <span className="limit-resets number">{resets}</span>

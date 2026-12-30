@@ -451,13 +451,15 @@ export interface AgentFailures {
 }
 
 export type ClientSignIn =
-  | { state: "signed-in"; who: string; plan?: string | null }
+  | { state: "signed-in"; who?: string | null; plan?: string | null }
   | { state: "signed-out" }
   | { state: "missing" }
   // It gave no answer. The reason is one sentence.
   | { state: "failed"; reason: string }
 
 export interface PlanLimit {
+  // Antigravity counts its own models apart from the others.
+  pool?: string | null
   window: "5h" | "week"
   // In percent.
   used: number
