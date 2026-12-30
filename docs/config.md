@@ -14,9 +14,9 @@ config folder
 ├── session.json            your sign-in, private
 └── session.lock            locked while the sign-in changes
 state folder
-├── heldout.db                 conversation, tasks and their results,
+├── heldout.db              conversation, tasks and their results,
 │                           messages, Event log, corrections
-├── heldout.db.broken-<n>      a damaged database, moved aside
+├── heldout.db.broken-<n>   a damaged database, moved aside
 ├── daemon.lock             locked by the running daemon
 ├── daemon.log              daemon log
 ├── stopped                 written by `heldout stop`, gone once
@@ -109,6 +109,6 @@ The app bundles the `heldout` command (`bin/heldout` on Linux, `Contents/MacOS/h
 - In an agent's shell, `heldout tasks` leaves out the criteria, and `heldout files`, `heldout history` and `heldout memory list` or `recall` are refused.
 - Set `HELDOUT_DESKTOP_BIN` to pick which app build `heldout desktop` opens. On macOS, point it at the binary inside the app bundle. Otherwise Heldout looks beside `heldout`, then on `PATH`.
 - Set `HELDOUT_HTTP_PORT` and `HELDOUT_OTLP_PORT` to move the browser callback and telemetry ports from 4319 and 4318. Another `HELDOUT_HOME` alone keeps the ports.
-- `heldout stop` stops only the daemon of its own `HELDOUT_HOME`. If another one has the port, it says so and exits with an error. Use the matching older CLI to stop a daemon that predates the private API.
+- `heldout stop` stops only the daemon of its own `HELDOUT_HOME`. If another one has the port, it says so and exits with an error.
 - Set `HELDOUT_CLAUDE_CHANNEL=1` before a terminal Claude Code session to have agent messages pushed to it.
 - Don't move `heldout.db` while Heldout runs, and use the same `HELDOUT_HOME` for every client.

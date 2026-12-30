@@ -1,8 +1,8 @@
 begin;
 select plan(10);
 
-select hasnt_schema('heldout', 'nothing of the hosted store is left');
-select is_empty($$select jobname from cron.job where jobname like 'heldout%'$$, 'its daily job is gone');
+select hasnt_schema('fern', 'nothing of the hosted store is left');
+select is_empty($$select jobname from cron.job where jobname like 'fern%'$$, 'its daily job is gone');
 
 -- Auth writes with its own role, which this test may not take. The function runs as its owner, so the role does not matter.
 select is_definer('email_only', 'keep', array[]::name[], 'the function runs as its owner');
