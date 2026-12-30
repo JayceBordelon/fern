@@ -50,7 +50,6 @@ export async function setupConsole(chat) {
     const warning={stop:"This stops the daemon, the Orchestrator and all agents.",logout:"This signs you out of Fern."}[mode.value];
     $("launch-warning").hidden=!warning;
     $("launch-warning").textContent=warning||"";
-    $("sign-in-note").hidden=mode.value!=="login";
     $("run").className=warning?"danger":"positive";
     $("run").textContent=(warning?"Confirm · ":"")+mode.selectedOptions[0].text;
     confirmed=false;

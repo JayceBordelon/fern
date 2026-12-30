@@ -64,19 +64,6 @@ pub enum Unfinished {
     Failed,
 }
 
-impl Unfinished {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Cancelled => "cancelled",
-            Self::TimedOut => "timed_out",
-            Self::Offline => "offline",
-            Self::Busy => "busy",
-            Self::Browser => "browser",
-            Self::Failed => "failed",
-        }
-    }
-}
-
 impl fmt::Display for Unfinished {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -508,10 +495,9 @@ fn parse_arrival(line: &str) -> Result<String> {
     }
 }
 
-/// Signs in with Google in the browser. Dropping it cancels the sign-in. What went wrong is an
-/// [`Unfinished`], if it was not this computer.
+/// Signs in with Google in the browser, which needs the daemon for the way back. Dropping it cancels
+/// the sign-in. What went wrong is an [`Unfinished`], if it was not this computer.
 pub async fn sign_in(open: impl AsyncFn(&Url) -> Result<()>) -> Result<Session> {
-    crate::ensure_daemon().await?;
     sign_in_at(SUPABASE_URL, crate::daemon_url(), open).await
 }
 
@@ -566,6 +552,7 @@ pub async fn signed_in() -> Result<(Session, bool)> {
     if !std::io::stdin().is_terminal() {
         bail!("fern: sign in first. Run fern login in an interactive terminal.");
     }
+    crate::ensure_daemon().await?;
     let session = sign_in(async |url: &Url| {
         println!("\n  fern sign in\n");
         println!("  {SIGN_IN_NOTICE}\n  Privacy: {PRIVACY_URL}\n");

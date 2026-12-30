@@ -93,7 +93,7 @@ export const scenes = {
   async editing() {
     named("Cancel",document.querySelector(".memory-question")).click()
     named("Edit",$("learning")).click()
-    $("mode").value = "login"
+    $("mode").value = "logout"
     $("mode").dispatchEvent(new Event("change",{bubbles:true}))
     $("dock-icon").disabled = true
     // The state a required choice leaves behind.
@@ -337,6 +337,25 @@ export const scenes = {
     document.querySelector(".viewer-document").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))
     document.dispatchEvent(new CustomEvent("fern-view",{detail:{run,agent:"w1",path:"docs/map.png",from:"lead"}}))
     await until(() => document.querySelector(".viewer-accept")?.checkVisibility())
+  },
+  async signedOut() {
+    dismiss()
+    daemon.signedOut = true
+    dispatchEvent(new Event("focus"))
+    await until(() => $("sign-in-go").checkVisibility())
+  },
+  async signingIn() {
+    $("sign-in-go").click()
+    await until(() => $("sign-in-cancel").checkVisibility())
+  },
+  async signInFailed() {
+    $("sign-in-cancel").click()
+    await until(() => named("Try again",$("sign-in")))
+  },
+  async signedIn() {
+    $("sign-in-go").click()
+    daemon.arrive()
+    await until(() => $("composer").checkVisibility())
   },
   console() {
     document.querySelector(".viewer-bar [aria-label='Close viewer']").click()

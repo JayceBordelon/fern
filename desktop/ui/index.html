@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="./recall.css">
   <link rel="stylesheet" href="./images.css">
   <link rel="stylesheet" href="./history.css">
+  <link rel="stylesheet" href="./sign-in.css">
   <script type="module" src="./picker.js"></script>
   <script type="module" src="./app.js"></script>
   <script type="module" src="./chat.js"></script>
@@ -93,7 +94,7 @@
           <path class="leaf" d="M9 12.5Q7 8.3 2.7 10.5 4.9 14.7 9 12.5ZM9 12.5Q12.1 15.6 15.3 12.5 12.1 9.4 9 12.5ZM9 16.6Q7.5 12.9 3.9 14.5 5.4 18.2 9 16.6ZM9 20.3Q7.9 17.2 4.9 18.5 6 21.6 9 20.3Z"/>
           <circle class="bud" cx="15" cy="8.3" r="1.75"/>
         </svg>
-        <h2>What are we working on?</h2>
+        <h2 id="welcome-title">What are we working on?</h2>
       </div>
       <button id="latest" hidden aria-label="Jump to latest message" title="Jump to latest message">
         <svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
@@ -114,6 +115,13 @@
         <textarea id="message" aria-label="Message Fern" aria-description="Enter to send. Shift Enter for a new line. Escape stops a response. Drop or paste images." placeholder="How can I help?" rows="1" maxlength="131072" aria-autocomplete="list" aria-controls="commands"></textarea>
         <div id="shell-hint" role="status"></div>
       </form>
+      <section id="sign-in" aria-label="Sign in" aria-busy="false" hidden>
+        <p>Fern needs your Google account to start chats and tasks.</p>
+        <p role="status"></p>
+        <button type="button" class="positive" id="sign-in-go">Continue with Google</button>
+        <button type="button" id="sign-in-cancel" hidden>Cancel</button>
+        <small>Google sends Fern your email address. For people of 16 or older. <button type="button" role="link" data-page="privacy">Privacy</button></small>
+      </section>
       <p id="translated" hidden><span>This is the Intel version of Fern.</span> <button type="button">Get the one for Apple silicon</button></p>
     </div>
     <dialog id="erase-history" aria-labelledby="erase-title">
@@ -187,7 +195,6 @@
           <option value="pref">Preferences</option>
           <option value="status">Status & accounts</option>
           <option value="failures">Failure history</option>
-          <option value="login">Sign in</option>
           <option value="logout">Sign out</option>
           <option value="stop">Stop Fern and all agents</option>
           <option value="help">Command help</option>
@@ -195,7 +202,6 @@
         <div id="agy-hint" hidden><button type="button" id="agent-view">Open Agent View</button>
           <p>Browse Antigravity conversations and approvals. Ask Antigravity to list this run’s Fern tasks with Fern’s task_list.</p></div>
         <p id="launch-warning" hidden></p>
-        <p id="sign-in-note" hidden>Google sends Fern your email, name and picture. For people of 16 or older. <button type="button" role="link" data-page="privacy">Privacy</button></p>
         <button id="run" class="positive"></button>
       </form>
       </details>

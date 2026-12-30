@@ -36,7 +36,7 @@ fn sign_in_pages_point_to_the_app_and_stay_self_contained() {
         );
         assert!(!terminal.is_match(html), "{name} mentions a terminal");
     }
-    assert!(error.contains("Settings, Advanced, Sign in."));
+    assert!(error.contains("Go back to Fern and try again."));
     // The words stay few.
     let words = |html: &str, from: &str| {
         let start = html.find(from).unwrap();

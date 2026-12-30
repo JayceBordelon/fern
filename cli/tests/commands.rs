@@ -503,7 +503,8 @@ fn every_action_of_the_apps_terminal_starts_with_the_daemon_it_needs() {
     check(&home, rows);
     assert!(TcpStream::connect(("127.0.0.1", home.ports[0])).is_err());
     let mut tried: Vec<_> = rows.iter().map(|row| row.1[0]).collect();
-    let mut offered = fern::args::TERMINAL.to_vec();
+    // The window signs in on its own.
+    let mut offered = [&fern::args::TERMINAL[..], &["login"]].concat();
     tried.sort_unstable();
     offered.sort_unstable();
     assert_eq!(tried, offered);

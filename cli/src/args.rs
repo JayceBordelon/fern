@@ -2,9 +2,7 @@
 use anyhow::{Context, Result, bail, ensure};
 
 /// The commands that the terminal of the app opens by name.
-pub const TERMINAL: [&str; 7] = [
-    "pref", "status", "failures", "login", "logout", "stop", "help",
-];
+pub const TERMINAL: [&str; 6] = ["pref", "status", "failures", "logout", "stop", "help"];
 
 // Flags that take no value. Other supported options take the next argument.
 const BOOLEAN: [&str; 9] = [

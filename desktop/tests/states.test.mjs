@@ -185,22 +185,17 @@ if (process.env.NODE_TEST_CONTEXT) describe("Interaction states",{concurrency:4}
     assert.deepEqual(dialog,{total:dialog.total,missed:[],outside:[],repeated:0,backwards:0})
   })
 
-  test("Settings says what Google sends before a sign-in and opens Privacy and Terms",options,async t => {
+  test("Settings opens Privacy and Terms",options,async t => {
     const {evaluate} = await desktop(t,1440,900)
     await evaluate(`{
       const {core} = window.__TAURI__, invoke = core.invoke
       window.pages = []
       core.invoke = async (name,args) => name !== "open_page" ? invoke(name,args) :
-        window.pages.push(args.page) > 2 ? Promise.reject("no browser") : null
+        window.pages.push(args.page) > 1 ? Promise.reject("no browser") : null
       $("settings").click()
-      $("advanced").open = true
     }`)
-    const note = mode => evaluate(`$("mode").value = "${mode}"; $("mode").dispatchEvent(new Event("change",{bubbles:true}));
-      $("sign-in-note").checkVisibility() && $("sign-in-note").textContent`)
-    assert.equal(await note("status"),false)
-    assert.equal(await note("login"),"Google sends Fern your email, name and picture. For people of 16 or older. Privacy")
     await evaluate('document.querySelectorAll("#preferences [data-page]").forEach(node => node.click()); frame()')
-    assert.deepEqual(await evaluate("pages"),["privacy","privacy","terms"])
+    assert.deepEqual(await evaluate("pages"),["privacy","terms"])
     assert.equal(await evaluate('$("page-error").textContent'),"Your browser did not open. Go to fern-agent.com/terms.")
   })
 

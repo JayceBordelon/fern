@@ -81,6 +81,7 @@ export class Daemon {
   }
   unreadable() { this.store({type:"note",text:"fern.db was damaged, so the daemon created a new one. The earlier conversation, tasks, memories and Event log are in /work/you/Library/Application Support/fern/fern.db.broken-1. Fern deletes that file after 30 days."}) }
   foreign() { this.trouble = {message:"The daemon could not read the session stored in fern.db. It stays there, and a newer version of Fern may be able to read it. /restart opens an empty session. The old one then stays in fern.db for 30 more days.",offer:["restart"]} }
+  outside() { this.signedOut = true }
   finished() {
     this.past()
     this.past([{type:"turn",id:"t3",text:"Yes, up to 1 s is fine."},
@@ -398,6 +399,12 @@ export class Daemon {
       if (this.refuse.open) throw this.refuse.open
       return void (this.busy ? this.emit("session-event",{type:"engine_wait"}) : this.show())
     }
+    if (name === "signed_in") return !this.signedOut
+    // `arrive` is what comes back from the browser.
+    if (name === "sign_in") return new Promise((resolve,reject) => {
+      this.arrive = message => message ? reject({message}) : (this.signedOut = false,resolve(null))
+    })
+    if (name === "sign_in_cancel") return void this.arrive("The sign-in was cancelled.")
     if (name === "follow") return void setTimeout(() => this.follow(args.run))
     if (name === "code_files") return this.groups ?? []
     if (name === "local_data") return {}
