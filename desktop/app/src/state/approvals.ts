@@ -36,30 +36,38 @@ export interface Review {
 export interface InquiryState {
   state: "open" | "sending" | "answered" | "closed"
   answers: Answers
-  problem: string
+  // The number of the question on screen.
+  at: number
 }
 
 export class Inquiry {
-  readonly state = new Store<InquiryState>({ state: "open", answers: {}, problem: "" })
+  readonly state = new Store<InquiryState>({ state: "open", answers: {}, at: 0 })
 
   constructor(readonly request: QuestionsRequest, private readonly send: (inquiry: Inquiry, answers: Answers) => Promise<void>) {}
 
-  // `answers` leaves out what the reader has not answered. That is fine when they skip.
-  async submit(answers: Answers, skip: boolean) {
-    const { questions } = this.request
-    if (this.state.get().state !== "open") return
-    if (skip && questions.length === 1) answers = {}
-    if (!skip && questions.some(({ id }) => !answers[id])) {
-      this.state.patch({ problem: "Answer each question or skip." })
-      return
+  // Answers the question on screen, or skips it without a text. After the last one, all answers go out together, without
+  // those that the user skipped.
+  answer(text = "") {
+    const { questions } = this.request, { state, answers: before, at } = this.state.get(), { id = "" } = questions[at] ?? {}
+    if (state !== "open") return
+    const { [id]: _, ...others } = before, answers = text.trim() ? { ...others, [id]: text.trim() } : others
+    if (at + 1 < questions.length) this.state.patch({ answers, at: at + 1 })
+    else {
+      this.state.patch({ state: "sending", answers })
+      void this.send(this, answers)
     }
-    this.state.set({ state: "sending", answers, problem: "" })
-    await this.send(this, answers)
+  }
+
+  back() {
+    const { state, at } = this.state.get()
+    if (state === "open" && at) this.state.patch({ at: at - 1 })
   }
 }
 
 export class Approvals {
   readonly review = new Store<Review | null>(null)
+  // The questions of Claude that wait for an answer.
+  readonly asked = new Store<readonly Inquiry[]>([])
   private entries = new Map<number, Prompt>()
   private single = new Set<string>()
   private inquiries = new Map<number, Inquiry>()
@@ -82,6 +90,7 @@ export class Approvals {
     if (entry.type === "questions" && entry.claude) {
       const inquiry = new Inquiry(entry, this.reply)
       this.inquiries.set(entry.request, inquiry)
+      this.list()
       this.ask(inquiry)
       return
     }
@@ -93,7 +102,7 @@ export class Approvals {
   // says whether ours counted.
   remove(request: number) {
     const inquiry = this.inquiries.get(request)
-    this.inquiries.delete(request)
+    if (this.inquiries.delete(request)) this.list()
     if (inquiry?.state.get().state === "open") inquiry.state.patch({ state: "closed" })
     if (this.entries.delete(request)) this.show()
   }
@@ -103,6 +112,10 @@ export class Approvals {
     this.entries.clear()
     this.single.clear()
     this.show()
+  }
+
+  private list() {
+    this.asked.set([...this.inquiries.values()])
   }
 
   private reply = async (inquiry: Inquiry, answers: Answers) => {
@@ -121,6 +134,7 @@ export class Approvals {
     inquiry.state.patch({ state: "answered" })
     if (!known()) return
     this.inquiries.delete(request)
+    this.list()
     this.changed()
   }
 
@@ -188,6 +202,3 @@ export class Approvals {
     if (failure) this.error(failure)
   }
 }
-
-// The answer to a question with fixed choices. `other` is what the reader wrote instead or as well.
-export const inquiryAnswer = (picked: readonly string[], other = "") => [...picked, other.trim()].filter(Boolean).join(", ")

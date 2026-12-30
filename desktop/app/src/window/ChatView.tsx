@@ -1,86 +1,73 @@
 import { MagnifyingGlassIcon, NotePencilIcon } from "@phosphor-icons/react"
-import { useMemo, useRef, useState } from "react"
-import type { Follower } from "../state/follow"
-import type { Readable } from "../state/store"
-import { useStore } from "../state/use"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { chord } from "../lib/keys"
-import { count } from "../lib/words"
+import { product } from "../product"
 import { BarButton } from "../parts/Button"
 import { useValue } from "../parts/hooks"
-import { all } from "../state/all"
-import { useApp } from "./app"
-import type { Chat } from "../state/chat"
+import type { Follower } from "../state/follow"
+import { folderName } from "../state/session"
+import type { Readable } from "../state/store"
+import { useStore } from "../state/use"
 import { Agents, Tally } from "./Agents"
+import { useApp } from "./app"
 import { Ask } from "./Ask"
 import { Composer } from "./Composer"
 import { Conversation, Newest } from "./Conversation"
+import { FollowUps } from "./FollowUps"
+import { Notices } from "./Notices"
 import { Start } from "./Start"
+import { Status } from "./Status"
 import "./chat.css"
 
 // All there is in the window: the title, the conversation and the message box, and beside them the agents while there are some.
-export function ChatView({ chat }: { chat: Chat }) {
-  const app = useApp(), { title, project } = useStore(chat.head), kept = useStore(app.chats).includes(chat)
-  const busy = useValue(chat.agents.running, ({ length }) => length > 0)
+export function ChatView() {
+  const { session, agents, chats } = useApp(), busy = useValue(agents.running, ({ length }) => length > 0)
+  const run = useValue(session.state, ({ run }) => run ?? ""), kept = useValue(session.state, ({ run, empty }) => !!run && !empty)
+  const folder = useValue(session.state, ({ workspace }) => folderName(workspace) ?? ""), title = useValue(chats.list, (list) => list.find((chat) => chat.run === run)?.title ?? "")
   return (
     <div className="panes" data-agents={busy || undefined}>
-      {busy && <Agents chat={chat} />}
+      {busy && <Agents />}
       <main className="chat">
-        <header className="bar">
-          <span className="logo" role="img" aria-label="Heldout" />
-          <h1 className="strong cut">{title}</h1>{kept && <span className="quiet cut">{project}</span>}
-          <span className="bar-end">
-            <BarButton label="New chat" keys={chord("N")} icon={NotePencilIcon} onClick={app.newChat} />
-            <Search chat={chat} />
-          </span>
-        </header>
-        {busy && <Tally chat={chat} />}
-        {kept ? <Talk chat={chat} /> : <Start chat={chat} />}
+        <Bar title={kept ? title || folder : "New chat"} about={kept && title ? folder : ""} />
+        {busy && <Tally />}
+        {kept ? <Talk key={run} /> : <Start />}
       </main>
     </div>
   )
 }
 
-// Opens Search, and counts the other chats that wait for the user.
-function Search({ chat }: { chat: Chat }) {
-  const app = useApp(), chats = useStore(app.chats)
-  const questions = useMemo(() => all(chats.filter((other) => other !== chat).map((other) => other.questions)), [chats, chat])
-  const waiting = useValue(questions, (lists) => lists.filter(({ length }) => length > 0).length), news = waiting > 0 && count(waiting, "chat needs you", "chats need you")
+// The upper edge of the window. It moves the window where nothing else is.
+export function Bar({ title, about, children }: { title: string; about: string; children?: ReactNode }) {
+  const app = useApp()
   return (
-    <>
-      <span role="status" className="unseen">{news}</span>
-      <BarButton label="Search" name={news ? "Search, " + news : "Search"} keys={chord("K")} icon={MagnifyingGlassIcon} onClick={() => app.palette.set("open")}>
-        {news && <span className="state mono" data-state="asks">{waiting}</span>}
-      </BarButton>
-    </>
+    <header className="bar" data-tauri-drag-region>
+      <span className="logo" role="img" aria-label={product} data-tauri-drag-region />
+      <h1 className="strong cut" data-tauri-drag-region>{title}</h1>{about && <span className="quiet cut" data-tauri-drag-region>{about}</span>}
+      <span className="bar-end">
+        {children}
+        <BarButton label="New chat" keys={chord("N")} icon={NotePencilIcon} onClick={app.newChat} />
+        <BarButton label="Search" keys={chord("K")} icon={MagnifyingGlassIcon} onClick={() => app.search.set("open")} />
+      </span>
+    </header>
   )
 }
 
-function Talk({ chat }: { chat: Chat }) {
-  const [follower, setFollower] = useState<Follower | null>(null), foot = useRef<HTMLDivElement>(null)
-  const asked = useValue(chat.questions, ({ length }) => length > 0)
+function Talk() {
+  const { session, agents } = useApp(), [follower, setFollower] = useState<Follower | null>(null), foot = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    session.sent = () => follower?.follow()
+  }, [session, follower])
   return (
     <>
-      <Conversation chat={chat} foot={foot} onFollower={setFollower} />
+      <Conversation conversation={session.conversation} foot={foot} onFollower={setFollower} />
       <div className="foot" ref={foot}>
         <div className="column">
-          <div className="status mono"><Status chat={chat} />{follower && <Newest follower={follower} />}</div>
-          <Ask chat={chat} />
-          <Composer chat={chat} placeholder={asked ? "Answer or write a message" : "Message the Orchestrator"} onSend={() => follower?.follow()} />
+          <div className="status mono"><Status />{follower && <Newest follower={follower} />}</div>
+          <div className="waiting"><Notices /><FollowUps /><Ask /></div>
+          <Composer />
         </div>
       </div>
-      <News text={chat.agents.news} />
-    </>
-  )
-}
-
-// What the Orchestrator does at this moment, and for how long.
-function Status({ chat }: { chat: Chat }) {
-  const { phase, label, elapsed } = useStore(chat.conversation.status)
-  return (
-    <>
-      {/* Every tool call changes the label, which is too much to hear. */}
-      <span role="status" className="unseen">{phase && "Working"}</span>
-      {phase && <><span className="cut">{label}</span><span className="quiet number">{elapsed}</span></>}
+      <News text={agents.announcement} />
     </>
   )
 }

@@ -1,14 +1,13 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, test } from "vitest"
+import { expect, test } from "vitest"
 import type { AgentMessage, Criterion, FileRow, RosterRow, TaskRow } from "../src/bridge/data"
 import { criterionResult, grade, orderCriteria, revisions } from "../src/lib/rubric"
-import { Agents, describeCause, type AgentRow } from "../src/state/agents"
+import type { Turn } from "../src/lib/work"
+import { Agents } from "../src/state/agents"
 import { Questions } from "../src/state/questions"
 import { handClock } from "./clock"
 import { FakeBridge } from "./page"
 import { agent, event, mail, run, task } from "./roster"
-
-beforeEach(() => localStorage.clear())
 
 async function setup() {
   const { timers, pass } = handClock(), bridge = new FakeBridge(), notes: string[] = [], files: [string, boolean][] = []
@@ -24,11 +23,11 @@ async function setup() {
   const frame = () => frames.splice(0).forEach((act) => act())
   const connect = (status: "live" | "connecting") => bridge.emit("live-connection", { run, status })
   const rows = (...list: RosterRow[]) => list.forEach((row) => bridge.emit("live-row", row))
-  const keys = () => agents.rows.get().map(({ key }) => key)
   return {
-    agents, questions, notes, files, ui, bridge, pass, frame, connect, rows, keys, frames,
+    agents, questions, notes, files, ui, bridge, pass, frame, connect, rows, frames,
     say: (msg: AgentMessage, replay = false) => bridge.emit("live-msg", { run, replay, msg }),
-    row: (key: string) => agents.rows.get().find((row) => row.key === key) as AgentRow,
+    keys: () => agents.running.get().map(({ key }) => key),
+    member: (key: string) => agents.running.get().find((member) => member.key === key)!,
     live(...list: RosterRow[]) {
       rows(...list)
       connect("live")
@@ -37,58 +36,55 @@ async function setup() {
   }
 }
 
-test("An event changes only the rows it touches, once per frame", async () => {
-  const { agents, live, rows, row, frame, frames } = await setup()
-  live(task(1), agent(1), event("w1", "agent_start"), task(2), agent(2))
-  const list = agents.rows.get(), other = row("t2"), totals = agents.totals.get()
+test("An event changes only the members it touches, once per frame", async () => {
+  const { agents, live, rows, member, frame, frames } = await setup()
+  live(task(1), agent(1), event("w1", "agent_start"), task(2, { after: ["t1"], parent_task_id: "t1", created_by: "w1" }), agent(2))
+  expect(member("t2")).toMatchObject({ parent: "t1", after: ["t1"], title: "Task 2" })
+  const other = member("t2"), names = agents.names.get()
   let draws = 0
-  agents.rows.subscribe(() => draws++)
+  agents.running.subscribe(() => draws++)
   rows({ speech: { run_id: run, agent_id: "w1", text: "Reading" } }, { speech: { run_id: run, agent_id: "w1", text: "Testing" } })
   expect(frames).toHaveLength(1)
   frame()
-  expect([draws, row("t1").say, row("t2") === other, agents.totals.get() === totals]).toEqual([1, "Testing", true, true])
-  const drawn = agents.rows.get()
+  expect([draws, member("t1").now, member("t2") === other, agents.names.get() === names]).toEqual([1, "Testing", true, true])
+  const drawn = agents.running.get()
   // The same row again, and a row of another run.
   rows({ speech: { run_id: run, agent_id: "w1", text: "Testing" } }, task(3, { run_id: "r8" }))
   frame()
-  expect([agents.rows.get() === drawn, drawn === list]).toEqual([true, false])
-  expect(totals).toMatchObject({ agents: 2, models: [{ model: "Sonnet 5.6", family: "sonnet", count: 2 }] })
+  expect(agents.running.get() === drawn).toBe(true)
+  rows({ milestone: { run_id: run, agent_id: "w1", done: 3, total: 4, label: "Run the tests" } })
+  frame()
+  expect(member("t1")).toMatchObject({ now: "Run the tests", share: 0.75 })
 })
 
-test("Work that ends keeps its place for a moment, and longer while the reader is there", async () => {
-  const { agents, live, rows, keys, frame, pass, row } = await setup()
-  live(task(1), agent(1), task(2), agent(2))
-  rows(task(1, { state: "done" }))
+test("Agents stay beside the chat until the Orchestrator has taken the last result, and then stand below that reply", async () => {
+  const { agents, live, rows, keys, frame } = await setup(), turn = (from: number, until: number | null, ending: string, own = false): Turn => ({ own, from, until, ending })
+  live(task(1, { created_ms: 100 }), agent(1), task(2, { created_ms: 110 }), agent(2))
+  agents.setTurns([turn(50, 120, "e1", true)], true)
+  rows(task(1, { created_ms: 100, state: "done", finished_ms: 200 }))
   frame()
-  expect([keys().includes("t1"), row("t1").sign]).toEqual([true, "ok"])
-  expect(agents.announcement.get()).toMatch(/^Task 1 · /)
-  agents.locked = (key) => key === "t1"
-  pass(1200)
-  expect(keys()).toContain("t1")
-  agents.locked = () => false
-  agents.show("w1")
-  pass(250)
-  expect([keys().includes("t1"), agents.details.get()!.row.title]).toEqual([true, "Task 1"])
-  agents.close()
-  pass(250)
-  // The message with the result still leaves at its side.
-  expect(keys()).toContain("t1")
-  pass(500)
-  expect(keys()).not.toContain("t1")
-  agents.toggleHistory()
-  expect(keys()).toContain("t1")
+  expect([keys(), agents.announcement.get()]).toEqual([["t1", "t2"], "Task 1: Finished"])
+  rows(task(2, { created_ms: 110, state: "done", finished_ms: 300 }))
+  frame()
+  agents.setTurns([turn(50, 120, "e1", true), turn(210, 220, "e2"), turn(310, null, "")], true)
+  expect(keys()).toEqual(["t1", "t2"])
+  agents.setTurns([turn(50, 120, "e1", true), turn(210, 220, "e2"), turn(310, 330, "e3")], true)
+  expect(keys()).toEqual([])
+  expect([...agents.settled.get()].map(([ending, members]) => [ending, members.map(({ key }) => key)])).toEqual([["e3", ["t1", "t2"]]])
+  // The replies on the way were no end of the work.
+  expect([...agents.took.get()]).toEqual([["e3", 280]])
 })
 
 test("What was finished before the window looked is no news", async () => {
-  const { agents, live, rows, keys, frame, ui, connect } = await setup()
+  const { agents, live, rows, frame, ui, connect } = await setup()
   live(task(1, { state: "done" }), agent(1), task(2), agent(2))
-  expect([keys().includes("t1"), agents.announcement.get()]).toEqual([false, ""])
+  expect(agents.announcement.get()).toBe("")
   // The window was in the background meanwhile.
   ui.hidden = true
   rows(task(2, { state: "done" }))
   ui.hidden = false
   frame()
-  expect([keys().includes("t2"), agents.announcement.get()]).toEqual([false, ""])
+  expect(agents.announcement.get()).toBe("")
   // The daemon restarts, and what happened until then arrives as history.
   connect("connecting")
   rows(task(3), agent(3), task(3, { state: "failed" }))
@@ -96,25 +92,6 @@ test("What was finished before the window looked is no news", async () => {
   connect("live")
   frame()
   expect([ui.reconnected, agents.announcement.get()]).toEqual([1, ""])
-})
-
-test("Branches stay folded over a restart, and a folded one says what it hides", async () => {
-  const first = await setup(), family = [task(1), agent(1), task(2, { parent_task_id: "t1", created_by: "w1" }), agent(2)]
-  first.live(...family)
-  first.agents.toggle(first.row("t1"))
-  expect([first.keys().includes("t2"), first.row("t1")]).toEqual([false, expect.objectContaining({ folded: true, rollup: "1 task · 1 working" })])
-  const { agents, live, keys, row, say, frame } = await setup()
-  live(...family)
-  expect(keys()).not.toContain("t2")
-  // A question for the user opens the branches above it, once.
-  say(mail(5, "w2", "lead", "question", "Which port?", { referred: true }))
-  frame()
-  expect([row("t2").sign, agents.announcement.get()]).toEqual(["ask", expect.stringMatching(/w2 asks · Which port\?$/)])
-  agents.toggle(row("t1"))
-  frame()
-  expect([keys().includes("t2"), row("t1").sign]).toEqual([false, "ask"])
-  agents.toggleAll()
-  expect(keys()).toContain("t2")
 })
 
 test("Messages travel between agents only while someone can see them", async () => {
@@ -132,16 +109,18 @@ test("Messages travel between agents only while someone can see them", async () 
   say(mail(5, "w1", "w2", "note", "Old"), true)
   frame()
   expect(agents.flights.get()).toHaveLength(0)
-  agents.show("w2")
-  expect(agents.details.get()!.messages.map(({ text }) => text)).toEqual(["Old", "Hidden", "Hello"])
+  expect(agents.letters("w2").map(({ from, text }) => from + ": " + text)).toEqual(["Task 1: Old", "Task 1: Hidden", "Task 1: Hello"])
 })
 
 test("An answer quotes the question, and a faster answer says so", async () => {
-  const { questions, live, say, frame, notes, ui } = await setup(), state = questions.state.get
+  const { agents, questions, live, say, frame, notes, ui, member } = await setup(), state = questions.state.get
   live(task(1), agent(1), task(2), agent(2))
   say(mail(5, "w1", "lead", "question", "Which port?\nOr none?", { referred: true }))
   frame()
-  expect(state().open).toMatchObject({ row: { id: "w1" }, question: { seq: 5 } })
+  expect([member("t1").state, agents.announcement.get()]).toEqual(["asks", "Task 1 asks: Which port?\nOr none?"])
+  // The next message answers it right away.
+  expect(state().context).toMatchObject({ row: { id: "w1", title: "Task 1" }, question: { seq: 5 } })
+  questions.clear()
   expect(questions.quote("8080")).toBeNull()
   questions.reply()
   const answer = questions.quote("8080")!
@@ -154,11 +133,12 @@ test("An answer quotes the question, and a faster answer says so", async () => {
   say(mail(7, "lead", "w1", "answer", "8080", { re: 5 }))
   frame()
   expect([notes, state().open]).toEqual([["Orchestrator relayed your answer to w1"], null])
-  // Somebody answers while the user still writes.
+  // A question that comes while the user writes something else waits. Then somebody answers while the user still writes.
+  ui.writing = true
   say(mail(8, "w2", "lead", "question", "Which name?", { referred: true }))
   frame()
+  expect(state()).toMatchObject({ open: { question: { seq: 8 } }, context: null })
   questions.reply()
-  ui.writing = true
   say(mail(9, "w1", "w2", "answer", "Any", { re: 8 }))
   expect(state().context!.late).toBe("w1 answered first")
   questions.quote("Fern")!.accept()
@@ -166,13 +146,11 @@ test("An answer quotes the question, and a faster answer says so", async () => {
 })
 
 test("A file goes on with whether it is news, and only for this run", async () => {
-  const { live, rows, files, agents, bridge } = await setup(), file = (path: string, run_id = run) => ({ file: { path, run_id, agent_id: "w1", seq: 1 } as FileRow })
+  const { live, rows, files } = await setup(), file = (path: string, run_id = run) => ({ file: { path, run_id, agent_id: "w1", seq: 1 } as FileRow })
   rows(file("a"))
   live()
   rows(file("b"), file("c", "r8"))
   expect(files).toEqual([["a", false], ["b", true]])
-  bridge.answers.code_files = () => [{ author: "w2", files: {} }, { author: "w1", files: { a: "M" } }]
-  expect(await agents.changes("w1")).toMatchObject({ files: { a: "M" } })
 })
 
 test("A run that cannot be followed says so, unless another one replaced it", async () => {
@@ -185,13 +163,6 @@ test("A run that cannot be followed says so, unless another one replaced it", as
   await agents.follow("bad")
   expect(agents.connection.get()).toBe("disconnected")
 })
-
-test.each([
-  [[], null], [[{ from: "fern", kind: "note" }], "Fern’s note"], [[{ from: "w1", kind: "question" }], "Coder’s question"],
-  [[{ from: "w1", kind: "done", status: "failed" }], "Coder failed"], [[{ from: "w9", kind: "done" }], "w9 finished"],
-  [[{ from: "w1", kind: "note" }, { from: "w2", kind: "done" }], "2 agent messages"],
-])("A turn says why it started: %o", (cause, text) =>
-  expect(describeCause(cause as never, { w1: { name: "Coder", family: "sonnet" } })?.text ?? null).toBe(text))
 
 const criterion = (id: string, more: Partial<Criterion> = {}) => ({ id, area: "tests", pass: id + " passes.", check: "Run it.", result: null, ...more }) as Criterion
 const graded = (state: string, criteria: Criterion[], rubric = {}, more: Partial<TaskRow> = {}) =>

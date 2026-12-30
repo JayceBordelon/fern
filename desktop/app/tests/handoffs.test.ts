@@ -62,7 +62,7 @@ test("One card at a time follows its handoff from the check to the outcome", asy
   await handoffs.stop()
   expect([sent, handoffs.accepts(1)]).toEqual([[{ request: 1, action: "stop" }], false])
   handoffs.receive(done({ reply: "Sent." }))
-  expect(told[0]).toMatch(/^Handoff update from Fern: Codex ran mail · send once/)
+  expect(told[0]).toMatch(/^Handoff update from Heldout: Codex ran mail · send once/)
   expect(card()).toMatchObject({ waiting: 0, entry: { operation: "archive" } })
   handoffs.receive(done({ client: undefined, status: "not_run", reason: "declined" }, 2))
   // A late event for a finished request brings nothing back.
@@ -74,12 +74,12 @@ test("What a session listed words the card and marks the best client, until the 
   const { handoffs, card } = setup(), both = { driver: "agy", clients: ["codex", "claude"] } as const
   const best = () => card()!.ask!.clients.filter(({ best }) => best).map(({ client }) => client)
   handoffs.receive(ask(1, { ...both, clients: [...both.clients] }))
-  expect([best(), card()!.ask!.scope]).toEqual([[], expect.stringMatching(/^Fern first checks that the client lists this tool/)])
+  expect([best(), card()!.ask!.scope]).toEqual([[], expect.stringMatching(/^Heldout first checks that the client lists this tool/)])
   handoffs.receive(done())
   handoffs.observe({ harness: "codex", servers: [{ name: "mail", status: "auth", tools: ["send"] }, { name: "mail", status: "connected", tools: ["read"] }, { name: "Mail", status: "connected", tools: ["send"] }] })
   handoffs.observe({ harness: "claude", servers: [{ name: "mail", status: "connected", tools: ["read", "send"] }] })
   handoffs.receive(ask(2, { ...both, clients: [...both.clients] }))
-  expect([best(), card()!.ask!.scope]).toEqual([["claude"], expect.stringMatching(/^Claude Code listed this tool earlier\. Fern checks again/)])
+  expect([best(), card()!.ask!.scope]).toEqual([["claude"], expect.stringMatching(/^Claude Code listed this tool earlier\. Heldout checks again/)])
   handoffs.reset()
   handoffs.receive(ask(1, { ...both, clients: [...both.clients] }))
   expect(best()).toEqual([])
@@ -115,21 +115,21 @@ test("A reply is quoted line by line, so no line reads as the person's own words
 const run = "Codex ran mail · send once with the approved arguments."
 test.each<[Partial<HandoffEvent>, string]>([
   [{}, run],
-  [{ reason: "strayed", other: "a command" }, run + " It then started a command, so Fern ended its session."],
+  [{ reason: "strayed", other: "a command" }, run + " It then started a command, so Heldout ended its session."],
   [{ status: "failed" }, "Codex tried mail · send and reported a failure."],
-  [{ status: "unsure", reason: "strayed" }, "Fern cannot tell whether mail · send ran. Check mail before asking for it again."],
-  [{ status: "other" }, "Fern cannot tell whether mail · send ran. Check mail before asking for it again."],
+  [{ status: "unsure", reason: "strayed" }, "Heldout cannot tell whether mail · send ran. Check mail before asking for it again."],
+  [{ status: "other" }, "Heldout cannot tell whether mail · send ran. Check mail before asking for it again."],
   [{ status: "not_run", reason: "declined" }, "mail · send was declined and did not run. Do not ask for it again or try another way without new instructions."],
   [{ status: "not_run", reason: "busy" }, "Too many requests were already waiting, so mail · send did not run."],
   [{ status: "not_run", reason: "unreported", tools: ["read", "list"] }, "Codex does not list send on mail, so nothing ran. It lists read, list."],
   [{ status: "not_run", reason: "unreported", tools: [] }, "Codex lists no connected server named mail, so nothing ran. Settings > MCP servers shows the names each client uses."],
-  [{ status: "not_run", reason: "strayed", other: "another tool" }, "Codex started another tool instead, so Fern ended its session. The approved call did not run. Fern cannot undo what had already started."],
+  [{ status: "not_run", reason: "strayed", other: "another tool" }, "Codex started another tool instead, so Heldout ended its session. The approved call did not run. Heldout cannot undo what had already started."],
   [{ status: "not_run", reason: "skipped" }, "Codex finished without calling mail · send."],
   [{ status: "not_run", reason: "stopped" }, "The handoff was stopped before mail · send ran."],
-  [{ status: "not_run", reason: "late" }, "Codex took too long, so Fern ended its session before mail · send ran."],
+  [{ status: "not_run", reason: "late" }, "Codex took too long, so Heldout ended its session before mail · send ran."],
   [{ status: "not_run", reason: "unavailable" }, "Codex could not start or finish its session, so mail · send did not run."],
   [{ server: "$& $1 $$mail", operation: "send$'", status: "not_run", reason: "declined" }, "$& $1 $$mail · send$' was declined and did not run. Do not ask for it again or try another way without new instructions."],
-])("A report says exactly what the handoff did: %o", (more, text) => expect(report(done(more), texts)).toBe("Handoff update from Fern: " + text))
+])("A report says exactly what the handoff did: %o", (more, text) => expect(report(done(more), texts)).toBe("Handoff update from Heldout: " + text))
 
 test("Every reason that Rust can send has its own words", () => {
   const rust = read("cli/src/handoff.rs"), body = rust.slice(rust.indexOf("fn outcome("))

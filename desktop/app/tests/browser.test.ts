@@ -36,7 +36,7 @@ async function open(scene: string) {
     .replace("<head>", '<head><base href="' + pathToFileURL(dist) + '/"><script type="module">' + setup + "</script>")
   const page = await browser({ after: onTestFinished }, chrome, html, 1100, 760, true)
   const run = (act: (...args: any[]) => unknown, ...args: unknown[]) => page.evaluate("(" + act + ")(..." + JSON.stringify(args) + ")")
-  await run(() => until(() => document.querySelectorAll('article[data-role="user"]').length > 20))
+  await run(() => until(() => document.querySelectorAll(".said").length > 20))
   // Keeps the time where it is until `pass`.
   await page.evaluate("hold()")
   return { ...page, run }
@@ -49,19 +49,19 @@ test.skipIf(!chrome)("Older rows arrive above without moving what the reader loo
     return [Math.round(log.scrollHeight - log.clientHeight - log.scrollTop), daemon.calls.some(({ op }: any) => op === "page")]
   })).toEqual([0, false])
   expect(await run(async () => {
-    const log = document.querySelector("#log")!, users = () => document.querySelectorAll('article[data-role="user"]').length, jumps = []
+    const log = document.querySelector("#log")!, users = () => document.querySelectorAll(".said").length, jumps = []
     while (users() < daemon.rows.filter(({ type }: any) => type === "turn").length) {
       const count = users()
       log.dispatchEvent(new WheelEvent("wheel", { deltaY: -300 }))
       log.scrollTop = Math.min(log.scrollTop, 900)
       await new Promise(requestAnimationFrame)
-      const seen = document.elementFromPoint(300, 300)!, { top } = seen.getBoundingClientRect()
+      const seen = [...document.querySelectorAll(".said")].find((node) => node.getBoundingClientRect().top > 0)!, { top } = seen.getBoundingClientRect()
       await until(() => users() > count)
       jumps.push(Math.abs(seen.getBoundingClientRect().top - top))
     }
     return Math.max(...jumps)
   })).toBeLessThanOrEqual(1)
-  expect(await run(() => [...document.querySelectorAll<HTMLElement>('article[data-role="user"]')].every((node, n) => node.innerText === "Question " + n))).toBe(true)
+  expect(await run(() => [...document.querySelectorAll<HTMLElement>(".said")].every((node, n) => node.innerText === "Question " + n))).toBe(true)
   expect(await run(() => errors)).toEqual([])
 })
 
@@ -74,7 +74,7 @@ test.skipIf(!chrome)("The newest text stays in view until the reader scrolls up,
   }
   const resize = (width: number, height: number) => page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
   const pad = (height: string) => run(async (height: string) => {
-    document.querySelector<HTMLElement>("#composer")!.style.paddingTop = height
+    document.querySelector<HTMLElement>(".composer")!.style.paddingTop = height
     await frame()
   }, height)
   const shrink = () => run(async () => {
@@ -113,12 +113,12 @@ test.skipIf(!chrome)("The newest text stays in view until the reader scrolls up,
       await key("Tab", 9)
     }],
     ["find in page", true, () => run(() => {
-      const match = [...document.querySelectorAll('article[data-role="user"]')].at(-6)!
+      const match = [...document.querySelectorAll(".said")].at(-6)!
       getSelection()!.selectAllChildren(match)
       match.scrollIntoView()
     })],
-    ["summary", true, () => run(async () => {
-      [...document.querySelectorAll<HTMLElement>("#log summary")].at(-4)!.click()
+    ["opened tool calls", true, () => run(async () => {
+      [...document.querySelectorAll<HTMLElement>("#log .tools > .fold")].at(-4)!.click()
       await frame()
     })],
     ["wheel down", false, () => wheel(300)],
@@ -148,17 +148,17 @@ test.skipIf(!chrome)("The newest text stays in view until the reader scrolls up,
   const at = () => run(() => {
     const log = document.querySelector("#log")!
     return {
-      gap: Math.round(log.scrollHeight - log.clientHeight - log.scrollTop), follows: !document.querySelector("section > #log + button"),
-      seen: [...document.querySelectorAll('article[data-role="user"]')].at(-20)!.getBoundingClientRect().top,
+      gap: Math.round(log.scrollHeight - log.clientHeight - log.scrollTop), follows: !document.querySelector(".newest"),
+      seen: [...document.querySelectorAll(".said")].at(-20)!.getBoundingClientRect().top,
     }
   }) as Promise<{ gap: number; follows: boolean; seen: number }>
   const latest = () => run(async () => {
-    document.querySelector<HTMLElement>("section > #log + button")?.click()
+    document.querySelector<HTMLElement>(".newest")?.click()
     await frame()
   })
   // The wheel and a key scroll over several frames.
   const moved = async () => {
-    await page.until('!!document.querySelector("section > #log + button")')
+    await page.until('!!document.querySelector(".newest")')
     await run(async () => {
       const log = document.querySelector("#log")!
       for (let top; top !== log.scrollTop;) {
@@ -195,6 +195,6 @@ test.skipIf(!chrome)("The newest text stays in view until the reader scrolls up,
   }
   // Back at the end, following starts again.
   await wheel(100000)
-  await page.until('!document.querySelector("section > #log + button")')
+  await page.until('!document.querySelector(".newest")')
   expect(await run(() => errors)).toEqual([])
 })

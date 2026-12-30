@@ -11,11 +11,11 @@ const tidying = "Compacting the context between turns, so your next message does
 test.each<[string, (page: Page) => unknown, unknown]>([
   ["first", ({ state }) => [state().start, state().phase, state().blocked], [true, "", null]],
   ["working", ({ session }) => [session.conversation.status.get().label, session.composer.text.get()], ["Writing…", "Also check that webhooks keep their order"]],
-  ["rebooted", ({ notes, app }) => [notes(), app.agents.totals.get().paused], [["The daemon restarted. It interrupted 3 agents: w4, w5, w6."], "Waiting for your next message"]],
-  ["foreign", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Run /restart"]],
+  ["rebooted", ({ notes, app }) => [notes(), app.agents.outline.get()!.paused], [["The daemon restarted. It interrupted 3 agents: w4, w5, w6."], "Waiting for your next message"]],
+  ["foreign", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Start a new chat"]],
   ["unreadable", ({ state }) => /fern\.db was damaged/.test(state().receipt), true],
   ["stuck", ({ session }) => [session.conversation.status.get().silent, /^No update from Claude Code for 1m 4s/.test(session.conversation.status.get().metrics)], [true, true]],
-  ["lost", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Restart Claude Code", "Run /restart"]],
+  ["lost", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Restart Claude Code", "Start a new chat"]],
   ["compacting", ({ session }) => session.conversation.status.get().label, "Compacting context…"],
   ["tidying", ({ state }) => [state().receipt, state().phase], [tidying, ""]],
   ["queued", ({ session }) => [session.queue.state.get().title, session.queue.state.get().status], ["2 follow-ups", "Queued for the next reply"]],
@@ -283,7 +283,7 @@ test.each(["stuck", "lost"])("A restarted client keeps the agents and takes the 
   const { app, session, wait, state, notes, send, said } = await openPage(scene)
   await session.replace()
   await wait()
-  expect([state().phase, state().blocked, /Agents keep running\.$/.test(notes().at(-1)!), app.agents.totals.get().running]).toEqual(["", null, true, 3])
+  expect([state().phase, state().blocked, /Agents keep running\.$/.test(notes().at(-1)!), app.agents.running.get().filter(({ state }) => state === "working").length]).toEqual(["", null, true, 3])
   await send("Go on")
   expect(said().at(-1)).toBe("Go on")
 })
@@ -415,7 +415,7 @@ test("Launching the app again in another folder moves only an empty session", as
     }
     bridge.emit("launched-again", "/orchid")
     await wait()
-    expect([daemon.workspace, state().receipt]).toEqual(moved ? ["/orchid", ""] : [home, "This session runs in " + home + ". Run /restart to change the folder."])
+    expect([daemon.workspace, state().receipt]).toEqual(moved ? ["/orchid", ""] : [home, "This session runs in " + home + ". Start a new chat to change the folder."])
   }
 })
 
@@ -539,7 +539,7 @@ test("A handoff keeps its card and then its result, once, until the person sends
   again()
   expect(handoffs.card.get()!.title).toBe("Checking what Codex can reach…")
   await handoffs.stop()
-  const stopped = "Handoff update from Fern: The handoff was stopped before linear · create_issue ran."
+  const stopped = "Handoff update from Heldout: The handoff was stopped before linear · create_issue ran."
   expect(results().map(({ text }) => text)).toEqual([stopped])
   again()
   expect(results().map(({ text }) => text)).toEqual([stopped])

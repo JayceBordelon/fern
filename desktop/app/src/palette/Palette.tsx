@@ -1,29 +1,30 @@
 import { MagnifyingGlassIcon } from "@phosphor-icons/react"
 import { Autocomplete } from "@base-ui/react/autocomplete"
 import { Dialog } from "@base-ui/react/dialog"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useStore } from "../state/use"
 import { composes } from "../lib/keys"
-import { chatWords, span } from "../lib/words"
 import { useValue } from "../parts/hooks"
-import { all } from "../state/all"
 import { useApp } from "../window/app"
-import type { Chat } from "../state/chat"
 import { entries, find, type Entry, type Group } from "./entries"
 import "./palette.css"
 
 // Finds chats and actions.
 export function Palette() {
-  const { palette } = useApp(), open = useStore(palette) === "open"
+  const { search, chats } = useApp(), open = useStore(search) === "open"
+  // The list can have changed since the last time.
+  useEffect(() => {
+    if (open) void chats.refresh()
+  }, [open, chats])
   function choose({ moves, run }: Entry) {
-    palette.set(moves ? "left" : "closed")
+    search.set(moves ? "left" : "closed")
     run()
   }
   return (
-    <Dialog.Root open={open} onOpenChange={() => palette.set("closed")}>
+    <Dialog.Root open={open} onOpenChange={() => search.set("closed")}>
       <Dialog.Portal>
         <Dialog.Backdrop className="veil" />
-        <Dialog.Popup className="popup palette" aria-label="Search" finalFocus={() => palette.get() !== "left"}><Find onChoose={choose} /></Dialog.Popup>
+        <Dialog.Popup className="popup palette" aria-label="Search" finalFocus={() => search.get() !== "left"}><Find onChoose={choose} /></Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   )
@@ -31,9 +32,8 @@ export function Palette() {
 
 function Find({ onChoose }: { onChoose: (entry: Entry) => void }) {
   const app = useApp(), [text, setText] = useState("")
-  const chats = useStore(app.chats), heads = useStore(useMemo(() => all(chats.map(({ head }) => head)), [chats])), look = useStore(app.appearance)
-  const replies = useValue(useStore(app.current).conversation.status, ({ canStop }) => canStop)
-  const groups = useMemo(() => find(entries(app, { chats, heads, replies, look }), text), [app, chats, heads, replies, look, text])
+  const chats = useStore(app.chats.list), look = useStore(app.appearance), replies = useValue(app.session.conversation.status, ({ canStop }) => canStop)
+  const groups = useMemo(() => find(entries(app, { chats, replies, look }), text), [app, chats, replies, look, text])
   return (
     <Autocomplete.Root inline open items={groups} filter={null} value={text} onValueChange={setText} autoHighlight="always" keepHighlight>
       <label className="palette-field">
@@ -60,21 +60,10 @@ function Find({ onChoose }: { onChoose: (entry: Entry) => void }) {
 }
 
 function Row({ entry, onChoose }: { entry: Entry; onChoose: (entry: Entry) => void }) {
-  const { label, icon: Icon, chat, keys } = entry
+  const { label, icon: Icon, about, keys } = entry
   return (
     <Autocomplete.Item value={entry} className="palette-row" onClick={() => onChoose(entry)}>
-      <Icon /><span className="palette-name cut">{label}</span>{chat && <About chat={chat} />}{keys && <kbd>{keys}</kbd>}
+      <Icon /><span className="palette-name cut">{label}</span>{about && <><span className="quiet small cut">{about.folder}</span><span className="palette-state small">{about.time}</span></>}{keys && <kbd>{keys}</kbd>}
     </Autocomplete.Item>
-  )
-}
-
-// The project of a chat, how it stands, and since when.
-function About({ chat: { head, time } }: { chat: Chat }) {
-  const { project, state, ended } = useStore(head), since = useValue(time.beat, (ms) => ended || span(ms))
-  return (
-    <>
-      <span className="quiet small cut">{project}</span>
-      <span className="palette-state small">{state && <span data-state={state}>{chatWords[state]}</span>}<span className="quiet number">{since}</span></span>
-    </>
   )
 }

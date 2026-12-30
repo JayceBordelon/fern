@@ -1,12 +1,12 @@
-import { ArrowUpLeftIcon, CaretDownIcon } from "@phosphor-icons/react"
+import { ArrowUpLeftIcon, CaretDownIcon, FolderOpenIcon } from "@phosphor-icons/react"
 import { Menu } from "@base-ui/react/menu"
-import { useMemo } from "react"
-import { useStore } from "../state/use"
 import { Choices } from "../parts/Choices"
-import { all } from "../state/all"
+import { folderName } from "../state/session"
+import { useStore } from "../state/use"
 import { useApp } from "./app"
-import type { Chat } from "../state/chat"
 import { Composer } from "./Composer"
+import { Notices } from "./Notices"
+import { Status } from "./Status"
 import "./start.css"
 
 const examples = [
@@ -15,20 +15,23 @@ const examples = [
   "Replace moment with date-fns everywhere and keep every date as it is.",
 ]
 
-// A new chat: where the job happens, what to write, and what comes of it.
-export function Start({ chat }: { chat: Chat }) {
-  const app = useApp()
-  // An example goes below what the user wrote, and takes the place of another example.
+// A chat without a message. Before the first answer of the daemon, there is nothing to show yet, and what it is waiting for or
+// what went wrong stands above the message box.
+export function Start() {
+  const app = useApp(), { composer, state } = app.session, { run, error, blocked, receipt } = useStore(state)
+  // An example goes below what the user wrote. Another one takes its place.
   function take(example: string) {
-    const own = chat.draft.get().text.split("\n\n").filter((part) => !examples.includes(part))
-    chat.draft.patch({ text: [...own, example].join("\n\n").trimStart() })
+    const own = composer.text.get().split("\n\n").filter((part) => !examples.includes(part))
+    composer.type([...own, example].join("\n\n").trimStart())
     app.focusField()
   }
+  if (!run && !error && !blocked && !receipt) return null
   return (
     <div className="start">
       <div className="column">
-        <h2>New job in <Project chat={chat} /></h2>
-        <Composer chat={chat} placeholder="Describe the job" onSend={() => {}} />
+        <h2>New job in <Folder /></h2>
+        <div className="start-news"><Notices /><div className="mono status"><Status /></div></div>
+        <Composer placeholder="Describe the job" />
         <p className="quiet">The Orchestrator splits the job into tasks, starts an agent for each one and checks the work before it accepts it. It asks you when only you can decide.</p>
         <h3 className="small strong quiet">Examples</h3>
         <ul role="list">{examples.map((example) => (
@@ -39,19 +42,19 @@ export function Start({ chat }: { chat: Chat }) {
   )
 }
 
-function Project({ chat }: { chat: Chat }) {
-  const chats = useStore(useApp().chats), heads = useStore(useMemo(() => all(chats.map(({ head }) => head)), [chats])), { project } = useStore(chat.head)
-  const projects = [...new Set(heads.map((head) => head.project))]
-  function choose(value: string) {
-    chat.head.patch({ project: value })
-    chat.draft.patch({ chosen: true })
-  }
+// The folder of the job: one from another chat, or any other.
+function Folder() {
+  const { chats, session } = useApp(), list = useStore(chats.list), { workspace, folderLocked } = useStore(session.state), name = folderName(workspace)
+  const folders = [...new Set([workspace, ...list.map((chat) => chat.workspace)])].flatMap((path) => (path ? [{ value: path, label: folderName(path) ?? path }] : []))
   return (
     <Menu.Root modal={false}>
-      <Menu.Trigger className="project" aria-label={project + ", project of the job"}>{project}<CaretDownIcon size={14} /></Menu.Trigger>
+      <Menu.Trigger className="project" disabled={folderLocked} title={workspace ?? undefined} aria-label={name ? name + ", folder of the job" : "Choose a folder for the job"}>{name ?? "a folder"}<CaretDownIcon size={14} /></Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner align="start" sideOffset={6} className="above">
-          <Menu.Popup className="popup menu"><Choices label="Project" value={project} options={projects} onChange={choose} /></Menu.Popup>
+          <Menu.Popup className="popup menu">
+            {folders.length > 0 && <><Choices label="Folder" value={workspace ?? ""} options={folders} onChange={(path) => void session.setWorkspace(path)} /><Menu.Separator className="menu-line" /></>}
+            <Menu.Item className="menu-item" onClick={() => void session.chooseWorkspace()}><FolderOpenIcon />Choose another folder</Menu.Item>
+          </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>

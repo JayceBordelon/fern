@@ -33,7 +33,7 @@ const working = ["w4","w5","w6"]
 export class Daemon {
   constructor(scene = "first") {
     Object.assign(this,{run:runs[0],empty:true,rows:[],seq:0,draft:"",driver:"claude",model:"claude-opus-5-6",effort:"high",workspace:folder,
-      items:[],hold:null,open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,
+      items:[],hold:null,open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,time:Date.now()-7200000,earlier:[],
       calls:[],seen:new Set(),refuse:{},down:false,busy:false,replies:null,timers:new Set(),emit:null})
     this[scene]()
     if (!this.empty) this.process()
@@ -50,15 +50,22 @@ export class Daemon {
 
   // ---- situations
   first() {}
-  past(rows = story) { for (const row of rows) this.store(row) }
+  // Each turn begins a little after the one before it.
+  past(rows = story) {
+    for (const row of rows) {
+      if (row.type === "turn") this.time += 5000
+      this.store({...row.type === "turn" && {at_ms:this.time},...row})
+      if (row.type === "done") this.time += row.ms
+    }
+  }
   crew(state,more) {
     Object.entries(agents).forEach(([id,[title,role,model,result]],i) => {
       const busy = working.includes(id)
-      this.tasks.set("t"+(i+1),{task_id:"t"+(i+1),title,position:i,role,kind:"implement",created_by:"lead",claimed_by:id,model,effort:"high",
+      this.tasks.set("t"+(i+1),{task_id:"t"+(i+1),title,position:i,created_ms:this.rows[0]?.at_ms+60000,finished_ms:busy && state === "in_progress" ? null : this.time-1000,role,kind:"implement",created_by:"lead",claimed_by:id,model,effort:"high",
         workspace:"own",full_access:true,state:busy ? state : "done",result:busy && state !== "done" ? null : result || "Merged.",...busy && more})
       if (busy && state === "in_progress") this.steps[id] = [2,6,"Replay the change log"]
     })
-    if (state !== "done") this.tasks.set("t8",{task_id:"t8",title:"Settings UI and audit log",position:8,state:"queued",role:"implementer",
+    if (state !== "done") this.tasks.set("t8",{task_id:"t8",title:"Settings UI and audit log",position:8,created_ms:this.rows[0]?.at_ms+60000,state:"queued",role:"implementer",
       kind:"implement",created_by:"lead",model:"claude-sonnet-5-6",effort:"medium",workspace:"own",after:["t4"]})
   }
   ask() {
@@ -351,7 +358,13 @@ export class Daemon {
         this.send({type:"route",model:this.model,effort:this.effort,driver:this.driver,workspace:this.workspace})
         return {}
       }
+      case "chats": {
+        const first = this.rows.find(row => row.type === "turn" && row.from === "user" || row.type === "command")
+        const open = first && {run:this.run,title:first.text || "!"+first.command,workspace:this.workspace,at_ms:Date.now(),closed_ms:null}
+        return {chats:[...open ? [open] : [],...this.earlier.map(({rows,...chat}) => chat)]}
+      }
       case "page": {
+        if (body.run && body.run !== this.run) return {rows:this.earlier.find(({run}) => run === body.run)?.rows ?? [],more:false}
         const end = this.rows.findIndex(row => row.seq === body.before), from = this.start(end)
         return {rows:this.rows.slice(from,end),more:from > 0}
       }
@@ -361,7 +374,7 @@ export class Daemon {
         this.running = null
         this.store({type:"note",text:"Claude Code was stopped. The next message resumes its session in a new process. Agents keep running."})
         return {}
-      case "restart": return this.restart()
+      case "restart": return this.restart(body)
       case "adopt": {
         const adopted = this.empty
         if (adopted) {
@@ -374,13 +387,16 @@ export class Daemon {
       default: return {}
     }
   }
-  restart() {
+  restart({cancel} = {}) {
     if (this.live) throw fault("busy","A turn is running. Stop it first.")
+    if (cancel) for (const task of this.tasks.values()) if (["in_progress","queued"].includes(task.state)) task.state = "cancelled"
     if (this.items.length) throw fault("busy",this.items.length > 1 ? this.items.length+" messages wait. Send or remove them first." : "1 message waits. Send or remove it first.")
     const states = {in_progress:"working",queued:"queued"}, asks = new Set(this.mail.filter(m => m.kind === "question").map(m => m.from))
     const held = [...this.tasks.values()].filter(t => states[t.state])
       .map(t => ({id:t.claimed_by || t.task_id,title:t.title,state:asks.has(t.claimed_by) ? "waiting" : states[t.state]}))
     if (held.length) throw fault("agents","Finish or cancel these first.",{agents:held})
+    const [chat] = this.handle({op:"chats"}).chats
+    if (chat?.closed_ms === null) this.earlier.unshift({...chat,closed_ms:Date.now(),rows:this.rows})
     Object.assign(this,{run:runs[(runs.indexOf(this.run)+1)%runs.length],empty:true,rows:[],mail:[],items:[],handoffs:new Map(),grants:[],trouble:null,held:null,running:null})
     this.tasks.clear()
     this.show()

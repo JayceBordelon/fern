@@ -7,15 +7,14 @@ import { awaited, cell, grow, line, prints, waits, way, type Branch, type Spot, 
 import { agentWords, count, stuck, tally } from "../lib/words"
 import { useLines } from "../parts/hooks"
 import { Printed, Sign } from "../parts/Sign"
-import { lead, type Member } from "../state/members"
+import { lead, type Member } from "../state/agents"
 import { useApp } from "./app"
-import type { Chat } from "../state/chat"
 import "./agents.css"
 
 // Everybody who works on the job, beside the chat, as a terminal prints it. They are there to be watched, so none of them
 // takes a click or the focus. Only the panel does, while there is more in it than it shows.
-export const Agents = memo(function Agents({ chat: { agents } }: { chat: Chat }) {
-  const app = useApp(), members = useStore(agents.running), panel = useRef<HTMLElement>(null), [first, end] = useLines(panel, line)
+export const Agents = memo(function Agents() {
+  const app = useApp(), { agents } = app, members = useStore(agents.running), panel = useRef<HTMLElement>(null), [first, end] = useLines(panel, line)
   const { branches, spots, lines } = grow(lead, members), waiting = waits(members, spots), room = Math.max(0, ...waiting.map(({ place }) => place + 1))
   // The Orchestrator has the first line, and after the last one there is an empty one.
   const scrolls = lines + 2 > end - first, at = ({ key }: Member) => (spots.get(key)?.above ?? 0) + 1
@@ -44,19 +43,19 @@ export const Agents = memo(function Agents({ chat: { agents } }: { chat: Chat })
 
 // A screen reader gets one sentence for each agent, as a single text, and nothing of the drawing.
 function Twig({ branch: { member, lines, below }, members }: { branch: Branch<Member>; members: readonly Member[] }) {
-  const { agent } = member, { state, now, share } = useStore(agent.row), node = useRef<HTMLDivElement>(null), after = awaited(member, members)
-  const does = prints(state) ? ", " + now : "", needs = after.length ? ", waits for " + after.map((other) => other.agent.title).join(", ") : ""
+  const { title, state, now, share } = member, node = useRef<HTMLDivElement>(null), after = awaited(member, members)
+  const does = prints(state) ? ", " + now : "", needs = after.length ? ", waits for " + after.map((other) => other.title).join(", ") : ""
   useEffect(() => {
     if (stuck(state)) node.current?.scrollIntoView({ block: "nearest" })
   }, [state])
   return (
     <li>
-      <span className="unseen">{`${agent.title}: ${agentWords[state]}${does}${needs}`}</span>
+      <span className="unseen">{`${title}: ${agentWords[state]}${does}${needs}`}</span>
       <div className="agent" data-state={state} style={{ "--lines": lines }} ref={node} aria-hidden>
-        <Sign state={state} share={share} /><span className="agent-name cut">{agent.title}</span><span className="state" data-state={state}>{agentWords[state].toLowerCase()}</span>
+        <Sign state={state} share={share} /><span className="agent-name cut">{title}</span><span className="state" data-state={state}>{agentWords[state].toLowerCase()}</span>
         {prints(state) && <Printed text={now} />}
       </div>
-      {below.length > 0 && <ul role="list" className="branches" aria-label={"Agents of " + agent.title}>{below.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}</ul>}
+      {below.length > 0 && <ul role="list" className="branches" aria-label={"Agents of " + title}>{below.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}</ul>}
     </li>
   )
 }
@@ -86,7 +85,7 @@ const More = ({ side, members }: { side: "above" | "below"; members: readonly Me
 )
 
 // All of them in one line, for a window without room for the panel.
-export const Tally = ({ chat }: { chat: Chat }) => <p className="tally mono"><Sums members={useStore(chat.agents.running)} noun /></p>
+export const Tally = () => <p className="tally mono"><Sums members={useStore(useApp().agents.running)} noun /></p>
 
 // How many agents are in each state. Those who are stuck come first and have a name. Where the room ends, the others go first.
 function Sums({ members, noun = false }: { members: readonly Member[]; noun?: boolean }) {

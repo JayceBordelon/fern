@@ -4,7 +4,7 @@
 .sign[data-state="asks"] { --drawing: var(--sign-asks); color: var(--accent) }
 .sign[data-state="failed"] { --drawing: var(--sign-failed); color: var(--failed) }
 .sign[data-state="returned"] { --drawing: var(--sign-returned); color: var(--returned) }
-.sign[data-state="queued"] { --drawing: var(--sign-queued) }
+.sign:is([data-state="queued"], [data-state="stopped"]) { --drawing: var(--sign-queued) }
 .sign[data-state="finished"] { --drawing: var(--sign-finished); color: var(--finished) }
 /* Work is a circle that fills up with the progress. It is never empty like the one for queued, and half full where nobody knows
    the progress. */

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { flushSync } from "react-dom"
 import { createRoot, type Root } from "react-dom/client"
 import { Message } from "../src/state/conversation"
-import { Window } from "../src/plain/Window"
+import { Window } from "../src/window/Window"
 import { openPage, type PageOptions } from "./page"
 
 let root: Root | undefined
@@ -22,9 +22,10 @@ async function show(scene: string, options?: PageOptions) {
   flushSync(() => root!.render(<Window app={page.app} />))
   await page.wait(100)
   const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)]
+  const named = (node: HTMLElement) => node.getAttribute("aria-label") ?? node.textContent.trim()
   const button = (name: string | RegExp) => {
-    const found = all("button").find(({ textContent }) => (typeof name === "string" ? textContent === name : name.test(textContent)))
-    if (!found) throw new Error("No button " + name + " in " + all("button").map(({ textContent }) => textContent).join(" | "))
+    const found = all("button").find((node) => (typeof name === "string" ? named(node) === name : name.test(named(node))))
+    if (!found) throw new Error("No button " + name + " in " + all("button").map(named).join(" | "))
     return found
   }
   return {
@@ -56,7 +57,7 @@ test("While a long answer streams into 200 messages, only its own components ren
   }
   await wait()
   expect(entries().filter((entry) => entry instanceof Message)).toHaveLength(200)
-  expect(all("article")).toHaveLength(200)
+  expect(all(".said, .reply")).toHaveLength(200)
   daemon.begin({ id: "live", text: "Explain it" })
   daemon.delta("answer", "Let me")
   await wait(400)
@@ -74,10 +75,10 @@ test("While a long answer streams into 200 messages, only its own components ren
   const paints = answer.state.get().version - before
   console.info(paints + " paints, renders by component: " + JSON.stringify(Object.fromEntries(renders)))
   expect(answer.state.get().shown).toBe("Let me" + sent)
-  expect(all("article").at(-1)!.querySelectorAll("li")).toHaveLength(80)
+  expect(all(".reply").at(-1)!.querySelectorAll("li")).toHaveLength(80)
   // One render of the message for each paint, and never one of the list or of another entry.
-  expect(renders.get("MessageView")).toBeLessThanOrEqual(paints)
-  expect([...renders.keys()].filter((name) => !["MessageView", "Markdown", "Element", "Plain", "Code", "Lines", "Spans", "Status"].includes(name))).toEqual([])
+  expect(renders.get("Reply")).toBeLessThanOrEqual(paints)
+  expect([...renders.keys()].filter((name) => !["Reply", "Markdown", "Element", "Plain", "Code", "Lines", "Spans", "Status"].includes(name))).toEqual([])
   // What has been drawn stays as it is, so the work for a paint does not grow with the answer.
   const drawn = [...renders.values()].reduce((sum, count) => sum + count, 0)
   expect(drawn / paints).toBeLessThan(14)
@@ -90,7 +91,7 @@ test("A message goes out with Enter, streams in, and Escape stops it", async () 
   await wait()
   await press("Enter")
   await wait(600)
-  expect(all("article").map(({ innerHTML }) => innerHTML)).toEqual(['<p class="plain">Hello &lt;script&gt;</p>', "<p>One <strong>two</strong> three &lt;b&gt;four&lt;/b&gt;</p>"])
+  expect(all(".said, .reply > *").map(({ innerHTML }) => innerHTML)).toEqual(['<span class="prompt"></span>Hello &lt;script&gt;', "One <strong>two</strong> three &lt;b&gt;four&lt;/b&gt;"])
   await wait(200)
   expect(text()).toContain("Worked for")
   daemon.replies = () => {}
@@ -103,12 +104,15 @@ test("A message goes out with Enter, streams in, and Escape stops it", async () 
 })
 
 test("A command shows its output and stops, and its links ask first", async () => {
-  const { all, click, daemon, app, bridge, wait } = await show("commanded"), last = () => all('[data-role="command"]').at(-1)!
+  const { all, click, daemon, bridge, wait } = await show("commanded"), last = () => all(".command").at(-1)!, opened = () => bridge.calls.filter(({ name }) => name === "open_reference")
   expect(last().textContent).toContain("Create your account")
-  await click(/^https:\/\/www\.example\.org/)
-  expect(app.reference.get()).toBe("https://www.example.org/login?next=/cli/8f3a")
-  await click("Cancel")
-  expect([app.reference.get(), bridge.calls.some(({ name }) => name === "open_reference")]).toEqual([null, false])
+  for (const answer of ["Cancel", "Open"]) {
+    expect(opened()).toEqual([])
+    await click(/^https:\/\/www\.example\.org/)
+    expect(document.querySelector("[role=alertdialog]")!.textContent).toContain("https://www.example.org/login?next=/cli/8f3a")
+    await click(answer)
+  }
+  expect(opened()).toEqual([{ name: "open_reference", args: { href: "https://www.example.org/login?next=/cli/8f3a" } }])
   daemon.print("k6", "\nDone")
   await wait()
   expect(last().textContent).toContain("\nDone")
@@ -116,8 +120,8 @@ test("A command shows its output and stops, and its links ask first", async () =
   expect(daemon.calls.at(-1)).toMatchObject({ op: "stop_command", id: "k6" })
 })
 
-test("An approval and questions take their answers", async () => {
-  const { click, daemon, all, wait, chat, text } = await show("working")
+test("Right above the message box, a permission takes a click and a question a click or a text", async () => {
+  const { click, daemon, all, wait, chat, text, type, press } = await show("finished")
   daemon.request({ type: "approval", kind: "command", request: 7, command: "rm -rf <build>", reason: "Clean up", fields: [], session: "rm" })
   await wait()
   expect(document.querySelector("#approval")!.textContent).toContain("rm -rf <build>")
@@ -125,37 +129,46 @@ test("An approval and questions take their answers", async () => {
   await click("Allow once")
   expect(daemon.calls.at(-1)).toMatchObject({ op: "answer", request: 7, allow: true, choice: "once" })
   expect(document.querySelector("#approval")).toBeNull()
-  chat("questions", { claude: true, request: 8, questions: [{ id: "0", question: "Which branch?", options: [{ label: "Main" }, { label: "Next" }] }] })
+  chat("questions", { claude: true, request: 8, questions: [
+    { id: "0", question: "Which branch?", options: [{ label: "Main" }, { label: "Next" }] }, { id: "1", question: "Which name?" },
+  ] })
   daemon.open.set(8, {})
   await wait()
-  await click("Reply")
-  const form = document.querySelector<HTMLElement>('form[aria-label="Questions"]')!
-  form.querySelectorAll<HTMLInputElement>("input[type=radio]")[1]!.click()
+  expect(text()).toContain("1 of 2")
+  await click("Next")
+  type("heldout")
   await wait()
-  ;[...form.querySelectorAll("button")].at(-1)!.click()
-  await wait()
-  expect(daemon.calls.at(-1)).toMatchObject({ op: "answer", request: 8, answers: { 0: "Next" } })
-  expect(text()).toContain("Which branch? Next")
-  expect(all("form[aria-label=Questions]")).toHaveLength(0)
+  await press("Enter")
+  expect(daemon.calls.filter(({ op }) => op === "answer").at(-1)).toMatchObject({ request: 8, answers: { 0: "Next", 1: "heldout" } })
+  expect(all(".waiting [role=group]")).toHaveLength(0)
+  expect(all("[role=log]").at(-1)!.textContent).toMatch(/Which branch\?.*Next.*Which name\?.*heldout/)
 })
 
-test("Agents show their nesting, their messages and their files", async () => {
-  const { all, click, daemon, bridge, wait, session, text } = await show("working")
-  expect(all("#agents li").map(({ dataset }) => dataset.key)).toEqual(expect.arrayContaining(["lead", "t4", "t5", "t6", "t8"]))
-  expect(document.querySelector("#connection")!.textContent).toMatch(/^Connected · agents live/)
-  bridge.emit("live-msg", { run: session.state.get().run!, replay: false, msg: { seq: 999, from: "w4", to: "w5", kind: "note", text: "Ready" } })
-  await wait()
-  expect(all("#messages li").map(({ textContent }) => textContent)).toEqual(["w4 → w5 · note moving"])
-  await wait(2500)
-  expect(all("#messages li")).toHaveLength(0)
-  Object.assign(bridge.answers, {
-    code_files: () => [{ author: "w4", files: { "a.ts": "M" } }],
-    view_load: () => ({ kind: "diff", path: "a.ts", agent: "w4", text: "@@ -1 +1 @@\n-const a = 1\n+const a = <b>\n" }),
-  })
-  await click("Live tenant migration")
-  await click("Changes")
-  expect(all("#file tr").map(({ textContent }) => textContent)).toEqual(["1-const a = 1", "1+const a = <b>"])
+test("The agents stand beside the chat, and the names in the chat open what is known about their tasks", async () => {
+  const { all, click, daemon, wait, text } = await show("working")
+  expect(all(".agents li > .unseen").map(({ textContent }) => textContent)).toEqual([
+    "Audit customer data stores: Finished", "Trace request to database routing: Finished", "Region resolver interface: Finished",
+    "Live tenant migration: Needs you", "Regional object storage and presigned URLs: Working, Replay the change log",
+    "Background jobs, webhooks, exports: Working, Replay the change log", "Settings UI and audit log: Queued, waits for Live tenant migration",
+  ])
+  // They are only watched.
+  expect(all(".agents button")).toEqual([])
+  await click("Trace request to database routing")
+  expect(document.querySelector(".report")!.textContent).toContain("Every request resolves its workspace first, in one function.")
   daemon.drop()
   await wait()
-  expect([document.querySelector("#connection")!.textContent, text().includes("Offline")]).toEqual([expect.stringMatching(/^Offline/), true])
+  expect(text()).toContain("Lost the connection to the daemon. Reconnecting…")
+})
+
+test("Search lists only the chats that the daemon has, and an earlier one opens to be read", async () => {
+  const { all, click, press, app, wait, text } = await show("finished"), options = () => all("[role=option]").map(({ textContent }) => textContent)
+  app.newChat()
+  await wait()
+  await click("Search")
+  expect(options().filter((option) => option.includes("#2318"))).toHaveLength(1)
+  await press("Enter", document.querySelector("[role=combobox]")!)
+  await wait(400)
+  expect([text().includes("Everything is merged."), document.querySelector("textarea")]).toEqual([true, null])
+  await click("Back to the open chat")
+  expect(text()).toContain("New job in")
 })

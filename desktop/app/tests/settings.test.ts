@@ -89,9 +89,11 @@ describe("Settings", () => {
     expect([settings.dockIcon.get().disabled, settings.failures.get().problem]).toEqual([true, "No desktop failures recorded."])
   })
 
-  test("The theme follows the system until the user chooses", () => {
+  test("The window is dark until the user chooses, and follows the system on request", () => {
     const night = Object.assign(new EventTarget(), { matches: false }), root = document.createElement("html")
     const mode = followAppearance(root, night as never), shown = () => root.dataset.appearance
+    expect(shown()).toBe("dark")
+    mode.set("system")
     expect(shown()).toBe("light")
     night.matches = true
     night.dispatchEvent(new Event("change"))
@@ -155,8 +157,8 @@ describe("Connections", () => {
   }
 
   test.each([
-    ["claude", "full", "Only Fern agents with full access can use these servers.", /`claude mcp add`.*`\/mcp`/], ["codex", "none", "Fern agents can't use these servers.", /`codex mcp add`.*`codex mcp login <server-id>`/],
-    ["agy", "all", "Fern agents can use these servers.", /`agy mcp add`.*`\/plugin`/],
+    ["claude", "full", "Only Heldout agents with full access can use these servers.", /`claude mcp add`.*`\/mcp`/], ["codex", "none", "Heldout agents can't use these servers.", /`codex mcp add`.*`codex mcp login <server-id>`/],
+    ["agy", "all", "Heldout agents can use these servers.", /`agy mcp add`.*`\/plugin`/],
   ] as const)("%s has its own setup and agent access", (harness, workers, access, setupHint) => {
     const { connections, client, asked } = setup()
     expect(client(harness)).toMatchObject({ summary: "Not checked", hints: [expect.stringMatching(setupHint)] })

@@ -33,8 +33,9 @@ export class Composer {
   readonly menu = new Store<Menu>(closed)
   // An input method is composing a word.
   composing = false
-  // Set by the screen. `select` moves the caret once the new text is on screen.
-  field: { focus(): void; select(at: number): void; selection(): [start: number, end: number] } | null = null
+  // Set by the screen. `select` moves the caret once the new text is on screen, `attach` opens the file picker and `model`
+  // the menu with the models.
+  field: { focus(): void; select(at: number): void; selection(): [start: number, end: number]; attach(): void; model(): void } | null = null
 
   private prompts: string[] = []
   private index = 0

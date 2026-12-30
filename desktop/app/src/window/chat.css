@@ -51,4 +51,6 @@
 /* What the Orchestrator does. It keeps its place while nothing runs, so nothing moves for it. */
 .status { display: flex; align-items: center; gap: 1ch; height: var(--control-m); margin-bottom: var(--space-m); white-space: nowrap }
 .status > :not(.cut) { flex: none }
+.status > .metrics { flex: 0 1 auto; margin-left: 1ch }
+.restart { min-height: var(--control-m); font-family: var(--sans) }
 .newest { min-height: var(--control-m); margin-left: auto }

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import type {
   AgentMessage, Awake, ChangedFiles, ChatInfo, Connections, ConsoleEvent, Document, Failure, Harness, Impact, LedgerBody,
-  LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, ViewRequest,
+  LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, StoredChat, ViewRequest,
 } from "./data"
 
 type Reply<Args, Result> = { args: Args; result: Result }
@@ -52,7 +52,7 @@ export interface Events {
 }
 
 // These two commands answer each operation differently, so whoever asks knows what comes back.
-export type SessionResult = { rows?: Row[]; more?: boolean } | null
+export type SessionResult = { rows?: Row[]; more?: boolean; chats?: StoredChat[] } | null
 export type LocalResult =
   | MemoryList
   | Recalled

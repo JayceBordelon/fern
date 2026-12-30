@@ -1,5 +1,6 @@
 /* What every part of the window has in common. */
 *, ::before, ::after { box-sizing: border-box }
+html, body, #root { height: 100% }
 
 body {
   margin: 0;
@@ -11,7 +12,7 @@ body {
   overflow: hidden;
 }
 
-button, input, textarea { font: inherit; color: inherit; letter-spacing: inherit; caret-color: var(--caret) }
+button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; caret-color: var(--caret) }
 button { border: 0; background: none; padding: 0; text-align: left; cursor: default }
 h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; padding: 0 }
 ul, ol { list-style: none }
@@ -30,6 +31,9 @@ code, pre, kbd { font-family: var(--mono) }
 .strong { font-weight: var(--strong) }
 .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .mono { font: var(--small) / var(--small-line) var(--mono) }
+.plain { white-space: pre-wrap; overflow-wrap: anywhere }
+.link { display: inline; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere }
+.link:hover { color: var(--accent-hover) }
 .number { font-variant-numeric: tabular-nums }
 /* Only for assistive technology. */
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
@@ -39,10 +43,12 @@ code, pre, kbd { font-family: var(--mono) }
   min-height: var(--control-l); padding: 0 var(--space-m); border: 1px solid var(--edge); border-radius: var(--round);
   color: var(--text); font-weight: var(--medium); white-space: nowrap;
 }
-.button:hover { background: var(--hover) }
+.button:disabled, .pick:disabled, .project:disabled { color: var(--quiet) }
+.button:not(:disabled):hover { background: var(--hover) }
 .button:active { background: var(--pressed) }
 .button.main { border-color: transparent; background: var(--accent); color: var(--window) }
-.button.main:hover { background: var(--accent-hover) }
+.button.main:disabled { background: var(--edge); color: var(--window) }
+.button.main:not(:disabled):hover { background: var(--accent-hover) }
 .button.main:active { background: var(--accent-pressed) }
 .button.main:focus-visible { outline-offset: 2px }
 
@@ -64,7 +70,7 @@ input::placeholder, textarea::placeholder { color: var(--quiet); opacity: 1 }
   box-shadow: var(--shadow); color: var(--text); outline: 0;
 }
 /* The entry that the pointer or the keys have chosen, in Search and in menus. */
-.popup [data-highlighted] { background: var(--chosen); outline: 1px solid var(--edge); outline-offset: -1px }
+.popup [role][data-highlighted] { background: var(--chosen); outline: 1px solid var(--edge); outline-offset: -1px }
 .popup-label { padding: var(--space-xs) var(--space-s); color: var(--quiet); font-size: var(--small); line-height: var(--small-line) }
 .tip { display: flex; gap: var(--space-s); padding: var(--space-xs) var(--space-s); border-radius: var(--round); font-size: var(--small); line-height: var(--small-line) }
 

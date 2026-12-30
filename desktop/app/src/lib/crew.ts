@@ -75,6 +75,8 @@ export interface Agent {
   orphan?: boolean
   history: Entry[]
   seq: number
+  // When it started first, and when its state changed last.
+  since: number | null
   changed: number
   order: number
 }
@@ -147,7 +149,7 @@ export class Crew {
       get question() {
         return this.questions.values().next().value ?? null
       },
-      history: [], seq: -1, changed: 0, order: number ? Number(number[1]) : 1e9 + this.joined++,
+      history: [], seq: -1, since: null, changed: 0, order: number ? Number(number[1]) : 1e9 + this.joined++,
     }
     this.workers.set(id, agent)
     return agent
@@ -256,6 +258,7 @@ export class Crew {
     agent.seq = seq
     agent.changed = time
     if (start) {
+      agent.since ??= time
       // A resume already has a message from its sender.
       const first = !agent.end
       beginAttempt(agent)

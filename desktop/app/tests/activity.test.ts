@@ -11,11 +11,11 @@ const details = (call: Call, elapsed = "") =>
 
 test.each<[Partial<Item>, string, string, string]>([
   [{ kind: "mcpToolCall", text: "workspace · read_file" }, "Read file", "workspace", "read"],
-  [{ kind: "mcpToolCall", text: "fern · worker_start" }, "Fern", "worker start", "fern"],
-  [{ kind: "mcpToolCall", text: "fern · worker_start", target: "CLI picker", worker: "w3" }, "Fern", "worker start · CLI picker · w3", "fern"],
+  [{ kind: "mcpToolCall", text: "fern · worker_start" }, "Heldout", "worker start", "fern"],
+  [{ kind: "mcpToolCall", text: "fern · worker_start", target: "CLI picker", worker: "w3" }, "Heldout", "worker start · CLI picker · w3", "fern"],
   [{ kind: "dynamicToolCall", text: "Tool · check_links" }, "check links", "", "tool"],
   [{ kind: "collabAgentToolCall", text: "Agent · spawnAgent" }, "Agent", "spawnAgent", "collabAgentToolCall"],
-  [{ text: "mcp__fern__task_list" }, "Fern", "task list", "fern"],
+  [{ text: "mcp__fern__task_list" }, "Heldout", "task list", "fern"],
   [{ text: "mcp__workspace__read_file" }, "Read file", "workspace", "read"],
   [{ text: "Read", target: "a.rs", model: "Opus 5.5" }, "Read file", "a.rs", "read"],
   [{ text: "view_file" }, "Read file", "", "read"],

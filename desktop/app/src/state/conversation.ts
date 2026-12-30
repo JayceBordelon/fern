@@ -12,6 +12,7 @@ import { Markdown } from "../lib/markdown"
 import { effortName, family, modelName, type Family } from "../lib/models"
 import { Stream, pageClock, type Clock } from "../lib/stream"
 import { cleanTerminal } from "../lib/text"
+import type { Turn } from "../lib/work"
 import { product } from "../product"
 import type { HandoffResult } from "./handoffs"
 import type { Inquiry } from "./approvals"
@@ -104,8 +105,11 @@ export interface Heading {
   model: string
   family: Family
   effort: string
-  // The messages of agents that started the turn.
+  // Whether the user started the turn, and otherwise the messages of agents that did.
+  own: boolean
   cause: readonly Cause[]
+  // When it began, on the clock of the daemon.
+  at: number
   settled: Store<boolean>
 }
 
@@ -113,6 +117,9 @@ export interface Ending {
   type: "ending"
   key: string
   status: "completed" | "failed" | "interrupted"
+  at: number
+  // How long the turn took.
+  ms: number
   text: string
   usage: string
   // The replies as Markdown, and what the user sent if it can be tried again.
@@ -148,7 +155,7 @@ const phases: Record<string, string> = {
 }
 const idle: Status = { phase: "", label: "", elapsed: "", metrics: "", waiting: false, canStop: false, silent: false }
 
-interface Turn {
+interface Running {
   prefix: string
   model: string
   prompt: string
@@ -168,7 +175,7 @@ class Track {
   readonly items = new Map<string, Message | ToolCall>()
   readonly active = new Map<string, ToolCall>()
   readonly stream: Stream
-  turn: Turn | null = null
+  turn: Running | null = null
   lastGroup: ToolGroup | null = null
   startedAt = 0
 
@@ -324,6 +331,17 @@ export class Conversation {
     for (const entry of [...this.past.get(), ...this.live.get()]) if (entry.type === type) this.remove(entry.key)
   }
 
+  // When the turns on screen began and ended, the oldest one first.
+  get turns() {
+    const turns: Turn[] = []
+    for (const entry of [...this.past.get(), ...this.live.get()]) {
+      if (entry.type === "heading") turns.push({ own: entry.own, from: entry.at, until: null, ending: "" })
+      const last = turns.at(-1)
+      if (entry.type === "ending" && last) Object.assign(last, { until: entry.at, ending: entry.key })
+    }
+    return turns
+  }
+
   nextKey(type: string) {
     return type + "-" + ++this.serial
   }
@@ -344,7 +362,7 @@ export class Conversation {
         const own = row.from === "user", text = own ? row.text || imageCount(row.images) : ""
         if (own) this.put(track, { id: "user-" + row.id, role: "user", text })
         const from = { background: "after background work", command: "after your command" }[row.from as string]
-        this.begin(track, own ? row.text : "", row.model, [effortName(row.effort), from].filter(Boolean).join(" · "), row.cause ?? [])
+        this.begin(track, own, own ? row.text : "", row.model, [effortName(row.effort), from].filter(Boolean).join(" · "), row.cause ?? [], row.at_ms ?? Date.now())
         track.startedAt = this.timers.now() - Math.max(0, Date.now() - (row.at_ms ?? Date.now()))
         if (!track.playing) this.startedAt = track.startedAt
         break
@@ -444,12 +462,12 @@ export class Conversation {
     })
   }
 
-  private begin(track: Track, prompt: string, model: string, effort: string, cause: readonly Cause[]) {
+  private begin(track: Track, own: boolean, prompt: string, model: string, effort: string, cause: readonly Cause[], at: number) {
     track.stream.clear()
     track.lastGroup = null
     track.active.clear()
     const heading: Heading = {
-      type: "heading", key: this.nextKey("turn"), model: modelName(model), family: family(model), effort, cause, settled: new Store(false),
+      type: "heading", key: this.nextKey("turn"), model: modelName(model), family: family(model), effort, own, cause, at, settled: new Store(false),
     }
     track.turn = { prefix: heading.key + "/", model: heading.model, prompt, heading, answers: [], groups: [], phase: "", why: "", steps: "" }
     this.push(track, heading)
@@ -473,7 +491,7 @@ export class Conversation {
     if (!track.playing) this.tick()
   }
 
-  private plan(track: Track, turn: Turn, steps: readonly Step[]) {
+  private plan(track: Track, turn: Running, steps: readonly Step[]) {
     if (!turn.plan) {
       turn.plan = new Plan(this.nextKey("plan"))
       track.lastGroup = null
@@ -586,7 +604,7 @@ export class Conversation {
       if (!touched && !failed && !stopped && done === state.get().calls.length) state.patch({ open: false })
     const elapsed = ms < 1000 ? "<1s" : duration(ms)
     this.push(track, {
-      type: "ending", key: this.nextKey("ending"), status,
+      type: "ending", key: this.nextKey("ending"), status, at: turn.heading.at + ms, ms,
       text: failed ? "Failed after " + elapsed : stopped ? "Stopped after " + elapsed : "Worked for " + elapsed,
       usage: usageText(turn.usage), copy: turn.answers.map(({ state }) => state.get().text).join("\n\n"),
       prompt: failed || stopped ? turn.prompt : "", reason: reason || "",

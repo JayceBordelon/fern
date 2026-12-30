@@ -26,7 +26,7 @@ interface Part {
 
 const Lines = memo(function Lines({ lines, from, to, more }: Part) {
   return (
-    <span className="lines">
+    <span className="lines" style={{ "--lines": to - from }}>
       {lines.slice(from, to).map((line, i) => <span key={i}><Spans line={line} />{from + i < to - 1 || more ? "\n" : ""}</span>)}
     </span>
   )

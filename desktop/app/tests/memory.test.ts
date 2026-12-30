@@ -112,7 +112,7 @@ test("A reset says how many files stay and why", async () => {
   await memory.refresh()
   memory.reset()
   await choose("Everything")
-  expect(state().status.text).toBe("Deleted everything. 1 file stays, because Fern can’t use it: global/key.md (This file is over 16 KB.)")
+  expect(state().status.text).toBe("Deleted everything. 1 file stays, because Heldout can’t use it: global/key.md (This file is over 16 KB.)")
 })
 
 test("A refusal or a lost daemon keeps the draft and says why", async () => {
@@ -166,7 +166,7 @@ function recalling() {
 test("A match is an offer and costs nothing without a choice", async () => {
   const { recall, sent, show } = recalling()
   await show()
-  expect(recall.offer.get()!.summary).toBe("Fern recalled 1 note · Review")
+  expect(recall.offer.get()!.summary).toBe("Heldout recalled 1 note · Review")
   expect(await recall.prepare(text)).toEqual({ selected: [], tokens: 0, wire: text })
   expect(await recall.prepare("another draft")).toBeNull()
   expect(sent).toHaveLength(1)

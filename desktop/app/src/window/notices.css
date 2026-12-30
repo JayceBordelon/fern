@@ -1,0 +1,16 @@
+/* Everything between the conversation and the message field. It scrolls once it takes too much of the window. */
+.waiting { max-height: 44vh; overflow-y: auto }
+.waiting > * > :last-child, .waiting > section { margin-bottom: var(--space-m) }
+.notice { display: flex; align-items: center; gap: var(--space-s); padding: var(--space-s) var(--space-s) var(--space-s) var(--space-m); border: 1px solid var(--border); border-radius: var(--round-large) }
+.notice + .notice { margin-top: var(--space-s) }
+.notice > svg { align-self: flex-start; margin-top: var(--space-s); color: var(--quiet) }
+.notice > :is(span, div) { flex: 1; min-width: 0; padding-block: calc((var(--control-l) - var(--ui-line)) / 2); overflow-wrap: anywhere }
+.notice[data-kind="error"] > svg:first-child { color: var(--failed) }
+
+/* The messages that wait in the daemon. */
+.follow-head { display: flex; align-items: center; gap: var(--space-s); min-height: var(--control-l) }
+.follow-head .button { margin-left: auto }
+.follow { display: flex; align-items: center; gap: var(--space-s); min-height: var(--control-l) }
+.follow > .cut { font-family: var(--mono) }
+.follow > .follow-end { display: flex; flex: none; align-items: center; margin-left: auto }
+.follow > textarea { flex: 1; min-width: 0; padding: var(--space-xs) var(--space-s); border: 1px solid var(--edge); border-radius: var(--round); background: none; font-family: var(--mono); resize: vertical }

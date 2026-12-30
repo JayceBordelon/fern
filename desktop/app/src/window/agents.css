@@ -14,7 +14,7 @@
 /* Lower than the line, so two of them below each other stay apart. */
 .agent > .state { align-self: center; line-height: 16px }
 .agent-name { font-weight: var(--medium) }
-.agent:is([data-state="queued"], [data-state="finished"]) > .agent-name { color: var(--quiet); font-weight: var(--regular) }
+.agent:is([data-state="queued"], [data-state="stopped"], [data-state="finished"]) > .agent-name { color: var(--quiet); font-weight: var(--regular) }
 /* From an agent to those it started, past its second line. */
 .agent:has(+ .branches)::before { content: ""; position: absolute; top: var(--line); left: 3.5ch; height: calc((var(--lines) - 1) * var(--line)); border-left: 1px solid var(--edge) }
 
