@@ -16,12 +16,13 @@ npm run dev
 
 Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`, which works from any folder of a web server. `npm run preview` serves it.
 
-`npm run check` runs the compiler and the linter, also over the window in `desktop/app`, and `npm test` the tests of the scripts. The tests of the window are in `desktop/app/tests`. [STANDARDS.md](STANDARDS.md) lists the rules behind both.
+`npm run check` runs the compiler and the linter, also over the window in `desktop/app`, and `npm test` the tests of the scripts and the screens. The other tests of the window are in `desktop/app/tests`. [STANDARDS.md](STANDARDS.md) lists the rules behind both.
 
 ## Addresses
 
 | Address | What it shows |
 |---|---|
+| `#/` | Links to everything below, and to each screen in all of its states |
 | `#/run` | A running job. One agent asks, one is sent back, one starts an agent of its own |
 | `#/question` | A job that stands still until you answer |
 | `#/returned` | Work that was sent back, with the reason |
@@ -30,8 +31,13 @@ Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`,
 | `#/plain` | A chat without agents |
 | `#/many` | Twelve agents, a long name and two open questions |
 | `#/new` | A new chat |
+| `#/welcome` | The first start, before anybody has signed in |
+| `#/settings`, `#/personalization`, `#/history`, `#/connections` | The screens in the place of the chat |
+| `#/viewer`, `#/output` | A file or the changes of the agents, and what a command printed |
+| `#/waiting` | Messages that wait above the message box, also while nobody is signed in |
 
 - Search lists the other chats as earlier ones, to read.
+- `#/connections?state=signed-out` shows a screen in one of its states. [The list of states](src/preview/screens/scenes.ts) is also what the tests open.
 - `#/run?t=30` starts the job at second 30, and `#/run?t=30&pause` stands still there.
 - The bar above the window belongs to the preview. It pauses, restarts and slows down the job.
 
@@ -45,6 +51,7 @@ open -na "Google Chrome" --args --app=http://127.0.0.1:3022
 
 | Folder | What is in it |
 |---|---|
-| `src/preview` | The bar and the scripted chats |
-| `tests` | The scripts and the addresses |
+| `src/preview` | The start page, the bar and the scripted chats |
+| `src/preview/screens` | Made-up answers for each state of a screen |
+| `tests` | The scripts, the addresses and every screen in its states |
 | `shots` | The main states at 1440x900 in both themes |

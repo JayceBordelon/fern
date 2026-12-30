@@ -122,7 +122,7 @@ test.each<[Partial<HandoffEvent>, string]>([
   [{ status: "not_run", reason: "declined" }, "mail · send was declined and did not run. Do not ask for it again or try another way without new instructions."],
   [{ status: "not_run", reason: "busy" }, "Too many requests were already waiting, so mail · send did not run."],
   [{ status: "not_run", reason: "unreported", tools: ["read", "list"] }, "Codex does not list send on mail, so nothing ran. It lists read, list."],
-  [{ status: "not_run", reason: "unreported", tools: [] }, "Codex lists no connected server named mail, so nothing ran. Settings > MCP servers shows the names each client uses."],
+  [{ status: "not_run", reason: "unreported", tools: [] }, "Codex lists no connected server named mail, so nothing ran. Connections shows the names each client uses."],
   [{ status: "not_run", reason: "strayed", other: "another tool" }, "Codex started another tool instead, so Heldout ended its session. The approved call did not run. Heldout cannot undo what had already started."],
   [{ status: "not_run", reason: "skipped" }, "Codex finished without calling mail · send."],
   [{ status: "not_run", reason: "stopped" }, "The handoff was stopped before mail · send ran."],

@@ -324,7 +324,7 @@ async fn serve_session(
     }
     if starts_command(&body) && !from_window(pid) {
         let message = "Only the window of Fern Desktop can run a command, and this daemon belongs to another \
-            copy of Fern. Choose Stop Fern and all agents in Settings, then Try again.";
+            copy of Fern. Choose Stop Heldout in Settings, then Try again.";
         let reply = json!({"ok":false,"error":{"code":"window","message":message}});
         return write(&mut io, &reply, MAX_SESSION).await;
     }

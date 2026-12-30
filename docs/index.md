@@ -105,13 +105,13 @@ To build the app yourself on either system, follow the [local builds](../desktop
 1. Open Heldout and [sign in](account.md#sign-in) with Google.
 2. Type what you want. **Settings** picks the model and effort.
 3. Press **Enter** and choose the folder to work in.
-4. Watch agents in the sidebar and open their changes in the viewer.
+4. Watch the agents on the left and open their changes in the viewer.
 
 Heldout keeps [one chat open](app.md#one-open-chat), so closing the window loses nothing.
 
 ## Upgrade
 
-1. Finish active work, choose **Stop Fern and all agents** under **Settings > Advanced**, then quit. The daemon stays stopped until you open Heldout again. In a terminal, quit the app and run `fern stop` instead. The app [brings `fern`](config.md#command-line).
+1. Finish active work, choose **Stop Heldout** in **Settings**, then quit. The daemon stays stopped until you open Heldout again. In a terminal, quit the app and run `fern stop` instead. The app [brings `fern`](config.md#command-line).
 2. Back up `fern.db` and, if they exist, `fern.db-wal` and `fern.db-shm` ([where they are](config.md#where-things-live)). You need them to go back. Your [notes](learning.md#notes-are-files) are files in a folder of their own.
 3. On a Mac, move the old app out of **Applications** and keep it, in case you want to go back.
 4. Install the new version with the steps above.
@@ -134,7 +134,7 @@ An older version may open the newer database, but it ignores what the newer vers
 ## Remove
 
 1. If you chose **Also with the lid closed** in Settings, choose another option, so that the [Mac service](app.md#keep-awake) removes itself. If you delete Heldout first, sleep works as usual, and the idle service stays until you delete Heldout's state folder.
-2. Finish active work, choose **Stop Fern and all agents** under **Settings > Advanced**, then quit.
+2. Finish active work, choose **Stop Heldout** in **Settings**, then quit.
 3. On a Mac, delete **Fern Desktop** from **Applications**. On Linux, run:
 
 ```sh
@@ -147,7 +147,7 @@ Your settings and history [stay on your computer](config.md#where-things-live). 
 ## Guides
 
 - [How Heldout learns](learning.md): what it remembers and how to undo it.
-- [The app](app.md): the session, approvals, sidebar, viewer and Settings.
+- [The app](app.md): the chat, approvals, agents, viewer and Settings.
 - [How it works](https://fern-agent.com/docs/how-it-works/): an interactive diagram of the processes.
 - [Tasks and models](multi-model.md): tasks, acceptance, model choice and file access.
 - [Agent messages](messages.md): questions, delivery and the client protocol.

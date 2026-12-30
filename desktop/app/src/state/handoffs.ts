@@ -22,7 +22,7 @@ function outcome({ client, server, operation, status, reason, other, tools }: Ha
     case "busy": return "Too many requests were already waiting, so " + call + " did not run."
     case "unreported": return tools?.length ?
       name + " does not list " + operation + " on " + server + ", so nothing ran. It lists " + tools.join(", ") + "." :
-      name + " lists no connected server named " + server + ", so nothing ran. Settings > MCP servers shows the names each client uses."
+      name + " lists no connected server named " + server + ", so nothing ran. Connections shows the names each client uses."
     case "strayed": return name + " started " + (other || "something else") + " instead, so " + product +
       " ended its session. The approved call did not run. " + product + " cannot undo what had already started."
     case "skipped": return name + " finished without calling " + call + "."
@@ -48,7 +48,7 @@ function question(entry: HandoffEvent, known: Harness[]) {
   const name = only ? nameOf(clients[0]) : "The client you choose"
   return {
     title: "Let " + (only ? name : "another client") + " make this call?",
-    why: driver + " says it cannot reach this tool. " + name + " uses its own sign-in, in a new session in this workspace. " +
+    why: driver + " says it cannot reach this tool. " + name + " uses its own sign-in, in a new session in this project. " +
       clients.map((client) => routes[client]).join(" or ") + ". Native rules may allow actions before " + product + " can stop them.",
     repeat: entry.repeat ? "You declined this same call earlier in this session." : "",
     scope: (known.length ? known.map(nameOf).join(" and ") + " listed this tool earlier. " + product + " checks again before the call." :

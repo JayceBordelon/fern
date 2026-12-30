@@ -169,7 +169,7 @@ export class Session {
       settings: { title: "Open Settings", run: () => this.open("settings") },
       model: { title: "Choose the model and effort", run: () => this.open("model") },
       restart: { title: "Start a new chat with an empty context", run: () => this.open("chat"), whole: true },
-      tools: { title: "Interactive clients and tools", run: () => this.open("tools") },
+      tools: { title: "Open Connections", run: () => this.open("tools") },
       transcript: { title: "Expand or collapse tool calls", run: () => this.conversation.expand() },
     }, () => this.state.get().online, () => this.typed())
     this.images = new Images(() => !!this.sending, () => this.update(), options.openImage)
