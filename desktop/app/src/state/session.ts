@@ -96,6 +96,8 @@ export interface SessionOptions {
   follow: (run: string) => void
   // The Orchestrator, or an agent through it, wants a file to be seen.
   view: (request: ViewRequest) => void
+  // The daemon refused something because nobody is signed in.
+  signedOut: () => void
   openImage?: typeof openImage
   clock?: Clock
   timers?: Timers
@@ -205,8 +207,13 @@ export class Session {
   // ---- the daemon
 
   // "offline" means that nobody answered, any other error is a no.
-  private request(body: SessionBody) {
-    return this.options.bridge.invoke("session", { body })
+  private async request(body: SessionBody) {
+    try {
+      return await this.options.bridge.invoke("session", { body })
+    } catch (reason) {
+      if (codeOf(reason) === "signed_out") this.options.signedOut()
+      throw reason
+    }
   }
 
   private async local(...[area, body]: ["ledger", LedgerBody] | ["memory", MemoryBody]) {
@@ -235,7 +242,8 @@ export class Session {
     void this.recall.loadUsage()
   }
 
-  private readonly error = (reason: unknown) => this.state.patch({ error: reason ? messageOf(reason) : "" })
+  // The sign-in screen says enough about a missing sign-in.
+  private readonly error = (reason: unknown) => this.state.patch({ error: reason && codeOf(reason) !== "signed_out" ? messageOf(reason) : "" })
 
   private receipt(receipt: string) {
     this.state.patch({ receipt })

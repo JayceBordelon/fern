@@ -46,6 +46,8 @@ export class App {
   readonly terminal: Terminal
   readonly chats: Chats
   readonly appearance: Store<Appearance>
+  // Whether somebody is signed in. Otherwise the daemon starts nothing, and the sign-in screen stands in the place of the chat.
+  readonly signedIn = new Store(true)
   // Search. Once it is closed, the focus is back where it was. Once it is left, the focus belongs to what opens instead.
   readonly search = new Store<"closed" | "open" | "left">("closed")
   readonly confirmation = new Store<Confirmation | null>(null)
@@ -73,7 +75,7 @@ export class App {
       },
     })
     this.session = new Session({
-      bridge, clock, timers, openImage, questions: this.questions, view: this.viewer.suggest,
+      bridge, clock, timers, openImage, questions: this.questions, view: this.viewer.suggest, signedOut: () => this.signedIn.set(false),
       follow: (run) => {
         if (run === this.run) return
         this.run = run
@@ -105,9 +107,20 @@ export class App {
     }
     this.settings = new Settings(bridge, timers)
     this.terminal = new Terminal(bridge, (reason) => this.session.state.patch({ error: String(reason) }))
+    // Its commands can sign out too.
+    this.terminal.state.subscribe(() => {
+      if (!this.terminal.state.get()) void this.checkSignIn()
+    })
+    // Nothing leads around the sign-in screen.
+    this.signedIn.subscribe(() => {
+      if (this.signedIn.get()) return
+      this.search.set("closed")
+      this.confirmation.set(null)
+    })
   }
 
   async start() {
+    await this.checkSignIn()
     await this.agents.start()
     await this.terminal.start()
     void this.settings.checkTranslated()
@@ -117,6 +130,19 @@ export class App {
     } catch (reason) {
       this.session.state.patch({ error: String(reason) })
     }
+  }
+
+  // Signing out in a terminal, or a sign-in that the server ended, shows as soon as somebody looks. No answer changes nothing.
+  readonly checkSignIn = async () => {
+    try {
+      this.signedIn.set(await this.bridge.invoke("signed_in"))
+    } catch { /* The daemon still refuses what needs a sign-in. */ }
+  }
+
+  // Agents that run finish. Rejects with a reason to show.
+  readonly signOut = async () => {
+    await this.bridge.invoke("sign_out")
+    this.signedIn.set(false)
   }
 
   // A control that goes away with its click leaves the focus to the message field.

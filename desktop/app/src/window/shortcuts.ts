@@ -20,7 +20,7 @@ export function useShortcuts(app: App) {
 
 function find(app: App, event: KeyboardEvent): (() => void) | undefined {
   const { ctrlKey, metaKey, altKey, shiftKey, repeat } = event, key = event.key.toLowerCase()
-  if (altKey || shiftKey) return
+  if (altKey || shiftKey || !app.signedIn.get()) return
   // An open menu or dialog has its own use for Escape.
   if (key === "escape" && !document.querySelector(".popup:not(.tip)")) {
     if (app.chats.reading.get()) return app.chats.close

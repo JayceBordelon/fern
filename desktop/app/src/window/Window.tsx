@@ -5,6 +5,7 @@ import { Confirm } from "../parts/Confirm"
 import { Guard } from "../parts/Guard"
 import { LinkContext } from "../parts/Markdown"
 import { Screens } from "../screens/Screens.tsx"
+import { SignIn } from "../screens/SignIn"
 import type { App } from "../state/app"
 import { useStore } from "../state/use"
 import { AppContext } from "./app"
@@ -14,7 +15,7 @@ import { useShortcuts } from "./shortcuts"
 import "./window.css"
 
 export function Window({ app }: { app: App }) {
-  const reading = useStore(app.chats.reading)
+  const reading = useStore(app.chats.reading), signedIn = useStore(app.signedIn)
   useShortcuts(app)
   useLeaving(app)
   return (
@@ -22,7 +23,7 @@ export function Window({ app }: { app: App }) {
       <LinkContext value={app.follow}>
         <Tooltip.Provider delay={500}>
           <div className="window"><Guard fallback={<Broken />}>
-            {reading ? <Earlier key={reading.chat.run} reading={reading} /> : <ChatView />}
+            {!signedIn ? <SignIn /> : reading ? <Earlier key={reading.chat.run} reading={reading} /> : <ChatView />}
             <Screens /><Palette /><Confirm store={app.confirmation} />
           </Guard></div>
         </Tooltip.Provider>
@@ -39,6 +40,7 @@ function useLeaving(app: App) {
       app.agents.setShown()
       if (document.hidden) app.leave()
     }, { signal })
+    addEventListener("focus", () => void app.checkSignIn(), { signal })
     addEventListener("pagehide", () => app.leave(), { signal })
     return () => gone.abort()
   }, [app])

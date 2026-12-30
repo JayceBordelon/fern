@@ -13,6 +13,13 @@ type Shell = { key: number; workspace: string; cols: number; rows: number; mode:
 // Every command of the shell with its arguments and its result. A new command needs one line here.
 export interface Commands {
   chat_info: Reply<undefined, ChatInfo>
+  signed_in: Reply<undefined, boolean>
+  // The email is for the window alone.
+  account: Reply<undefined, { email: string } | null>
+  // Ends once the browser has come back, and rejects with a reason to show.
+  sign_in: Reply<undefined, null>
+  sign_in_cancel: Reply<undefined, null>
+  sign_out: Reply<undefined, null>
   session_open: Reply<undefined, null>
   session: Reply<{ body: SessionBody }, SessionResult>
   follow: Reply<{ run: string }, null>

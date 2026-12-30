@@ -423,6 +423,8 @@ export class Daemon {
       this.arrive = message => message ? reject({message}) : (this.signedOut = false,resolve(null))
     })
     if (name === "sign_in_cancel") return void this.arrive("The sign-in was cancelled.")
+    if (name === "account") return this.signedOut ? null : {email:"mira@example.com"}
+    if (name === "sign_out") return void (this.signedOut = true)
     if (name === "follow") return void setTimeout(() => this.follow(args.run))
     if (name === "code_files") return this.groups ?? []
     if (name === "local_data") return {}

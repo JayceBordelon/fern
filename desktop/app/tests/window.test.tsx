@@ -2,6 +2,7 @@
 import { renders } from "./renders"
 import { expect, test, vi } from "vitest"
 import { Message } from "../src/state/conversation"
+import { fault } from "./page"
 import { show } from "./show"
 
 test("While a long answer streams into 200 messages, only its own components render", async () => {
@@ -239,4 +240,52 @@ test("On a Mac with Apple silicon, the app for Intel offers the other one", asyn
   expect(text()).toContain("This is the Intel version of Heldout.")
   await click("Get the one for Apple silicon")
   expect(bridge.calls.map(({ name }) => name)).toContain("download_native")
+})
+
+test("While nobody is signed in, the sign-in screen has the place of the chat, and a message stays unsent", async () => {
+  const { app, all, bridge, daemon, press, said, send, state, text, wait } = await show("finished"), chat = () => all("textarea").length > 0
+  const look = async () => {
+    window.dispatchEvent(new Event("focus"))
+    await wait()
+  }
+  daemon.refuse.send = fault("signed_out", "Sign in with Google first.")
+  daemon.signedOut = true
+  app.search.set("open")
+  await send("Ship it")
+  expect([chat(), text(), state().error, app.search.get()]).toEqual([false, expect.stringMatching(/^Sign in to use Heldout/), "", "closed"])
+  await press("k", document.body, { ctrlKey: true })
+  await press("n", document.body, { ctrlKey: true })
+  expect([app.search.get(), app.confirmation.get(), daemon.calls.filter(({ op }) => op === "restart")]).toEqual(["closed", null, []])
+  // Without an answer of the shell, nothing changes.
+  bridge.answers.signed_in = () => Promise.reject("gone")
+  await look()
+  expect(chat()).toBe(false)
+  delete bridge.answers.signed_in
+  daemon.refuse = {}
+  daemon.signedOut = false
+  await look()
+  expect(document.activeElement).toBe(document.querySelector("textarea"))
+  await press("Enter")
+  expect(said().at(-1)).toBe("Ship it")
+})
+
+test("Signing out shows the sign-in screen, and a refusal leaves the chat", async () => {
+  const { app, all, bridge, wait } = await show("working")
+  bridge.answers.sign_out = () => Promise.reject({ message: "Could not sign out." })
+  await expect(app.signOut()).rejects.toThrow("Could not sign out.")
+  expect(all("textarea")).toHaveLength(1)
+  delete bridge.answers.sign_out
+  await app.signOut()
+  await wait()
+  expect(all("textarea")).toHaveLength(0)
+})
+
+test("After a sign-out, a waiting message says why it waits", async () => {
+  const { click, daemon, text, texts, wait } = await show("queued")
+  daemon.refuse.resume = fault("signed_out", "Sign in with Google first.")
+  daemon.waiting("signed_out")
+  await wait(50)
+  expect(texts(".follow-head [role=status]")).toEqual(["Paused because nobody is signed in"])
+  await click("Resume")
+  expect(text()).toMatch(/^Sign in to use Heldout/)
 })

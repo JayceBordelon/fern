@@ -69,6 +69,7 @@ The script stages both executables, a desktop entry and an icon in `desktop/dist
 
 - A component reads a store with `useStore`, which renders it again only when that store changes. A streaming answer has a store of its own, so the conversation around it stays as it is.
 - A screen in `list` of `src/screens/screens.ts` has an entry in Search and its keys. `src/screens/Screens.tsx` draws the one that is open.
+- `src/screens/SignIn.tsx` stands in the place of the chat while `signedIn` of `src/state/app.ts` is false.
 - [The rules](../heldout-app/STANDARDS.md) say how the code is written, and [the preview](../heldout-app/README.md) plays scripted chats in the same window without Rust.
 
 | Task | Command, from the repository root |
