@@ -121,6 +121,12 @@ pub fn memory_dir() -> PathBuf {
         .or_else(|| Some(env("FERN_HOME")?.join("memory")))
         .unwrap_or_else(|| home().join(".heldout/memory"))
 }
+/// The same folder, made when there is none yet.
+pub fn notes_folder() -> anyhow::Result<PathBuf> {
+    let dir = memory_dir();
+    memory::folder(&dir)?;
+    Ok(dir)
+}
 #[cfg(test)]
 fn dir(_: &str, _: &str) -> PathBuf {
     // Every current-thread test gets a private home without mutating the process environment, and

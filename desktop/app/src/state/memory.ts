@@ -1,4 +1,4 @@
-// Settings > Personalization. Notes and quotes stay with the local daemon, which owns every rule about them.
+// Settings > Personalization. The local daemon owns every rule about notes, which are files, and quotes.
 // This store holds all it keeps, asks before a conflict or a deletion, and adds nothing to a message on its
 // own. The replies are described in cli/src/memory.rs.
 import type { MemoryBody, MemoryChange, MemoryList, Note, Suggestion } from "../bridge/data"
@@ -14,7 +14,7 @@ const quoted = (texts: string[]) => texts.map((text) => "“" + text + "”").jo
 // One line about a note: where it came from, where it applies and how it did.
 export const aboutNote = ({ source, scope, stage, always, helpful, enabled }: Note) =>
   joined([
-    (source.kind === "learned" ? "From your corrections, confirmed " : "Saved by you ") + day(source.at),
+    (source.kind === "learned" ? "From your corrections, confirmed " : "Saved by " + (source.author ?? "you") + " ") + day(source.at),
     source.edited && "Edited " + day(source.edited), places[scope], only(stage), always && "Any message",
     helpful != null && (helpful ? "Rated helpful" : "Rated not helpful"), !enabled && "Paused",
   ])
@@ -121,7 +121,7 @@ export class Memory {
     if (await this.load()) this.say("")
   }
 
-  readonly set = (setting: { recall?: boolean; learning?: boolean }) => this.act({ op: "settings", ...setting })
+  readonly set = (setting: { recall?: boolean; learning?: boolean; saves?: boolean }) => this.act({ op: "settings", ...setting })
   readonly write = (fields: Partial<Draft>) => this.state.patch({ draft: { ...this.state.get().draft, ...fields } })
   readonly edit = ({ id, text, scope, always }: Note) => this.state.patch({ draft: { id, text, scope, always: !!always } })
   readonly discard = () => this.state.patch({ draft: empty })

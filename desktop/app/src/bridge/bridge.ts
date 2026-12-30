@@ -24,6 +24,7 @@ export interface Commands {
     { workspace: string; area: "ledger"; body: LedgerBody } | { workspace: string; area: "memory"; body: MemoryBody },
     LocalResult
   >
+  open_notes: Reply<undefined, null>
   discover_connections: Reply<{ workspace: string; harness: Harness }, Connections>
   recent_failures: Reply<undefined, Failure[]>
   render_failed: Reply<{ driver: string }, null>

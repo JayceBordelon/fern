@@ -95,6 +95,11 @@ pub fn init(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Creates the folder of the notes with its README.
+pub(crate) fn folder(root: &Path) -> Result<()> {
+    Folder::create(root).map(drop)
+}
+
 /// Runs one request on the store thread, with its own transaction. The files of `project` are in `root`.
 pub(crate) fn apply(
     conn: &mut Connection,

@@ -28,7 +28,8 @@ export const scenes = {
           {id:"n1",text:"Use kilometers.",tokens:6,why:["distance"],source:own,scope:"workspace"},
           {id:"n2",text:"Draw axes in gray.",tokens:6,why:["chart"],source:learned,scope:"everywhere",overrides:["Draw axes in red."]}] : []} :
         body.op === "impact" ? {learning:true,weeks:[{offered:4,included:3,skipped:1,helpful:2,unhelpful:1,estimated_added_tokens:40}]} :
-        body.op === "list" ? {recall:true,learning:true,items:[
+        body.op === "list" ? {recall:true,learning:true,saves:true,
+          unreadable:[{file:"global/deploy.md",reason:"This looks like a password or a key. Keep those out of notes."}],items:[
           {...note,id:"a",text:"Use pnpm instead of npm.",always:true,helpful:true,for:[{quote:"No, use pnpm.",at:day}]},
           {...note,id:"b",text:"Write short commits.",enabled:false,source:learned,conflicts:[{text:"Write long commits."}]}],
           suggestions:[{...note,id:"c",text:"Prefer tables.",ready:true,days:2,for:[{quote:"A table please.",at:day}]},

@@ -39,9 +39,9 @@ const inside=node=>[node,...(node.children||[]).flatMap(inside)];
 globalThis.document={createElement:element,getElementById:()=>null,dispatchEvent(){},body:element("body")};
 document.activeElement=document.body;
 
-function setup(answer){
+function setup(answer,folder=async()=>{}){
   const root=element("div"), sent=[];
-  const memory=initMemory(root,async request=>{sent.push(request);return answer(request);});
+  const memory=initMemory(root,async request=>{sent.push(request);return answer(request);},folder);
   const all=tag=>inside(root).filter(node=>node.tag===tag);
   const press=async(label,where=root)=>{
     const button=inside(where).find(node=>node.tag==="button"&&node.textContent===label);
@@ -49,18 +49,18 @@ function setup(answer){
     button.focus();button.onclick();await tick();
   };
   const [draft]=all("textarea"), [scope]=all("select"), [form]=all("form");
-  const [recall,learning,always]=all("input");
+  const [recall,saves,learning,always]=all("input");
   const submit=async text=>{draft.value=text;form.onsubmit({preventDefault(){}});await tick();};
   const toggle=async(input,on)=>{input.checked=on;input.onchange();await tick();};
   const [status,question]=root.children;
-  return {root,memory,sent,all,press,draft,scope,recall,learning,always,submit,toggle,status,question};
+  return {root,memory,sent,all,press,draft,scope,recall,saves,learning,always,submit,toggle,status,question};
 }
 
 test("The panel shows everything the daemon keeps, with its source and the other side",async()=>{
   let list=lists[0];
   const ui=setup(request=>request.op==="list"?list:reply(request));
   await ui.memory.refresh();
-  assert.ok(ui.recall.checked && !ui.learning.checked);
+  assert.ok(ui.recall.checked && ui.saves.checked && !ui.learning.checked);
   assert.match(ui.root.textContent,/No notes yet/);
   list=lists[1];
   await ui.toggle(ui.learning,true);
@@ -70,6 +70,18 @@ test("The panel shows everything the daemon keeps, with its source and the other
   assert.match(suggestion.textContent,/You saidNo, use pnpm instead of npm\./);
   assert.match(note.textContent,/^Use npm for packages\.Saved by you .+ · All workspaces/);
   assert.match(note.textContent,/2 quotesYou also said/);
+});
+
+test("Notes of a model name it, and files that are not used say why",async()=>{
+  const [note]=lists[1].items, source={kind:"model",author:"Codex, gpt-6.3-astra",at:note.source.at,edited:null};
+  const unreadable=[{file:"global/key.md",reason:"This looks like a password or a key. Keep those out of notes."}];
+  const ui=setup(()=>({...holding([{...note,source}]),unreadable}),async()=>{throw "Could not open the folder with the notes.";});
+  await ui.memory.refresh();
+  const [saved,file]=ui.all("li");
+  assert.match(saved.textContent,/Saved by Codex, gpt-6\.3-astra /);
+  assert.match(file.textContent,/^global\/key\.mdThis looks like a password/);
+  await ui.press("Open the folder");
+  assert.equal(ui.status.textContent,"Could not open the folder with the notes.");
 });
 
 test("Only the person settles a conflict, and the draft survives until they do",async()=>{

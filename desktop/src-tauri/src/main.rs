@@ -146,6 +146,7 @@ fn main() {
             code::code_files,
             code::code_preview,
             history::local_data,
+            history::open_notes,
             history::discover_connections,
             session::session,
             session::session_open,

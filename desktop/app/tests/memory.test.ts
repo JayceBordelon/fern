@@ -14,7 +14,7 @@ const reply = (request: MemoryBody) => {
   return structuredClone(step.reply)
 }
 const lists: MemoryList[] = contract.filter(({ request }) => request.op === "list").map(({ reply }) => reply)
-const holding = (items: Note[], suggestions: MemoryList["suggestions"] = []): MemoryList => ({ recall: true, learning: true, items, suggestions })
+const holding = (items: Note[], suggestions: MemoryList["suggestions"] = []): MemoryList => ({ recall: true, learning: true, saves: true, items, suggestions })
 
 function setup(answer: (request: MemoryBody) => unknown) {
   const sent: any[] = [], memory = new Memory(async (body) => {
@@ -36,6 +36,8 @@ test("A note says where it came from and what stands against it", async () => {
   expect(aboutSuggestion(suggestions![0]!)).toBe("Said on 2 days · This workspace · Only in chat")
   expect(clashes(suggestions![0]!)).toBe("Goes against “Use npm for packages.”")
   expect(aboutNote(items![0]!)).toMatch(/^Saved by you .+ · All workspaces/)
+  const source = { kind: "model", author: "Codex, gpt-6.3-astra", at: 0 }
+  expect(aboutNote({ ...items![0]!, source })).toMatch(/^Saved by Codex, gpt-6\.3-astra /)
 })
 
 test("Only the person settles a conflict, and the draft survives until they do", async () => {

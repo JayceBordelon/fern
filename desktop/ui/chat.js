@@ -542,7 +542,7 @@ async function start(){
       void recall.summary();
     }
     return result;
-  });
+  },()=>invoke("open_notes"));
   $("settings").addEventListener("click",()=>{
     if($("learning-panel").open){void memory.refresh();void recall.summary();}
   });

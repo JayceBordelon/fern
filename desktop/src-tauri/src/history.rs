@@ -62,6 +62,17 @@ pub async fn local_data(
         .map_err(|_| UNAVAILABLE.into())
 }
 
+/// Shows the files of the notes, also when there is none yet.
+#[tauri::command]
+pub async fn open_notes() -> Result<(), String> {
+    let folder = tokio::task::spawn_blocking(fern::notes_folder).await;
+    let folder = folder
+        .ok()
+        .and_then(Result::ok)
+        .ok_or("Could not open the folder with the notes.")?;
+    crate::chat::reference::reveal(folder, true).await
+}
+
 async fn export(body: Value) -> Result<Value, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Export event log")

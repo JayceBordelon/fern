@@ -36,7 +36,7 @@ export function initRecall({mount,request,recipient,transcript,stats}){
       const box=node("input"),label=node("label"),copy=node("span",item.text);
       box.type="checkbox";box.onchange=refresh;
       choices.push({box,item});
-      copy.append(node("small",[...(item.why||[]),item.source?.kind==="learned"?"Confirmed correction":"Saved by you",
+      copy.append(node("small",[...(item.why||[]),item.source?.kind==="learned"?"Confirmed correction":"Saved by "+(item.source?.author||"you"),
         ...(item.overrides||[]).map(old=>"Overrides “"+old+"”"),item.scope==="everywhere"?"All workspaces":"This workspace","~"+item.tokens+" tokens"].join(" · ")));
       label.append(box,copy);group.append(label);
     }

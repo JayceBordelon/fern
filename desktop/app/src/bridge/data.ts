@@ -466,6 +466,8 @@ export interface Document {
 
 export interface MemorySource {
   kind: string
+  // The client and model that saved it, when kind is model.
+  author?: string
   at: number
   edited?: number
 }
@@ -498,8 +500,12 @@ export interface Suggestion extends Omit<Note, "source"> {
 export interface MemoryList {
   recall: boolean
   learning: boolean
+  // Whether the Orchestrator may save notes.
+  saves: boolean
   items?: Note[]
   suggestions?: Suggestion[]
+  // Files in the folder of the notes that are not used.
+  unreadable?: { file: string; reason: string }[]
 }
 
 export interface RecalledNote {
@@ -546,7 +552,7 @@ export type MemoryBody =
   | { op: "save"; id?: string; text?: string; scope?: string; always?: boolean; enabled?: boolean; resolve?: string }
   | { op: "forget" | "reject"; id: string }
   | { op: "confirm"; id: string; resolve?: string }
-  | { op: "settings"; recall?: boolean; learning?: boolean }
+  | { op: "settings"; recall?: boolean; learning?: boolean; saves?: boolean }
   | { op: "reset"; scope: "corrections" | "workspace" | "all" }
 
 export interface LedgerRow {
