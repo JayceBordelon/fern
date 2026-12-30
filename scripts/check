@@ -1,12 +1,12 @@
 #!/bin/sh
-# Test with a private home. Loopback tests bind their own ephemeral ports.
+# Test with a private home and workspace, also from inside a running Heldout. Loopback tests bind their own ephemeral ports.
 # One part: ./scripts/check lint, or test or desktop with any cargo nextest options, such as a test name.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HELDOUT_HOME="$tmp/home"
-unset HELDOUT_MEMORY
+unset HELDOUT_MEMORY HELDOUT_WORKSPACE
 mkdir "$HELDOUT_HOME"
 lint() {
   cargo fmt --all --check
