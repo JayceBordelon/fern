@@ -10,7 +10,7 @@ import {join} from "node:path"
 import {test} from "node:test"
 
 const SCRIPT = readFileSync(new URL("../../site/install",import.meta.url),"utf8")
-const RELEASES = "https://github.com/JayceBordelon/fern/releases"
+const RELEASES = "https://github.com/JayceBordelon/heldout/releases"
 const ASSET = `fern-${process.platform}-${process.arch}.tar.gz`
 const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 const which = tool => execFileSync("/bin/sh",["-c","command -v "+tool],{encoding:"utf8",env:{PATH:SYSTEM_PATH}}).trim()

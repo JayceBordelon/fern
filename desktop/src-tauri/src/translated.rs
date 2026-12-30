@@ -9,7 +9,7 @@ pub fn translated() -> bool {
 pub async fn download_native() -> Result<(), &'static str> {
     let opened = tokio::process::Command::new("/usr/bin/open")
         .arg(
-            "https://github.com/JayceBordelon/fern/releases/latest/download/Fern-Desktop-arm64.dmg",
+            "https://github.com/JayceBordelon/heldout/releases/latest/download/Fern-Desktop-arm64.dmg",
         )
         .status()
         .await;

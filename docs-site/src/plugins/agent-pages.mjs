@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { ROOT_PAGES } from './root-pages.mjs'
 
 const SITE = 'https://fern-agent.com'
-const REPO_BLOB = 'https://github.com/JayceBordelon/fern/blob/main/'
+const REPO_BLOB = 'https://github.com/JayceBordelon/heldout/blob/main/'
 
 // The link rules of remark-fern-docs.mjs, with full addresses because these copies are read on their own.
 function absolute(url) {

@@ -26,11 +26,11 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/JayceBordelon/fern',
+          href: 'https://github.com/JayceBordelon/heldout',
         },
       ],
       editLink: {
-        baseUrl: 'https://github.com/JayceBordelon/fern/edit/main/docs-site/',
+        baseUrl: 'https://github.com/JayceBordelon/heldout/edit/main/docs-site/',
       },
       routeMiddleware: './src/route-data.mjs',
       // One theme for the app, the home page and the docs. The last file leads Starlight to it.

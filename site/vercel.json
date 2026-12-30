@@ -4,7 +4,7 @@
   "buildCommand": "npx --yes bun@$(cat ../docs-site/.bun-version) run --cwd ../docs-site build",
   "outputDirectory": ".",
   "redirects": [
-    { "source": "/download", "destination": "https://github.com/JayceBordelon/fern/releases/latest", "permanent": false },
+    { "source": "/download", "destination": "https://github.com/JayceBordelon/heldout/releases/latest", "permanent": false },
     { "source": "/", "has": [{ "type": "header", "key": "accept", "value": ".*text/markdown.*" }], "destination": "/index.md", "permanent": false },
     { "source": "/docs/(privacy|terms)(/?)", "destination": "/$1", "permanent": false },
     { "source": "/(privacy|terms)(/?)", "has": [{ "type": "header", "key": "accept", "value": ".*text/markdown.*" }], "destination": "/$1.md", "permanent": false },

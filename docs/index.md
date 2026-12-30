@@ -7,7 +7,7 @@ Heldout is a desktop app for Claude Code, Codex and Antigravity. You talk to one
 
 ## Get the app
 
-| System | File in the [latest release](https://github.com/JayceBordelon/fern/releases/latest) |
+| System | File in the [latest release](https://github.com/JayceBordelon/heldout/releases/latest) |
 |---|---|
 | Mac with Apple silicon, M1 or later | `Fern-Desktop-arm64.dmg` |
 | Mac with an Intel processor | `Fern-Desktop-x64.dmg` |
@@ -26,8 +26,8 @@ The first line picks the file for your Mac's chip.
 ```sh
 [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && file=Fern-Desktop-arm64.dmg || file=Fern-Desktop-x64.dmg
 cd "$(mktemp -d)"
-curl -fLO "https://github.com/JayceBordelon/fern/releases/latest/download/$file"
-curl -fLO https://github.com/JayceBordelon/fern/releases/latest/download/SHA256SUMS
+curl -fLO "https://github.com/JayceBordelon/heldout/releases/latest/download/$file"
+curl -fLO https://github.com/JayceBordelon/heldout/releases/latest/download/SHA256SUMS
 grep " $file\$" SHA256SUMS | shasum -a 256 -c -
 ```
 
@@ -65,8 +65,8 @@ The app runs on x64, where `uname -m` prints `x86_64`. It needs GTK 3 and WebKit
 
 ```sh
 cd "$(mktemp -d)"
-curl -fLO https://github.com/JayceBordelon/fern/releases/latest/download/Fern-Desktop-linux-x64.tar.gz
-curl -fLO https://github.com/JayceBordelon/fern/releases/latest/download/SHA256SUMS
+curl -fLO https://github.com/JayceBordelon/heldout/releases/latest/download/Fern-Desktop-linux-x64.tar.gz
+curl -fLO https://github.com/JayceBordelon/heldout/releases/latest/download/SHA256SUMS
 grep ' Fern-Desktop-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -
 ```
 
@@ -129,7 +129,7 @@ An older version may open the newer database, but it ignores what the newer vers
 1. If you chose **Also with the lid closed** in Settings, choose another option, because an older version may not remove the [Mac service](app.md#keep-awake).
 2. Stop Heldout and quit, as in step 1 of the upgrade.
 3. Move `fern.db`, `fern.db-wal` and `fern.db-shm` to another folder, whichever exist. Then copy the backup to their place.
-4. On a Mac, delete the new app and put back the one you kept. On Linux, unpack the archive of [the older release](https://github.com/JayceBordelon/fern/releases) as you did the new one.
+4. On a Mac, delete the new app and put back the one you kept. On Linux, unpack the archive of [the older release](https://github.com/JayceBordelon/heldout/releases) as you did the new one.
 5. For a standalone `fern`, name the version: `curl -fsSL https://fern-agent.com/install | FERN_VERSION=1.0.2 sh`.
 
 ## Remove
