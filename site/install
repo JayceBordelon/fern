@@ -1,7 +1,7 @@
 #!/bin/sh
 # This is the terminal version. The steps for the Heldout app are at https://heldout.app/llms.txt
 # Installs heldout: curl -fsSL https://heldout.app/install | sh
-# HELDOUT_VERSION=1.0.1 pins this release. Omit it to install the latest release.
+# HELDOUT_VERSION=1.0.0 pins this release. Omit it to install the latest release.
 set -eu
 
 REPO=JayceBordelon/heldout

@@ -1,12 +1,33 @@
 # Changelog
 
-Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
+Every release of Heldout, newest first. The format follows Keep a Changelog, and versions follow semantic versioning. Heldout was called Fern before 1.0.0, and the releases of Fern stand below it with their own version numbers.
 
-## [1.1.0] - 2026-12-23
+## [1.0.0] - 2026-12-29
+
+The first release of Heldout, a desktop app for Claude Code, Codex and Antigravity on macOS and Linux. You talk to one Orchestrator, which queues bigger work for agents that you can watch and checks their results against written criteria.
+
+**If you used Fern**, Heldout starts empty beside it. It never opens, changes or deletes what Fern stored. Both use the ports 4318 and 4319, so stop Fern first. If you had chosen **Also with the lid closed** there, choose another option before you delete it, so that its Mac service removes itself.
+
+### New since Fern 1.1.0
+
+- **Name:** the app, the `heldout` command, the MCP server, the `HELDOUT_*` variables, the folders, the branches of agents and every file of a release have the new name. The website is https://heldout.app.
+- **Window:** a new one with the agents in a tree beside the chat, Search and a light look. The app icon, the sign-in pages and the colors in a terminal match it.
+- **Commands:** a message that starts with `!` runs a shell command in the folder of the chat.
+- **Notes** are Markdown files in one folder that every model reads. You can edit them with any tool.
+- **Results of tasks:** Heldout keeps for each project how tasks went, and the Orchestrator sees it when it chooses a model.
+- **Retries** can start fresh instead of continuing the earlier work.
+- **Sign-in** keeps only your email address online, no name and no picture.
+- **Other programs:** an agent cannot end processes by name or pattern, so it no longer stops programs it did not start.
+
+### Fixed
+
+- The cleanup of finished worktrees goes on when a folder disappears while it runs.
+
+## Fern 1.1.0 - 2026-12-23
 
 Fern keeps one session, and the Orchestrator chooses the model and effort of every task. Fern Desktop bundles its own daemon. If you also use the standalone CLI, update both to 1.1.0.
 
-**Before upgrading**, finish active work, choose **Stop Fern and all workers** under **Settings > Advanced** and quit Desktop. With only the CLI, run `fern stop`. Back up `fern.db` and any `fern.db-wal` and `fern.db-shm` files beside it. On a Mac, keep the old app, because 1.0.2 has no Mac download. The database stays at v18, so 1.0.2 can open it, but 1.0.2 ignores what 1.1.0 added, such as the session. To [go back](https://fern-agent.com/docs/#go-back), restore the previous app and its matching backup together.
+**Before upgrading**, finish active work, choose **Stop Fern and all workers** under **Settings > Advanced** and quit Desktop. With only the CLI, run `fern stop`. Back up `fern.db` and any `fern.db-wal` and `fern.db-shm` files beside it. On a Mac, keep the old app, because 1.0.2 has no Mac download. The database stays at v18, so 1.0.2 can open it, but 1.0.2 ignores what 1.1.0 added, such as the session. To go back, restore the previous app and its matching backup together.
 
 **When you first open it**, your last chat continues as the session. Its earlier messages stay with its client, and a note says how to read them. The app no longer lists your other saved chats, but keeps the list, so the previous version still has it if you roll back. Fern also removes the worktrees of finished agents from earlier runs when nothing would be lost, and keeps their branches.
 
@@ -62,7 +83,7 @@ Fern keeps one session, and the Orchestrator chooses the model and effort of eve
 - An approval is no longer declined because of the name of its folder, such as `token-service`.
 - An agent keeps its results and unread messages when the database is busy or its turn ends early. The daemon stays responsive when something around it is slow or broken.
 
-## [1.0.2] - 2026-12-22
+## Fern 1.0.2 - 2026-12-22
 
 Fern Desktop bundles its own engine. If you also use the standalone CLI, update both to 1.0.2.
 
@@ -96,7 +117,7 @@ Fern Desktop bundles its own engine. If you also use the standalone CLI, update 
 - Static agent prompts live in `prompts/`, shipped defaults including `roles.default.json` live in `defaults/`, and Orchestrator-facing handoff strings load from `prompts/`.
 - Consolidated GitHub Actions into a single CI workflow with `scripts/ci` as its entry point.
 
-## [1.0.1] - 2026-12-21
+## Fern 1.0.1 - 2026-12-21
 
 Fern Desktop bundles its own engine. If you also use the standalone CLI, update both to 1.0.1.
 
@@ -145,7 +166,7 @@ Fern Desktop bundles its own engine. If you also use the standalone CLI, update 
 - The file list skips common build folders and combines repeated writes. If file watching fails, Fern warns you and the Orchestrator can still connect.
 - Fern reports unknown CLI options before launch. Pass client options after `--`. Independent Fern sessions can use separate local ports.
 
-## [1.0.0] - 2026-12-21
+## Fern 1.0.0 - 2026-12-21
 
 First official Fern Desktop release. Version numbering restarts at 1.0.0 after the CLI previews. Update the app, its bundled CLI and any separately installed CLI together.
 
@@ -157,7 +178,7 @@ First official Fern Desktop release. Version numbering restarts at 1.0.0 after t
 - Existing Homebrew users on a higher preview version may need to reinstall Fern after updating the tap.
 - **Upgrade caution.** Back up the stopped daemon’s database first. Starting the new daemon upgrades the ledger to v10. Earlier builds cannot read v10.
 
-## [1.8.1] - 2026-12-20
+## Fern 1.8.1 - 2026-12-20
 
 ### Added
 
@@ -175,33 +196,33 @@ First official Fern Desktop release. Version numbering restarts at 1.0.0 after t
 
 - The full Garden is now the default for both `fern` and `fern garden`. Remove `--full` from existing commands. Use `--no-garden` to skip opening the pane.
 
-## [1.7.5] - 2026-12-19
+## Fern 1.7.5 - 2026-12-19
 
 ### Added
 
 - Drivers can call `routing_guide` for optional model recommendations. Fern still selects workers automatically by default.
 
-## [1.7.4] - 2026-12-19
+## Fern 1.7.4 - 2026-12-19
 
 ### Fixed
 
 - If Codex closes its input while Fern reads its instructions, Fern now shows the `--no-orchestrator` recovery hint even when the pipe breaks during cleanup.
 
-## [1.7.3] - 2026-12-19
+## Fern 1.7.3 - 2026-12-19
 
 ### Added
 
 - Fern asks Claude Code, Codex and Antigravity drivers to delegate substantive work, report failures and verify results. Pass `--no-orchestrator` to skip the prompt for one launch.
 - Garden workers can no longer start or manage other workers.
 
-## [1.7.2] - 2026-12-19
+## Fern 1.7.2 - 2026-12-19
 
 ### Fixed
 
 - Claude workspace workers can run sandboxed Bash, edit files and call garden tools. Claude workspace workers and Codex workers load only the garden MCP server, and Codex workers skip ChatGPT apps and plugins.
 - `fern pref --share-failures` requires sign-in on the current data notice and saves locally after the hosted update succeeds.
 
-## [1.7.1] - 2026-12-19
+## Fern 1.7.1 - 2026-12-19
 
 ### Added
 
@@ -212,7 +233,7 @@ First official Fern Desktop release. Version numbering restarts at 1.0.0 after t
 - Preferences saved by Fern 1.6 upgrade to version 2 with failure sharing off, instead of showing "invalid preferences".
 - The status hint and the no-default error name the command to set a default without a terminal.
 
-## [1.7.0] - 2026-12-19
+## Fern 1.7.0 - 2026-12-19
 
 ### Added
 
@@ -242,13 +263,13 @@ First official Fern Desktop release. Version numbering restarts at 1.0.0 after t
 - Hosted `consents`, `evaluations`, `memories`, old `failures`, analytics views, `/v1/evaluations`, `/v1/routing-profile` and `/v1/memories`.
 - `task_verdict`, `routing_profile`, memory sync, `cli/outbox.ts`, `cli/feedback.ts`, `docs/feedback.md`, `Store.snapshot`, `/v1/traces`, OTLP JSON decoding, the unbadged crew layout, the `isWaiting` state and duplicate milestone titles.
 
-## [1.6.2] - 2026-12-19
+## Fern 1.6.2 - 2026-12-19
 
 ### Changed
 
 - Show one plan row per provider (`Claude`, `GPT` and `AGY`) in `fern garden` and `fern status`. AGY shows whichever pool is closest to its limit, and the bars stretch to span the pane.
 
-## [1.6.1] - 2026-12-18
+## Fern 1.6.1 - 2026-12-18
 
 ### Added
 
@@ -259,13 +280,13 @@ First official Fern Desktop release. Version numbering restarts at 1.0.0 after t
 - Redesign the plan usage table across `fern garden` and `fern status` with explicit `5h used` and `Week used` headers, per-window inline reset times, wider bars on spacious panes, `--` for unreported windows and `Antigravity Gemini` naming.
 - Launch Antigravity drivers and workers with `--dangerously-skip-permissions`.
 
-## [1.6.0] - 2026-12-18
+## Fern 1.6.0 - 2026-12-18
 
 ### Added
 
 - Choose Antigravity in `fern pref` to lead workers, continue a conversation or open Agent View. The garden shows token usage and tool calls for the active run.
 
-## [1.5.1] - 2026-12-18
+## Fern 1.5.1 - 2026-12-18
 
 ### Fixed
 
@@ -279,7 +300,7 @@ First official Fern Desktop release. Version numbering restarts at 1.0.0 after t
 - Memory sync reads files asynchronously, batches local updates and restores missing files on repeat pulls.
 - Hosted routing queries use indexed time ranges. Account exports support optional pages of 100 records per collection.
 
-## [1.5.0] - 2026-12-18
+## Fern 1.5.0 - 2026-12-18
 
 ### Added
 

@@ -1,6 +1,6 @@
 # Checks pull requests, builds the release archives and publishes them.
 #
-# A push to main publishes v<version> from cli/Cargo.toml once that version has no release: the four
+# A push to main publishes v<version> from cli/Cargo.toml once Heldout has no release of it: the four
 # heldout binaries, the Linux desktop archive, the two Mac disk images and SHA256SUMS, tagged on the
 # merged commit, with that version's notes from CHANGELOG.md. The install script downloads from the
 # latest release, and the Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
@@ -120,7 +120,9 @@ jobs:
         run: |
           version=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.packages[] | select(.name == "heldout") | .version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          # A release with another title does not count. The release job names it and stops.
+          title=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json name --jq .name 2> /dev/null || true)
+          if [ "$title" = "Heldout $version" ]; then
             echo "v$version is already released."
             echo "new=false" >> "$GITHUB_OUTPUT"
           else
@@ -620,7 +622,7 @@ jobs:
 
       - name: Release notes from CHANGELOG.md
         run: |
-          awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > dist/notes.md
+          awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > dist/notes.md
           if ! grep -q '[^[:space:]]' dist/notes.md; then
             echo "::error::CHANGELOG.md has no section for $VERSION."
             exit 1
@@ -672,9 +674,18 @@ jobs:
             exit 0
           fi
           # Another run may have released this version while this one was building.
-          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "v$VERSION is already released."
-            exit 0
+          if title=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json name --jq .name 2> /dev/null); then
+            if [ "$title" = "Heldout $VERSION" ]; then
+              echo "v$VERSION is already released."
+              exit 0
+            fi
+            echo "::error::v$VERSION is the release \"$title\". Delete it with its tag, then run this job again."
+            exit 1
+          fi
+          # A release on a tag that exists would point to the commit of that tag.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" > /dev/null 2>&1; then
+            echo "::error::The tag v$VERSION exists without a release. Delete it, then run this job again."
+            exit 1
           fi
           "$@"
           echo "published=true" >> "$GITHUB_OUTPUT"
