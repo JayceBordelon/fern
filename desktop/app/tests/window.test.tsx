@@ -75,6 +75,8 @@ test("A command shows its output and stops, and its links ask first", async () =
     await click(/^https:\/\/www\.example\.org/)
     expect(document.querySelector("[role=alertdialog]")!.textContent).toContain("https://www.example.org/login?next=/cli/8f3a")
     await click(answer)
+    // Nothing stays over the window.
+    expect(all(".veil")).toEqual([])
   }
   expect(opened()).toEqual([{ name: "open_reference", args: { href: "https://www.example.org/login?next=/cli/8f3a" } }])
   daemon.print("k6", "\nDone")

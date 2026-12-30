@@ -13,9 +13,9 @@ export function Confirm() {
   }
   return (
     <AlertDialog.Root open={!!asked} onOpenChange={close}>
-      <AlertDialog.Portal>
-        <AlertDialog.Backdrop className="veil" />
-        {asked && (
+      {asked && (
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="veil" />
           <AlertDialog.Popup className="popup confirm">
             <AlertDialog.Title className="confirm-title">{asked.title}</AlertDialog.Title>
             {asked.text && <AlertDialog.Description className="confirm-text">{asked.text}</AlertDialog.Description>}
@@ -30,8 +30,8 @@ export function Confirm() {
               ))}
             </div>
           </AlertDialog.Popup>
-        )}
-      </AlertDialog.Portal>
+        </AlertDialog.Portal>
+      )}
     </AlertDialog.Root>
   )
 }
