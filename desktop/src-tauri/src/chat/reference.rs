@@ -52,12 +52,12 @@ pub async fn open_reference(chat: State<'_, Chat>, href: String) -> Result<()> {
         let session = chat.shown.lock().await;
         session.as_ref().and_then(|s| s.workspace.clone())
     }
-    .ok_or("This session has no workspace yet.")?;
+    .ok_or("This session has no project yet.")?;
     let dest = tokio::task::spawn_blocking(move || destination(&root, &href))
         .await
         .ok()
         .flatten()
-        .ok_or("Choose an HTTPS link or an existing file inside this workspace.")?;
+        .ok_or("Choose an HTTPS link or an existing file inside this project.")?;
     open(dest, false).await
 }
 

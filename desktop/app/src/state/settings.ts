@@ -8,7 +8,7 @@ export type Appearance = "system" | "light" | "dark"
 const appearanceKey = "fern.appearance.v1"
 
 function storedAppearance(): Appearance {
-  // The old page stores the bare word.
+  // The bare word, without quotes.
   let mode: string | null = null
   try {
     mode = localStorage.getItem(appearanceKey)

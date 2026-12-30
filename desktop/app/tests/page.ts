@@ -1,4 +1,4 @@
-// The app without a screen, connected to the scripted daemon of the old page.
+// The app without a screen, connected to the scripted daemon.
 import { vi } from "vitest"
 import { Daemon, fault } from "../../tests/session-daemon.js"
 import type { Bridge, Commands, Events } from "../src/bridge/bridge"

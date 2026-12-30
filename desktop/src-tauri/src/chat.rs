@@ -38,7 +38,7 @@ pub(crate) fn asked_workspace() -> Option<PathBuf> {
 #[tauri::command]
 pub async fn choose_workspace() -> Option<String> {
     rfd::AsyncFileDialog::new()
-        .set_title("Choose a workspace")
+        .set_title("Choose a project")
         .pick_folder()
         .await?
         .path()

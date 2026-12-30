@@ -11,8 +11,9 @@ triple=${FERN_PACKAGE_TRIPLE:-}
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 # The page uses regular expression lookbehind, which the system webview has from macOS 13.3.
 minimum=13.3
-. scripts/page.sh
-export TAURI_CONFIG="{\"bundle\":{\"macOS\":{\"minimumSystemVersion\":\"$minimum\"}}${page:+,$page}}"
+npm ci --prefix app --ignore-scripts >&2
+npm run --prefix app build >&2
+export TAURI_CONFIG="{\"bundle\":{\"macOS\":{\"minimumSystemVersion\":\"$minimum\"}}}"
 set -- --locked --release -j "$jobs"
 [ -z "$triple" ] || set -- "$@" --target "$triple"
 out=${triple:+$triple/}release
@@ -39,7 +40,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 icons="$tmp/Fern.iconset"
 # Finder and the Dock use this icon before Fern can apply the running theme.
-artwork=ui/dock/dark.png
+artwork=dock/dark.png
 mkdir "$icons"
 for n in 16 32 128 256 512; do
   sips -z "$n" "$n" "$artwork" --out "$icons/icon_${n}x${n}.png" >/dev/null

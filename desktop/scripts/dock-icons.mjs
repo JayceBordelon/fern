@@ -12,7 +12,7 @@ const palettes={
   light:["title","sprout","bank","forest","crozier","glow"],
   dark:["glow","dusk","sprout","frond","cream","mint"],
 };
-const folder=new URL("desktop/ui/dock/",base);
+const folder=new URL("desktop/dock/",base);
 export function icon(mode){
   const [top,bottom,green,stem,bud,rim]=palettes[mode].map(k=>color[k]);
   const glyph=mark.replaceAll(new RegExp(color.frond,"ig"),"url(#green)")

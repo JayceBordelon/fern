@@ -458,7 +458,7 @@ fn first() -> Session {
 
 fn missing(root: &Path) -> String {
     format!(
-        "The workspace {} does not exist. Restore the folder or run /restart.",
+        "The project folder {} does not exist. Restore the folder or run /restart.",
         root.display()
     )
 }
@@ -764,7 +764,7 @@ impl Hub {
             return invalid(&reason);
         }
         match &self.session.workspace {
-            None => invalid("Choose a workspace first."),
+            None => invalid("Choose a project first."),
             Some(root) if !root.is_dir() => invalid(&missing(root)),
             Some(_) => Ok(()),
         }
@@ -817,7 +817,7 @@ impl Hub {
         if self.turn.is_some() {
             return Err(fault(
                 "busy",
-                "The model and the workspace can change only between turns.",
+                "The model and the project can change only between turns.",
             ));
         }
         let mut next = self.session.clone();
@@ -845,7 +845,7 @@ impl Hub {
         if moved && !self.empty {
             return Err(fault(
                 "pinned",
-                "The workspace and the client are fixed for this session. Run /restart to change them.",
+                "The project and the client are fixed for this session. Run /restart to change them.",
             ));
         }
         self.change(next).await?;
@@ -879,7 +879,7 @@ impl Hub {
         };
         let root = body["workspace"].as_str().and_then(folder);
         let root =
-            root.ok_or_else(|| invalid("The workspace of the saved chat does not exist."))?;
+            root.ok_or_else(|| invalid("The project of the saved chat does not exist."))?;
         let read = serde_json::from_value(body["read"].clone())
             .map_err(|_| invalid("The read marks of the saved chat are not valid."))?;
         let efforts = route["efforts"].as_array();

@@ -59,30 +59,3 @@ diff --git a/cli/tests/throwaway/mod.rs b/cli/tests/throwaway/mod.rs
              // No other program is on the path, so no real client is asked for its sign-in.
              .env("PATH", self.dir.path())
              .env("HOME", self.dir.path())
-diff --git a/desktop/tests/chromium.mjs b/desktop/tests/chromium.mjs
-index 31e1006..563a3ff 100644
---- a/desktop/tests/chromium.mjs
-+++ b/desktop/tests/chromium.mjs
-@@ -45,6 +45,11 @@ export async function browser(t, chrome, html, width, height, reduce) {
-   ],{stdio:["ignore","ignore","ignore","pipe","pipe"],env:{...process.env,HOME:root,FERN_HOME:join(root,"fern")}})
-   const closed = new Promise(resolve=>child.once("exit",resolve))
-   t.after(async()=>{
-+    if(process.env.NODE_V8_COVERAGE)try{
-+      const cover=await send("Profiler.takePreciseCoverage",{})
-+      mkdirSync(process.env.NODE_V8_COVERAGE,{recursive:true})
-+      writeFileSync(join(process.env.NODE_V8_COVERAGE,"coverage-page-"+process.pid+"-"+Date.now()+Math.random()+".json"),JSON.stringify(cover))
-+    }catch{}
-     child.kill()
-     await closed
-     // Chrome helpers can still be writing the profile just after the browser exits.
-@@ -71,6 +76,10 @@ export async function browser(t, chrome, html, width, height, reduce) {
-   sessionId = attached.sessionId
-   await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false})
-   await send("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:reduce?"reduce":"no-preference"}]})
-+  if(process.env.NODE_V8_COVERAGE){
-+    await send("Profiler.enable",{})
-+    await send("Profiler.startPreciseCoverage",{callCount:true,detailed:true})
-+  }
-   await send("Page.navigate",{url:pathToFileURL(page).href})
-   const evaluate = async expression=>{
-     const {result,exceptionDetails} = await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true})

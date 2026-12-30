@@ -541,7 +541,6 @@ jobs:
           shared-key: desktop-darwin-${{ matrix.target }}
           workspaces: desktop/src-tauri -> ../../target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: npm ci --prefix desktop --ignore-scripts
       - name: Test the packaging scripts
         if: matrix.target == 'x64'
         run: ./desktop/tests/package-macos.sh
@@ -563,14 +562,10 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Reads the release cache that desktop-package writes on main. The second run ships the page in desktop/ui.
+  # Reads the release cache that desktop-package writes on main.
   desktop-selftest:
     needs: [changes, version, image]
     if: needs.changes.outputs.selftest == 'true' && (github.event_name != 'push' || needs.version.outputs.new == 'true')
-    strategy:
-      fail-fast: false
-      matrix:
-        page: ["", --old]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     container:
@@ -589,7 +584,7 @@ jobs:
           shared-key: desktop-release
           workspaces: desktop/src-tauri -> ../../target
           save-if: false
-      - run: ./scripts/ci desktop-selftest ${{ matrix.page }}
+      - run: ./scripts/ci desktop-selftest
 
   # Assembles the release exactly as it would be published, on every run that built all of it.
   release-check:

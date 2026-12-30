@@ -41,9 +41,9 @@ mod mac {
     fn paint(choice: Choice, theme: Theme) -> Result<(), &'static str> {
         let main = MainThreadMarker::new().ok_or("Dock updates require the main thread.")?;
         let png: &[u8] = if choice.dark(theme) {
-            include_bytes!("../../ui/dock/dark.png")
+            include_bytes!("../../dock/dark.png")
         } else {
-            include_bytes!("../../ui/dock/light.png")
+            include_bytes!("../../dock/light.png")
         };
         let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))
             .ok_or("Could not load the Fern icon.")?;

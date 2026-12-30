@@ -2,7 +2,7 @@
 # Every CI build and test job runs one part of this.
 #   ./scripts/ci docker [part]   runs a part, by default all, in the Linux CI image
 #   ./scripts/ci <part>          runs a part on this machine, as the macOS jobs do
-# Parts: lint, test, package, desktop-page, desktop-check, desktop-package, desktop-selftest [--old], all.
+# Parts: lint, test, package, desktop-page, desktop-check, desktop-package, desktop-selftest, all.
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -41,7 +41,6 @@ lint() {
 
 desktop_setup() {
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
-  npm ci --prefix desktop --ignore-scripts
   npm ci --prefix desktop/app --ignore-scripts
   # The app takes the page in at compile time.
   npm run --prefix desktop/app build
@@ -63,6 +62,7 @@ desktop_check() {
   desktop_setup
   (cd desktop/src-tauri && cargo clippy --locked --all-targets --all-features -- -D warnings)
   if [ "${1:-}" != --no-run ]; then
+    npm ci --prefix desktop --ignore-scripts
     npm test --prefix desktop
     ./desktop/tests/linux-package.sh
   fi
@@ -79,12 +79,12 @@ desktop_package() {
   tar -C desktop/dist/linux -czf desktop/dist/Fern-Desktop-linux-x64.tar.gz bin share
 }
 
-# Builds with test clients, apart from the release bundle. --old ships the page in desktop/ui.
+# Builds with test clients, apart from the release bundle.
 desktop_selftest() {
   desktop_setup
   cargo fetch --locked
   cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
-  exe=$(python3 desktop/tests/build-fixture.py --self-test --release "$@")
+  exe=$(python3 desktop/tests/build-fixture.py --self-test --release)
   dbus-run-session -- xvfb-run -a "$exe"
   dbus-run-session -- xvfb-run -a "$exe" --narrow
 }
@@ -101,7 +101,7 @@ case "$part" in
   desktop-page) desktop_page ;;
   desktop-check) desktop_check "$@" ;;
   desktop-package) desktop_package ;;
-  desktop-selftest) desktop_selftest "$@" ;;
+  desktop-selftest) desktop_selftest ;;
   all)
     lint
     ./scripts/check test
@@ -110,7 +110,6 @@ case "$part" in
     desktop_check
     desktop_package
     desktop_selftest
-    desktop_selftest --old
     ;;
   *)
     echo 'usage: ./scripts/ci [docker] [lint|test|package|desktop-page|desktop-check|desktop-package|desktop-selftest|all]' >&2

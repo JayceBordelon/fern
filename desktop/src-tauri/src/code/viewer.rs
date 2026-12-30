@@ -13,7 +13,7 @@ use std::{
 };
 use tauri::State;
 
-const MISSING: &str = "File removed or outside this workspace.";
+const MISSING: &str = "File removed or outside this project.";
 const REMOVED: &str = "The worktree with this file was removed.";
 const PRIVATE: &str = "Private file.";
 const DAMAGED: &str = "Could not read this archive.";

@@ -9,7 +9,7 @@ function luminance([r,g,b]){
 }
 
 for(const mode of ["light","dark"])test(mode+" Dock artwork stays legible at 32 pixels",()=>{
-  assert.deepEqual(render(mode).asPng(),readFileSync(new URL("../ui/dock/"+mode+".png",import.meta.url)));
+  assert.deepEqual(render(mode).asPng(),readFileSync(new URL("../dock/"+mode+".png",import.meta.url)));
   const {pixels}=render(mode,32);
   const pixel=(x,y)=>pixels.subarray(4*(32*y+x),4*(32*y+x+1));
   assert.equal(pixel(0,0)[3],0);

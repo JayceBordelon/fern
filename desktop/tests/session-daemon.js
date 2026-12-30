@@ -417,7 +417,6 @@ export class Daemon {
       if (this.refuse.open) throw this.refuse.open
       return void (this.busy ? this.emit("session-event",{type:"engine_wait"}) : this.show())
     }
-    if (name === "signed_in") return !this.signedOut
     // `arrive` is what comes back from the browser.
     if (name === "sign_in") return new Promise((resolve,reject) => {
       this.arrive = message => message ? reject({message}) : (this.signedOut = false,resolve(null))

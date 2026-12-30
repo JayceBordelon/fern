@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coverage per module and overlap between tests, from per_test_coverage.py or ui_coverage.mjs.
+"""Coverage per module and overlap between tests, from per_test_coverage.py.
 
 usage: report.py modules COV.json...        lines and branches per module
        report.py overlap COV.json [count]   tests that reach nothing alone, and the closest pairs
@@ -10,25 +10,12 @@ import collections, itertools, json, sys
 
 def load(path):
     data = json.load(open(path))
-    ui = "lines" not in data["total"]
     tests = {}
     for name, t in data["tests"].items():
-        if ui:
-            lines = {(f, n) for f, c in t["files"].items() for n in c["lines"]}
-            branches = {(f, b) for f, c in t["files"].items() for b in c["blocks"] + c["functions"]}
-        else:
-            lines = {(f, n) for f, rows in t["lines"].items() for n in rows}
-            branches = {(f, b) for f, rows in t["branches"].items() for b in rows}
+        lines = {(f, n) for f, rows in t["lines"].items() for n in rows}
+        branches = {(f, b) for f, rows in t["branches"].items() for b in rows}
         tests[name] = (lines, branches, t["time"])
-    if ui:
-        seen = collections.defaultdict(set)
-        for t in data["tests"].values():
-            for f, c in t["files"].items():
-                seen[f].update(c["allBlocks"], c["allFunctions"])
-        total = {"lines": data["total"], "branches": {f: len(s) for f, s in seen.items()}}
-    else:
-        total = data["total"]
-    return total, tests
+    return data["total"], tests
 
 short = lambda path: path.split("/copy/")[-1]
 
