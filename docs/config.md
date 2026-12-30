@@ -80,20 +80,19 @@ Queued tasks wait while space, slots or starts run out, and show why.
 
 ## Command line
 
-The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` in the Mac app). **Settings > Advanced** already covers sign-in, status, failures and shutdown.
+The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` in the Mac app). **Settings > Advanced** already covers status, failures, signing out and shutdown.
 
 | Command | What it does |
 |---|---|
 | `fern desktop` | Open the app in the current folder. `--no-orchestrator` leaves out the delegation prompt |
-| `fern` | Start a terminal session, after [sign-in](account.md#sign-in). `--new`, `--continue` or `--resume` skip the prompt, `--no-orchestrator` skips delegation and client flags go after `--` |
+| `fern` | Start a terminal session, after a [sign-in](account.md#sign-in). `--new`, `--continue` or `--resume` skip the prompt, `--no-orchestrator` skips delegation and client flags go after `--` |
 | `fern pref` | See or change the default model, or `fern pref <harness> <model>` and `--clear` |
-| `fern pref --share-failures off` | Turn [failure sharing](learning.md#sharing-failure-reports) off. It is not available in this version |
 | `fern config set workspace <path>` | Move the workspace. `config get workspace` shows it |
 | `fern tasks --run <run>` | List a run's tasks as JSON lines |
 | `fern files --run <run>` | List file changes. Filter with `--agent w2`, continue with `--after <seq>` |
 | `fern history search` or `export` | Read this folder's Event log. `--after <seq>` starts later |
 | `fern memory list`, `recall` or `impact` | Read saved notes, or four weeks of note totals (`impact all` for every workspace) |
-| `fern status` | Account, daemon, runs, agents, plan limits, sync and provider sign-ins |
+| `fern status` | Account, daemon, runs, agents, plan limits and provider sign-ins |
 | `fern failures` | Recent agent failures by model, and bad briefs by Orchestrator model |
 | `fern login`, `fern logout`, `fern stop` | Sign in or out, or stop every run and command, and the daemon |
 | `fern models check` | Look for model IDs missing from the catalog |
