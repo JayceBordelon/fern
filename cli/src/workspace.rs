@@ -76,7 +76,10 @@ fn directory(path: &Path) -> Result<bool> {
 }
 
 pub fn root() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("HELDOUT_WORKSPACE") {
+    // Tests delete folders, and an agent of Heldout runs them with the workspace that it works in.
+    if !cfg!(test)
+        && let Some(path) = env::var_os("HELDOUT_WORKSPACE")
+    {
         return initialize(Path::new(&path));
     }
     if let Some(value) = config()?.get("workspace") {
