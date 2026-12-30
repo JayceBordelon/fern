@@ -24,9 +24,8 @@ work = Path(tempfile.mkdtemp(dir=dist, prefix=".chat-test-"))
 copy = work / "desktop"
 rust = copy / "src-tauri"
 src = rust / "src"
-for folder in ["cli", "assets", "prompts", "defaults"]:
+for folder in ["brand", "cli", "prompts", "defaults"]:
     (work / folder).symlink_to(desktop.parent / folder)
-shutil.copytree(desktop / "dock", copy / "dock")
 page = copy / "app" / "dist"
 subprocess.run(["npm","run","build"],cwd=desktop / "app",stdout=sys.stderr,check=True)
 shutil.copytree(desktop / "app" / "dist", page)
