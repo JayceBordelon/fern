@@ -21,6 +21,8 @@ export default defineConfig(({ command }) => ({
   server: { headers: { "content-security-policy": policy } },
   // The browser keeps every core of a small machine busy, so its tests run when the others are done.
   test: {
+    // The macOS runners need up to nine times as long as a Mac of today.
+    testTimeout: 30_000,
     projects: [
       { extends: true, test: { name: "page", include: ["tests/**/*.test.{ts,tsx}"], exclude: ["tests/browser.test.ts"] } },
       { extends: true, test: { name: "browser", include: ["tests/browser.test.ts"], sequence: { groupOrder: 1 } } },

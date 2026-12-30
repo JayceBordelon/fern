@@ -30,5 +30,6 @@ export default defineConfig(({ command }) => ({
   html: command === "serve" ? { cspNonce: nonce } : {},
   server: { host: "127.0.0.1", port: 3022, strictPort: true, fs: { allow: [".", "../brand", "../desktop/tests", app] }, headers: { "content-security-policy": developing } },
   preview: { host: "127.0.0.1", port: 3022, strictPort: true, headers: { "content-security-policy": policy } },
-  test: { environment: "happy-dom", include: ["tests/**/*.test.{ts,tsx}"] },
+  // The macOS runners need up to nine times as long as a Mac of today.
+  test: { testTimeout: 30_000, environment: "happy-dom", include: ["tests/**/*.test.{ts,tsx}"] },
 }))
