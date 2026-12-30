@@ -28,7 +28,8 @@ test.each(places)("$label: each state looks like no other, and all controls have
   expect(wrong).toEqual([])
   expect(told).not.toHaveBeenCalled()
   told.mockRestore()
-}, 20_000)
+  // One screen has dozens of states, and a small machine draws them many times slower.
+}, 90_000)
 
 test("The start page leads to every state of every screen", async () => {
   const { leave } = await visit("")
