@@ -482,7 +482,11 @@ pub(crate) async fn prune(
                     retain = true;
                 }
             } else {
-                tokio::fs::remove_dir_all(child.path()).await?;
+                match tokio::fs::remove_dir_all(child.path()).await {
+                    // `disconnect` or another daemon deleted it since it was listed.
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    removed => removed?,
+                }
             }
         }
         let _ = delete(rest).await;
@@ -598,6 +602,43 @@ mod tests {
         assert!(run.exists());
         prune(&root, future, |_| false, &crew).await?;
         assert!(lead.exists() && !run.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn folders_that_vanish_during_a_sweep_do_not_stop_it() -> Result<()> {
+        let root = root()?;
+        let run = run_dir("vanish")?;
+        // Before and after the agents, in whatever order the file system lists them.
+        let garbage = |numbers: std::ops::Range<u128>| {
+            let path = |n| run.join(format!(".tmp-{}", uuid::Uuid::from_u128(n)));
+            numbers.map(path).collect::<Vec<_>>()
+        };
+        for dir in garbage(0..10) {
+            fs::create_dir(dir)?;
+        }
+        let source = root.join("repos");
+        for id in ["w1", "w2", "w3", "w4", "w5", "w6"] {
+            let place = Place::plan(source.to_str().unwrap(), &run, id, true).await?;
+            place.create(&place.path, &Default::default()).await?;
+        }
+        for dir in garbage(10..20) {
+            fs::create_dir(dir)?;
+        }
+        let all = [garbage(0..20), vec![run.join("tmp")]].concat();
+        let vanish = move || {
+            for dir in all.iter().filter(|dir| dir.exists()) {
+                fs::remove_dir(dir)?;
+            }
+            Ok(())
+        };
+        let crew = Nobody {
+            act: Some((1, Box::new(vanish))),
+            ..Default::default()
+        };
+        let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
+        let kept = prune(&root, future, |_| false, &crew).await?;
+        assert!(kept.is_empty() && !run.exists(), "{kept:?}");
         Ok(())
     }
 
