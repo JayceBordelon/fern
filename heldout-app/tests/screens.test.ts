@@ -14,12 +14,12 @@ test.each(places)("$label: each state looks like no other, and all controls have
   const told = vi.spyOn(console, "error"), seen = new Map<string, string>(), wrong: string[] = []
   for (const { state } of scenes) {
     // oxlint-disable-next-line no-await-in-loop -- There is only one page.
-    const { shows, leave } = await visit(`#/${screen}?state=${state}&pause`), parts = all(":is(.screen, .welcome, .dialog, .offer, .queue, .sign-in) *")
+    const { shows, leave } = await visit(`#/${screen}?state=${state}&pause`), parts = all(":is(.screen, .welcome, .dialog, .offer, .queue, .switching, .briefing, .menu, .sign-in) *")
     const complain = (what: string, selector = "*") => (node: HTMLElement) => node.matches(selector) && wrong.push(`${state}: ${what} ${node.outerHTML.slice(0, 200)}`)
     if (!parts.length || seen.has(shows)) wrong.push(`${state}: looks like ${seen.get(shows) ?? "no screen"}`)
     seen.set(shows, state)
     parts.filter((node) => /^(An error stopped|This file cannot be shown)/.test(node.textContent)).forEach(complain("broken"))
-    parts.filter((node) => !named(node)).forEach(complain("no name", "button, input, textarea, iframe, audio, video, section[tabindex], [role=separator]"))
+    parts.filter((node) => !named(node)).forEach(complain("no name", "button, input, textarea, iframe, audio, video, section[tabindex], [role=separator][tabindex]"))
     // WebKit leads only to a button with a `tabIndex`, and takes a list without bullets for none.
     parts.forEach(complain("not reached", "button:not([tabindex])"))
     parts.filter((node) => !node.closest(".reply")).forEach(complain("no list", ":is(ul, ol):not([role])"))

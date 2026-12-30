@@ -33,6 +33,13 @@ export interface Blocked {
   offers: readonly { label: string; run: () => void }[]
 }
 
+// Another model takes the chat over: it is checked, the turn ends, the model before it writes a briefing, and it starts.
+export interface Switching {
+  state: "asks" | "waits" | "writes" | "starts"
+  from: string
+  to: string
+}
+
 export interface SessionState {
   run: string | null
   workspace: string | null
@@ -46,9 +53,12 @@ export interface SessionState {
   driver: Harness
   model: string
   effort: string
-  // The models that this session can use.
   models: readonly Model[]
-  routeLocked: boolean
+  // Why models cannot start now, by their ID.
+  closed: Readonly<Record<string, string>>
+  switching: Switching | null
+  modelLocked: boolean
+  effortLocked: boolean
   folderLocked: boolean
   grantsLocked: boolean
   // The message field holds a command, and what Enter does with it.
@@ -69,7 +79,7 @@ export interface SessionState {
 
 const initial: SessionState = {
   run: null, workspace: null, online: false, empty: true, phase: "", start: false, driver: "codex", model: "", effort: "", models: [],
-  routeLocked: true, folderLocked: true, grantsLocked: true, mode: "plain", hint: "", ready: false, sending: false, commands: 0,
+  closed: {}, switching: null, modelLocked: true, effortLocked: true, folderLocked: true, grantsLocked: true, mode: "plain", hint: "", ready: false, sending: false, commands: 0,
   tools: "", error: "", receipt: "", blocked: null, grants: [],
 }
 
@@ -322,7 +332,7 @@ export class Session {
     this.turn = null
     this.oldest = frame.rows[0]?.seq ?? 0
     this.stopLater = false
-    this.state.patch({ run: frame.run, online: true, empty: frame.empty, phase: "", tools: "", commands: 0, error: "", receipt: "", grants: [] })
+    this.state.patch({ run: frame.run, online: true, empty: frame.empty, phase: "", tools: "", commands: 0, error: "", receipt: "", grants: [], switching: null })
     this.setTrouble(null)
     this.refuse(null)
     this.approvals.clear()
@@ -408,7 +418,7 @@ export class Session {
         if (event.status === "running") this.composer.remember("!" + event.command)
         break
       case "commands": state.patch({ commands: event.running }); break
-      case "output": case "item": case "delta": case "plan": case "usage": case "progress": case "quiet":
+      case "output": case "item": case "delta": case "plan": case "usage": case "progress": case "quiet": case "switch":
         conversation.draw(event)
         return
       case "note":
@@ -436,6 +446,7 @@ export class Session {
       }
       case "waiting": this.queue.show(event); break
       case "route": this.applyRoute(event); break
+      case "switching": state.patch({ switching: event.state && { state: event.state, from: event.from ?? "", to: event.to ?? "" } }); break
       case "grants": state.patch({ grants: event.items }); return
       case "learned": this.receipt("Saved a correction locally. Review it in Personalization."); return
       case "handoff": this.handoffs.receive(event); break
@@ -470,11 +481,8 @@ export class Session {
 
   // ---- what the page shows
 
-  // From the first message on, only models of this client can be picked.
   private begun() {
-    if (!this.state.get().empty) return
     this.state.patch({ empty: false })
-    this.choose(this.route.model ?? "", this.route.effort ?? "")
   }
 
   private inventory(next: Servers | null) {
@@ -510,9 +518,9 @@ export class Session {
   }
 
   private render() {
-    const { run, empty, phase, online, driver } = this.state.get(), busy = !!phase, start = !!run && empty
+    const { run, empty, phase, online, driver, switching } = this.state.get(), busy = !!phase, start = !!run && empty
     this.state.patch({
-      start, sending: !!this.sending, routeLocked: busy || !online || !!this.queue.size || !!this.handoffs.size,
+      start, sending: !!this.sending, modelLocked: !online || !!switching, effortLocked: busy || !online || !!switching || !!this.queue.size || !!this.handoffs.size,
       grantsLocked: busy || !online, folderLocked: !start || !online,
     })
     this.conversation.setPhase(online ? phase : "", {
@@ -550,15 +558,16 @@ export class Session {
   // ---- the route
 
   private applyRoute({ driver, model, effort, workspace }: Route) {
-    const moved = workspace !== this.state.get().workspace
+    const moved = workspace !== this.state.get().workspace, other = !!this.route.driver && driver !== this.route.driver
     this.route = { driver, model, effort, workspace }
     this.state.patch({ workspace })
     // The controls keep a choice that is still on its way.
     if (!this.changes) this.showRoute()
+    if (moved || other) this.inventory(null)
+    if (other) this.state.patch({ tools: "" })
     if (!moved) return
     this.history.reset()
     this.recall.reset()
-    this.inventory(null)
   }
 
   private showRoute() {
@@ -567,24 +576,59 @@ export class Session {
     this.choose(model, effort)
   }
 
-  // Selects a model that this session can use, or none.
+  // Selects a model of the catalog, or none.
   private choose(id: string, effort?: string) {
-    const { empty, driver } = this.state.get(), models = this.catalog.filter(({ harness }) => empty || harness === driver)
-    const model = models.find((model) => model.id === id), known = this.state.get().models
+    const model = this.catalog.find((model) => model.id === id)
     this.state.patch({
-      models: models.length === known.length && models.every((model, i) => model === known[i]) ? known : models,
-      model: model?.id ?? "", driver: model?.harness ?? driver,
+      models: this.catalog, model: model?.id ?? "", driver: model?.harness ?? this.state.get().driver,
       effort: model ? (effort && model.efforts.includes(effort) ? effort : model.defaultEffort) : "",
     })
   }
 
+  // The first message decides which model starts. After that, the model before hands the chat over.
   setModel(id: string) {
-    const before = this.state.get().driver
+    const { empty, driver: before } = this.state.get()
+    if (!empty) return this.switchTo(id)
     this.choose(id)
     const { model, effort, driver } = this.state.get()
     if (driver !== before) this.state.patch({ tools: "" })
     this.recall.clear()
     return this.changeRoute({ model, effort })
+  }
+
+  private async switchTo(id: string) {
+    const { state } = this, switching: Switching = { state: "asks", from: state.get().model, to: id }
+    state.patch({ switching, error: "" })
+    this.render()
+    try {
+      await this.request({ op: "switch", model: id })
+    } catch (reason) {
+      this.error(reason)
+    }
+    // Otherwise the daemon has said how it goes on.
+    if (state.get().switching === switching) state.patch({ switching: null })
+    this.render()
+  }
+
+  // Ends the turn, or goes on without the briefing.
+  readonly hurrySwitch = () => this.changeSwitch({ op: "switch", now: true })
+  // The model before goes on.
+  readonly cancelSwitch = () => this.changeSwitch({ op: "switch", cancel: true })
+
+  private async changeSwitch(body: SessionBody) {
+    try {
+      await this.request(body)
+    } catch (reason) {
+      if (codeOf(reason) !== "gone") this.error(reason)
+    }
+  }
+
+  // Asks why models cannot start, for the menu that opens.
+  async checkModels() {
+    try {
+      const { closed = {} } = (await this.request({ op: "models" })) ?? {}
+      this.state.patch({ closed })
+    } catch { /* The daemon still refuses such a model, with the reason. */ }
   }
 
   setEffort(effort: string) {
@@ -691,7 +735,7 @@ export class Session {
       void this.saveDraft()
       return
     }
-    if (images.urls.length && this.state.get().driver === "agy") return this.error("Image input is unavailable for this Antigravity client.")
+    if (images.urls.length && this.reader === "agy") return this.error("Image input is unavailable for this Antigravity client.")
     if (now && this.handoffs.size) return this.error("Finish the handoff before sending.")
     if (!(await this.reach())) return
     const draft = composer.text.get(), pictures = images.urls, { run } = this.state.get()
@@ -729,6 +773,12 @@ export class Session {
     const draft = this.composer.text.get(), { doubt } = this
     const id = doubt?.body.op === "command" && doubt.body.text === draft ? doubt.body.id : crypto.randomUUID()
     await this.send({ body: { op: "command", id, text: draft }, draft, answer: null })
+  }
+
+  // The client that gets the next message.
+  private get reader() {
+    const { models, driver, switching } = this.state.get()
+    return models.find(({ id }) => id === switching?.to)?.harness ?? driver
   }
 
   // Whether something can go out: the daemon is there and the session has a folder.
@@ -895,6 +945,7 @@ export class Session {
     const card = handoffs.card.get()
     if (card) await (card.ask ? handoffs.decide(null) : handoffs.stop())
     if (state.get().commands) await this.stopCommand()
+    if (state.get().switching) await this.cancelSwitch()
     await this.stop()
     for (let waited = 0; waited < patience && (state.get().phase || state.get().commands || handoffs.size); waited += 100) {
       // The first Stop lets a compaction finish.

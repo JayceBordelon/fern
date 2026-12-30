@@ -137,6 +137,7 @@ export interface Ending {
 export type Entry =
   | Message | ToolGroup | Plan | Command | Heading | Ending
   | { type: "note"; key: string; text: string }
+  | { type: "switch"; key: string; from: string; to: string; text: string; why: string }
   | { type: "receipt"; key: string; receipt: Receipt }
   | { type: "handoff"; key: string; result: HandoffResult }
   | { type: "inquiry"; key: string; inquiry: Inquiry }
@@ -371,7 +372,7 @@ export class Conversation {
       case "turn": {
         const own = row.from === "user", text = own ? row.text || imageCount(row.images) : ""
         if (own) this.put(track, { id: "user-" + row.id, role: "user", text }, false, sentAs(row))
-        const from = { background: "after background work", command: "after your command" }[row.from as string]
+        const from = { background: "after background work", command: "after your command", switch: "after the briefing" }[row.from as string]
         this.begin(track, own, own ? row.text : "", row.model, [effortName(row.effort), from].filter(Boolean).join(" · "), row.cause ?? [], row.at_ms ?? Date.now())
         track.startedAt = this.timers.now() - Math.max(0, Date.now() - (row.at_ms ?? Date.now()))
         if (!track.playing) this.startedAt = track.startedAt
@@ -387,6 +388,10 @@ export class Conversation {
       case "command":
       case "output": this.command(track, row); break
       case "note": this.note(track, row.text); break
+      case "switch":
+        track.lastGroup = null
+        this.push(track, { type: "switch", key: this.nextKey("switch"), from: modelName(row.from), to: modelName(row.to), text: row.text, why: row.why ?? "" })
+        break
       default: this.update(track, row)
     }
   }

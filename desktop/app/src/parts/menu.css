@@ -1,4 +1,5 @@
 .menu { min-width: 200px; padding: var(--space-xs) }
 .menu-item { display: flex; align-items: center; gap: var(--space-s); min-height: var(--control-m); padding: 0 var(--space-s); border-radius: var(--round); cursor: default }
+.menu-item[data-disabled] { color: var(--quiet) }
 .menu-check { margin-left: auto; padding-left: calc(var(--space-xl) - var(--space-s)) }
 .menu-line { height: 1px; margin: var(--space-xs) calc(-1 * var(--space-xs)); background: var(--border) }

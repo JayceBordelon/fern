@@ -329,7 +329,7 @@ async fn serve_session(
         return write(&mut io, &reply, MAX_SESSION).await;
     }
     if body["op"] != "open" {
-        let reply = match app.session.call(body).await.context("stopping")? {
+        let reply = match crate::session::call(app, body).await.context("stopping")? {
             Ok(data) => json!({"ok":true,"data":data}),
             Err(fault) => json!({"ok":false,"error":fault.wire()}),
         };

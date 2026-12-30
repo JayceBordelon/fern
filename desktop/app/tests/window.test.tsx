@@ -292,6 +292,47 @@ test("After a sign-out, a waiting message says why it waits", async () => {
   expect([app.account.state.get().email, all(".sign-in").length]).toEqual([null, 1])
 })
 
+test("Another model takes the chat over from the menu, and its briefing opens below a line", async () => {
+  const { daemon, session, button, click, texts, wait, all } = await show("first")
+  daemon.closed = { "gpt-6-luna": "Codex is not signed in" }
+  daemon.briefs = () => {}
+  daemon.leads = () => {}
+  daemon.begin({ id: "live", text: "Move the port" })
+  await wait()
+  const status = () => texts(".switching [role=status]")
+  const pick = async (name: string) => {
+    await click(all(".pick").at(-1)!.getAttribute("aria-label")!)
+    await wait()
+    const items = [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")]
+    items.find(({ textContent }) => textContent.startsWith(name))!.click()
+    await wait()
+    return items
+  }
+  const items = await pick("Neon")
+  const luna = items.find(({ textContent }) => textContent.startsWith("Luna"))!
+  expect([luna.textContent, luna.getAttribute("aria-disabled")]).toEqual(["Luna 6Codex is not signed in", "true"])
+  expect(items.filter(({ textContent }) => ["Low", "Medium"].includes(textContent)).every((item) => item.getAttribute("aria-disabled") === "true")).toBe(true)
+  expect(status()).toEqual(["Neon takes over after this turn, with a briefing from Opus 5.6."])
+  expect(button("Stop this turn and switch now").tabIndex).toBe(0)
+  button("Stop this turn and switch now").focus()
+  await click("Stop this turn and switch now")
+  expect([status(), document.activeElement?.id]).toEqual([["Opus 5.6 writes a briefing for Neon…"], "message"])
+  await click("Skip the briefing")
+  expect([status(), session.state.get().model]).toEqual([[""], "gemini-4-neon"])
+  const line = all(".fold").find(({ textContent }) => textContent.includes("took over"))!
+  expect([line.textContent, line.getAttribute("aria-expanded"), all(".briefing").length]).toEqual(["Neon took over from Opus 5.6 · record by Heldout", "false", 0])
+  line.click()
+  await wait()
+  expect(texts(".briefing > p")).toEqual(["Opus 5.6 wrote no briefing. You skipped the briefing. Heldout put this record together from the stored chat."])
+  expect(texts(".briefing blockquote")).toEqual(["Move the port"])
+  expect(texts(".turn").at(-1)).toContain("after the briefing")
+
+  // The user can take it back.
+  await pick("Sonnet 5.6")
+  await click("Cancel the change to Sonnet 5.6")
+  expect([status(), session.state.get().model]).toEqual([[""], "gemini-4-neon"])
+})
+
 test("Three follow-ups become one: chosen by checkbox, read before it replaces them, and undone", async () => {
   const { daemon, press, all, texts, button, click, wait, type } = await show("queued")
   button("Join both follow-ups").focus()

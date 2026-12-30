@@ -73,7 +73,13 @@ export class Host extends Daemon implements Bridge {
 
   override handle(body: SessionBody) {
     if (body.op === "answer") this.job.answered(body.request, body.answers ?? {})
-    return super.handle(body)
+    const reply = super.handle(body)
+    if (body.op === "switch") this.job.next()
+    return reply
+  }
+
+  override leads() {
+    this.job.lead()
   }
 
   // A new chat has no script.

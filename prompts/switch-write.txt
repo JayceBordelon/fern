@@ -1,0 +1,16 @@
+The user has chosen HELDOUT_MODEL to go on as the Orchestrator of this chat. Write the briefing that it starts from. It sees nothing of this conversation: only your text, the project folder and Heldout's tools, with the same tasks and agents.
+
+Cover this, and leave out what does not apply:
+- What the user wants, and every decision they made. Quote their exact words where the wording matters.
+- The state of the work: what is done, what is half done, branches, commits, and files that are not committed.
+- Running and finished tasks: ID, agent, model, what each one is for, and what still has to happen with its result.
+- Open questions: of agents, of yours to the user and of the user to you.
+- The next steps that you agreed on, in order, and what the user ruled out.
+- The files that matter, with their paths, and why.
+- Traps: what failed, what looked right and was wrong, what takes long or hangs.
+
+Write only what this chat shows. Say what you checked and what you assume. Never write a password, key or token. Say where it is found instead. What the user allowed you ends with you, so name no permission as given.
+
+Start and change nothing now. Look something up only if the briefing would be wrong without it. Nobody can approve a request meanwhile. Commands and subagents of your own client end with the change, and the agents of Heldout go on.
+
+Reply with the briefing alone, in Markdown and in the language of the user, in at most 1,500 words. If another message follows, the change did not take place: then go on as before.

@@ -1660,6 +1660,7 @@ fn chat(run: &str) -> crate::store::session::Session {
         model: String::new(),
         effort: String::new(),
         thread: None,
+        next: None,
         draft: String::new(),
         solo: false,
         base: None,

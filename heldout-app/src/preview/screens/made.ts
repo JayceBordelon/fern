@@ -21,6 +21,8 @@ export interface Options {
   waiting?: { items: readonly FollowUp[]; hold: string }
   // What the model that joins them answers. Without this, it takes a moment and puts their texts in a row.
   joins?: { model: string; text: string } | { reason: string } | "never"
+  // How far a change to another model goes, or what comes of it. Without this, each step takes a moment.
+  switches?: "writes" | "starts" | "done" | { why: string } | { reason: string }
   // The first one leaves at the moment in which the user edits it.
   leaves?: boolean
   // Somebody else changes the note that the user edits.
@@ -48,6 +50,47 @@ const leads = (what: string) => {
   return null
 }
 
+const briefing = `## What the user wants
+
+Move the job queue from Redis to Postgres without losing a job. In their words: "No downtime, and I want to be able to switch back within a minute."
+
+## State of the work
+
+- The new queue is merged into \`queue-postgres\`, with 258 tests.
+- The switch-over plan is written, but nobody has tried the way back.
+
+## Tasks
+
+- t1 is done: claims with \`SKIP LOCKED\`.
+- t2 runs on w2: the load test with 64 workers. Compare its p99 with \`bench/latency.png\`.
+
+## Next steps
+
+1. Wait for the load test.
+2. Try the way back on staging.
+
+## Traps
+
+The test "two workers never get the same job" hangs if the pool has fewer than two connections.`
+const record = `## What the user wrote, oldest first
+
+> Move the job queue from Redis to Postgres. No downtime, and I want to be able to switch back within a minute.
+
+> Go on.
+
+## The last replies of Opus 5.6
+
+> The new queue is merged. The load test runs now.
+
+## Tasks
+
+- t1 · Claims with SKIP LOCKED · Opus 5.6 · done · w1: Merged, 258 tests pass.
+- t2 · Load test with 64 workers · Sonnet 5.6 · in progress · w2
+
+## Open questions of agents
+
+- w2 (#41, passed on to the user): May the load test run on staging tonight?`
+
 // The first answer is there at once, and every later one takes a moment.
 function slowly<T>(find: (harness: Harness) => T) {
   const asked = new Set<Harness>()
@@ -58,7 +101,7 @@ function slowly<T>(find: (harness: Harness) => T) {
   }
 }
 
-export const prepare = ({ answers, signedOut, first = false, waiting, joins, leaves = false, raced = false, empty = false, busy = false, writing = false, lid = true, trouble, live = false }: Options = {}) => (host: Host): Partial<AppOptions> => {
+export const prepare = ({ answers, signedOut, first = false, waiting, joins, switches, leaves = false, raced = false, empty = false, busy = false, writing = false, lid = true, trouble, live = false }: Options = {}) => (host: Host): Partial<AppOptions> => {
   const notes = new Notes(empty, raced), events = new Events(empty), account = new MadeAccount(signedOut, () => void leads("open the page of Google in the browser"))
   let awake = "open", results = true, icon: DockIcon = "system", loads = 0
   host.answers = {
@@ -92,6 +135,16 @@ export const prepare = ({ answers, signedOut, first = false, waiting, joins, lea
   host.writes = (texts) => {
     if (!joins) host.later(2500, () => host.wrote({ model: "claude-haiku-5-5", text: texts.join(" ") }))
     else if (joins !== "never") host.wrote(joins)
+  }
+  host["closed"] = { "gpt-6-luna": "quota used up until 18:00" }
+  host.briefs = () => {
+    if (!switches) host.later(4000, () => host.briefed({ text: briefing }))
+    else if (typeof switches === "object" && "why" in switches) host.briefed({ text: record, why: switches.why })
+    else if (switches !== "writes") host.briefed({ text: briefing })
+  }
+  host.starts = () => {
+    if (!switches) host.later(1500, () => host.started())
+    else if (switches !== "starts") host.started(typeof switches === "object" && "reason" in switches ? switches : {})
   }
   if (leaves) {
     const handle = host.handle.bind(host)

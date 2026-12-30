@@ -114,16 +114,26 @@ export class Job {
 
   // The daemon calls this whenever nothing runs any more.
   next() {
-    if (this.running || this.halted) return
+    if (this.running || this.halted || this.host.switching) return
     const turn = this.turns.shift()
     if (turn) this.begin(turn)
     else this.finished.set(this.agents.length > 0 && !this.open)
   }
 
   private begin(turn: Turn) {
+    this.host.begin({ id: this.id("turn"), ...turn.start })
+    this.run(turn)
+  }
+
+  // Another model leads now, and its first turn has begun. What was stopped comes after that.
+  lead() {
+    this.halted = false
+    this.run({ start: { from: "switch" }, body: () => this.say("I have read the briefing and go on from there. The open tasks and the agents are the same.") })
+  }
+
+  private run(turn: Turn) {
     const { host } = this, running = { ...turn, stop: () => {} }
     this.running = running
-    host.begin({ id: this.id("turn"), ...turn.start })
     running.stop = this.stage.play((function* () {
       yield* running.body()
       host.finish()

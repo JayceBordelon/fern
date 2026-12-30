@@ -14,7 +14,7 @@ The desktop app is one window: the chat with the Orchestrator in the middle, its
 
 - Heldout keeps one chat open. The daemon runs the Orchestrator and saves the conversation on this computer, so closing the window stops nothing.
 - Opening Heldout again shows the conversation. A second launch brings the open window forward.
-- The folder and the client are fixed from the first message. The model and effort can change between turns.
+- The folder is fixed from the first message. The effort can change between turns, and [another model](#change-the-model) can take over at any time.
 - **New chat** and `/restart` close it and open an empty one with the same folder, client, model, effort and draft.
 - **Search** lists the open chat and the closed ones, by the first message in each. A closed chat opens to be read, and nothing can be sent in it. Heldout deletes it 30 days after it was closed.
 - While a turn, a handoff or [a command](#run-a-command) runs, a message waits or an agent or task is unfinished, Heldout says what a new chat would end and asks first. A task the Orchestrator claimed itself is cancelled without asking. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
@@ -51,6 +51,19 @@ With two or more waiting follow-ups, **Join** makes one message of them. Among t
 - Nothing is delivered while you choose, wait for the model or read its text. The model has 90 seconds.
 - If no model can start or it fails, the follow-ups stay as they are, and the window says why.
 - The result of a `!` command cannot be joined.
+
+## Change the model
+
+Choose another model of any client in the message box, also while the Orchestrator or its agents work. The chat, the folder, the tasks and the agents stay the same.
+
+- The model before finishes its turn and then writes a briefing: what you want and decided, the state of the work, tasks, open questions, next steps, files and traps. The new model starts a fresh session from it. The briefing can take 5 minutes.
+- **Switch now** stops the turn first. **Skip** goes on without the briefing, and **Cancel** leaves the chat to the model before.
+- Agents keep working. What they and you write meanwhile goes to the new model, each message once and yours in order.
+- Without a briefing, for example because the quota is used up, the new model gets a record that Heldout puts together: your messages, the last replies, the tasks and the open questions.
+- A line in the chat names both models. It opens the briefing or the record, and says why Heldout had to write one.
+- If the new model cannot start after a second try, the model before still leads, the chat gives the reason, and waiting messages are paused. A daemon restart during the change also leaves the chat to the model before.
+- Approvals for this chat end with the change. Heldout removes what looks like a key from the text, and the new model is told that it grants no permission.
+- A model that cannot start now shows the reason in the menu.
 
 ## Run a command
 
@@ -183,7 +196,7 @@ The gear beside **Search** opens Settings, and so do `Cmd+,` and Search. **Setti
 |---|---|
 | Account | Your email address, signing in and out |
 | Appearance | Dark, light or like the system, and on a Mac the Dock icon while Heldout runs |
-| Work | The Orchestrator's model and effort from the next turn, and [Keep the computer awake](#keep-awake) |
+| Work | The Orchestrator's [model](#change-the-model), its effort from the next turn, and [Keep the computer awake](#keep-awake) |
 | Learning | What Heldout may [keep from your work](learning.md) |
 | Permissions | What you allowed for the whole chat |
 | About | [Privacy](privacy.md) and Terms in your browser, and stopping Heldout |

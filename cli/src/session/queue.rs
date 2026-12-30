@@ -90,7 +90,7 @@ impl Hub {
             results: Vec::new(),
         };
         self.asleep = false;
-        let idle = self.turn.is_none() && self.flight.is_none();
+        let idle = self.turn.is_none() && self.flight.is_none() && self.switch.is_none();
         if idle && (first || self.waiting.iter().all(|m| m.paused.is_some())) {
             self.start(message).await?;
             return Ok(json!({}));
@@ -127,6 +127,10 @@ impl Hub {
     }
 
     pub(super) async fn stop(&mut self) -> Answer {
+        if self.switching() {
+            self.leave_switch(None).await;
+            return Ok(json!({}));
+        }
         if self.turn.is_none() && self.flight.is_none() {
             return Err(fault("gone", ENDED));
         }
@@ -135,7 +139,7 @@ impl Hub {
         Ok(json!({}))
     }
 
-    async fn halt(&mut self, action: Action) {
+    pub(super) async fn halt(&mut self, action: Action) {
         if let Some(turn) = &mut self.turn {
             turn.stopping = true;
         }
@@ -259,6 +263,10 @@ impl Hub {
     /// Hands over what can go now: the user's next message, or else what agents wrote. Then it tells
     /// the windows what waits.
     pub(super) async fn flow(&mut self) {
+        if self.switch.is_some() {
+            self.advance().await;
+            return self.list();
+        }
         let next = self.waiting.iter().position(|m| m.paused.is_none());
         let next = next.filter(|&at| !self.waiting[at].sent && !self.held(&self.waiting[at].id));
         let takes =
@@ -498,6 +506,8 @@ impl Hub {
             Some("editing")
         } else if self.joins(&next.id) {
             Some("joining")
+        } else if self.switch.is_some() {
+            Some("switching")
         } else if self.turn.is_none() && self.flight.is_none() {
             None
         } else if self.open.is_empty() {
@@ -1188,5 +1198,57 @@ mod tests {
             letter(line, "Exit code: 0", &format!("{note}\n{shown}"))
         );
         codex.hub.app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_briefing_waits_for_everything_the_client_has_and_not_for_ever() {
+        let mut codex = Codex::start().await;
+        codex.hub.session.thread = Some(uuid::Uuid::new_v4());
+        codex.send("one").await;
+        assert_eq!(codex.gets().await, ["one opens"]);
+        codex.starts("t1").await;
+        codex.send("two").await;
+        assert_eq!(codex.gets().await, ["two joins"]);
+        let next = json!({"model":"claude-opus-5-6"});
+        assert!(codex.hub.switch(&next).await.is_ok());
+        codex.send("three").await;
+        // Codex can still say that it read the second message.
+        codex.ends().await;
+        assert!(codex.gets().await.is_empty() && codex.hub.due().is_none());
+        codex.answers(true).await;
+        let asked = codex.gets().await;
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0].starts_with("The user has chosen Opus 5.6 to"),
+            "{asked:?}"
+        );
+        assert!(codex.hub.due().is_some_and(|at| at > time::Instant::now()));
+
+        // Nobody sees an approval now. The chat shows nothing of the briefing.
+        let seq = codex.hub.seq;
+        codex.starts("t2").await;
+        codex.hub.hear(json!({"type":"approval","request":4})).await;
+        let denied = codex.inbox.try_recv();
+        assert!(matches!(
+            denied,
+            Ok(Action::Decide {
+                request: 4,
+                allow: false,
+                ..
+            })
+        ));
+        codex
+            .hub
+            .hear(json!({"type":"delta","id":"a","text":"Port 90"}))
+            .await;
+        assert!(codex.hub.open.is_empty() && codex.hub.seq == seq);
+
+        // The user takes it back, and the message goes to the model before.
+        let cancel = json!({"cancel":true});
+        assert!(codex.hub.switch(&cancel).await.is_ok());
+        assert_eq!(codex.hub.session.next, None);
+        assert_eq!(codex.hub.hold(), None);
+        assert_eq!(codex.hub.waiting.len(), 1);
+        assert_eq!(codex.hub.session.model, "gpt-6.3-astra");
     }
 }

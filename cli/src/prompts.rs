@@ -156,6 +156,20 @@ mod tests {
             &["HELDOUT_EARLIER"],
         ),
         (
+            include_str!("../../prompts/switch-write.txt"),
+            &["HELDOUT_MODEL"],
+        ),
+        (
+            include_str!("../../prompts/switch-read.txt"),
+            &[
+                "HELDOUT_MODEL",
+                "HELDOUT_ORIGIN",
+                "HELDOUT_BRIEFING",
+                "HELDOUT_TASKS",
+                "HELDOUT_NEXT",
+            ],
+        ),
+        (
             include_str!("../../prompts/question-sent.txt"),
             &["HELDOUT_SEQ", "HELDOUT_RECIPIENT"],
         ),

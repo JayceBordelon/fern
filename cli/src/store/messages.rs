@@ -434,6 +434,37 @@ impl Store {
         .await
     }
 
+    /// The questions that the Orchestrator has and nobody answered: who asked, the number, the text and
+    /// whether it waits on the user.
+    pub(crate) async fn open_questions(
+        &self,
+        run: &str,
+    ) -> Result<Vec<(String, i64, String, bool)>> {
+        let run = run.to_owned();
+        self.call(move |db| {
+            let mut stmt = db.conn.prepare_cached(&format!(
+                "SELECT m.agent_id, m.seq, m.message ->> '$.text',
+                   ifnull(json_extract(m.message,'$.referred'), 0) OR ifnull(json_extract(q.message,'$.referred'), 0)
+                 FROM events m JOIN events q
+                   ON q.seq = coalesce(json_extract(m.message,'$.escalated_from'), m.seq)
+                 WHERE m.run_id = ?1 AND m.message IS NOT NULL AND m.kind = 'question'
+                   AND json_extract(m.message,'$.to') = 'lead' AND m.delivered_ms IS NOT NULL
+                   AND json_extract(m.message,'$.closed') IS NULL
+                   AND json_extract(q.message,'$.closed') IS NULL
+                   AND json_extract(q.message,'$.rejected') IS NULL
+                   AND {ANSWER} IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM events d WHERE d.run_id = ?1 AND d.seq > q.seq
+                     AND d.kind = 'done' AND d.agent_id = m.agent_id AND d.message IS NOT NULL)
+                 ORDER BY m.seq",
+            ))?;
+            let open = stmt.query_map([&run], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
+            Ok(open.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     /// Ends the mark of these questions, which stay open. Returns the rows to send again.
     pub(crate) async fn end_referrals(&self, run: String, asked: Vec<i64>) -> Result<Vec<Value>> {
         self.call(move |db| {

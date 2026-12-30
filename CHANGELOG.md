@@ -7,6 +7,7 @@ Every release of Heldout, newest first. The format follows Keep a Changelog, and
 - **Agents** also start in a repository that has a branch named `heldout`. Their own branches are then under `heldout-agents/`.
 - **Models:** the panel beside the chat shows which model the Orchestrator and each agent run on.
 - **Follow-ups:** you can edit one until the Orchestrator gets it, and correct any message after that. **Join** makes one message of several, which you read before it replaces them.
+- **Change the model** of a running chat, also to another client. The model before writes a briefing for the new one, and agents keep working.
 
 ## [1.0.0] - 2026-12-29
 

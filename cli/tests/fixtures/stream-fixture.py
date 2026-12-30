@@ -31,6 +31,7 @@ thread = {"codex": "00000000-0000-4000-a000-000000000001", "claude": "00000000-0
           "agy": "00000000-0000-4000-a000-000000000003"}[driver]
 turn = 0
 live = False
+tool = None
 
 class Lines:
     """Standard input by line, which can also say whether a line is waiting."""
@@ -346,6 +347,23 @@ def lead(value):
     heldout("task_grade", task="t1", grades=[dict(id="C1", result="pass", evidence="greeting.txt names Ada")])
     return "The greeting is fixed."
 
+def switch(value):
+    """How a change of the model ends for this client, and what it says. None for any other message."""
+    home = Path(os.environ.get("HELDOUT_HOME", "."))
+    if value.startswith("The user has chosen "):
+        part, said = "brief", "The port is 90. The key is ghp_abcdefghijklmnop1234."
+    elif value.startswith('<heldout source="switch">'):
+        part, said = "start", f"{driver} leads now."
+    else:
+        return None
+    # Files in HELDOUT_HOME hold it back or make it fail.
+    with open(home / f"{part}.txt", "a") as log:
+        log.write(value + "\n")
+    while (home / f"{part}-waits").exists():
+        time.sleep(0.02)
+    failed = (home / f"{part}-fails").exists()
+    return ("Usage limit reached" if failed else said), failed
+
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
@@ -359,7 +377,10 @@ for line in sys.stdin:
         elif method == "config/read":
             reply({"config":{}})
         elif method == "account/rateLimits/read":
-            send({"id":rid,"error":{"code":-32600,"message":"no limits"}})
+            if (Path(os.environ.get("HELDOUT_HOME", ".")) / "chat/quota").exists():
+                reply({"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":20,"resetsAt":None}}})
+            else:
+                send({"id":rid,"error":{"code":-32600,"message":"no limits"}})
         elif method == "thread/resume" and Path("lost").exists():
             Path("lost").unlink()
             send({"id":rid,"error":{"code":-32600,"message":f"no rollout found for thread id {p['threadId']}"}})
@@ -416,6 +437,12 @@ for line in sys.stdin:
                 continue
             if value in ("demo", "Check how slugify handles repeated spaces and run the tests."):
                 codex_demo()
+            elif change := switch(value):
+                if change[1]:
+                    codex_usage(0, 0)
+                    event("turn/completed", turn=codex_turn("failed", dict(message=change[0])))
+                else:
+                    done(change[0])
             elif value == "show":
                 for _ in range(2):
                     event("item/completed", turnId=str(turn), item=dict(id="v", type="mcpToolCall",
@@ -762,6 +789,13 @@ for line in sys.stdin:
             break
         reached = {"mcp_servers":[{"name":SERVER,"status":"connected"}]} if value == "approve" else {}
         send({"type":"system","subtype":"init","session_id":thread,**reached})
+        if change := switch(value):
+            if not change[1]:
+                finish(change[0])
+                continue
+            send(dict(type="result",session_id=thread,subtype="success",result=change[0],is_error=True,
+                      usage=dict(input_tokens=0,output_tokens=0)))
+            break
         if JOB in value:
             heldout = Heldout()
             Path("greeting.txt").write_text("Good morning\n")
@@ -803,8 +837,8 @@ for line in sys.stdin:
             finish(f"{os.getpid()} {tool.pid}")
             continue
         if value.startswith('<heldout source="workers">'):
-            assert tool.poll() is None
-            finish(f"{os.getpid()} {tool.pid}")
+            assert tool is None or tool.poll() is None
+            finish(f"{os.getpid()} {tool and tool.pid}")
             continue
         if value == "leave":
             finish(str(os.getpid()))
@@ -1022,6 +1056,13 @@ for line in sys.stdin:
         send({"event":"init","conversation_id":thread})
         if request["message"]["content"] == "crash":
             crash()
+        if change := switch(request["message"]["content"]):
+            if not change[1]:
+                send({"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response",
+                      "conversation_id":thread,"text_delta":change[0],"state":"DONE"}})
+            send({"event":"result","result":{"status":"ERROR" if change[1] else "SUCCESS","conversation_id":thread,
+                  "response":"" if change[1] else change[0],"error":change[0] if change[1] else None}})
+            break
         if request["message"]["content"] in ("show", "connector"):
             # What agy 1.6.1 sent for a call of show, one of handoff and a subagent that calls show.
             # Only ids, paths and the resource are changed.

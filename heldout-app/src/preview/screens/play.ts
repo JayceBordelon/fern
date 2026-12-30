@@ -3,6 +3,7 @@ import { pageTimers } from "@app/lib/clock"
 import type { Appearance } from "@app/state/settings"
 import type { Store } from "@app/state/store"
 import { follow, type Address } from "../address"
+import { starting } from "../chats/all"
 import { begin, type Session } from "../session"
 import { prepare } from "./made"
 import { places, type Scene } from "./scenes"
@@ -17,7 +18,7 @@ export function sceneAt({ chat, state }: Address): Scene | undefined {
 export function start(address: Address, appearance: Store<Appearance>): { session: Session; scene: Scene | undefined } {
   const scene = sceneAt(address), { first, busy, waiting } = scene?.options ?? {}
   const chat = !scene ? address.chat : scene.chat ?? (first ? "new" : busy || waiting ? "plain" : "run")
-  return { scene, session: begin({ ...address, chat }, appearance, prepare(scene?.options)) }
+  return { scene, session: begin(starting({ ...address, chat }), appearance, prepare(scene?.options)) }
 }
 
 // Once the app has its chat, the scene opens its screen. Until the returned function is called, the address follows the window.
@@ -45,7 +46,7 @@ const named = (node: HTMLElement) => (node.getAttribute("aria-label") ?? documen
 function press([name, ...rest]: readonly string[], until: (stop: () => void) => void) {
   if (!name) return
   const look = () => {
-    const button = [...document.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((node) => named(node) === name)
+    const button = [...document.querySelectorAll<HTMLElement>("button, [role=menuitem], [role=menuitemradio]")].find((node) => named(node) === name)
     if (button?.ariaDisabled === "true" || !button) return until(pageTimers.later(30, look))
     // A real click takes the focus too, which is where a dialog gives it back.
     button.focus({ focusVisible: false })

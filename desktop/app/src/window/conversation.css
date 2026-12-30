@@ -35,6 +35,9 @@
 
 .turn { display: flex; align-items: center; gap: var(--space-s); margin: var(--space-xl) 0 var(--space-xs); font: var(--strong) var(--ui) / var(--ui-line) var(--mono) }
 .turn .quiet { font-weight: var(--regular) }
+.briefing { margin: var(--space-s) 0 var(--space-l); padding-left: var(--space-l); border-left: 1px solid var(--border) }
+.briefing .reply > :first-child { margin-top: 0 }
+.briefing > p { margin-bottom: var(--space-m) }
 .note { margin: var(--space-m) 0 }
 .settled { margin: var(--space-l) 0 }
 .settled > p { display: flex; gap: 1ch }

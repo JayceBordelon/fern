@@ -1,6 +1,7 @@
 import { CaretRightIcon, CopyIcon, PencilSimpleIcon } from "@phosphor-icons/react"
 import { Fragment, memo, useEffect, useMemo, useState } from "react"
 import { duration } from "../lib/activity"
+import { Markdown as Document } from "../lib/markdown"
 import { agentWords, count, stepWords } from "../lib/words"
 import { IconButton } from "../parts/Button"
 import { Guard } from "../parts/Guard"
@@ -21,7 +22,7 @@ import { CommandView } from "./CommandView"
 import { TaskReport } from "./TaskReport"
 
 // Whether the Orchestrator added this in its turn. The user can answer and write while a reply still grows.
-const own = (entry: Entry) => !["note", "receipt", "handoff", "inquiry", "command"].includes(entry.type) && !(entry.type === "message" && entry.role === "user")
+const own = (entry: Entry) => !["note", "switch", "receipt", "handoff", "inquiry", "command"].includes(entry.type) && !(entry.type === "message" && entry.role === "user")
 
 interface EntriesProps {
   conversation: Conversation
@@ -89,6 +90,7 @@ const EntryView = memo(function EntryView({ conversation, entry, took, last, clo
     case "handoff": return <HandoffView result={entry.result} />
     case "inquiry": return <Answers inquiry={entry.inquiry} />
     case "note": return <p className="quiet note">{entry.text}</p>
+    case "switch": return <Switched change={entry} />
   }
 })
 
@@ -214,6 +216,25 @@ function Answers({ inquiry }: { inquiry: Inquiry }) {
       {answers[id] ? <><h2 className="unseen">You</h2><div className="said"><span className="prompt" />{answers[id]}</div></> : <p className="quiet note">{state === "closed" ? "Closed without an answer." : "Skipped."}</p>}
     </Fragment>
   ))
+}
+
+// Another model leads from here on. What it started from opens below the line.
+function Switched({ change: { from, to, text, why } }: { change: Extract<Entry, { type: "switch" }> }) {
+  const [open, setOpen] = useState(false), document = useMemo(() => {
+    const tree = new Document()
+    tree.update(text)
+    tree.format()
+    return tree
+  }, [text])
+  return (
+    <>
+      <div className="tools"><button type="button" className="fold" tabIndex={0} aria-expanded={open} onClick={() => setOpen(!open)}><Sign state="finished" />{to} took over from {from} · {why ? "record by Heldout" : "briefing"}<CaretRightIcon size={12} className="caret" /></button></div>
+      {open && <section className="briefing" aria-label={why ? "Record by Heldout" : "Briefing from " + from}>
+        {why && <p className="quiet">{from} wrote no briefing. {why} Heldout put this record together from the stored chat.</p>}
+        <div className="reply"><Markdown tree={document} /></div>
+      </section>}
+    </>
+  )
 }
 
 // The saved notes that went out with a message.

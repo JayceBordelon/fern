@@ -80,6 +80,10 @@ const oneText = { model: "claude-haiku-5-5", text: "Write down in docs/switch-ov
 const waiting = (state: string, label: string, hold: string, items: Waits["items"], options?: Options, ...clicks: readonly string[]): Scene =>
   ({ state, label, options: { waiting: { hold, items }, ...options }, clicks })
 
+const choose = "Opus 5.6 High, model and effort of the Orchestrator", line = "Neon took over from Opus 5.6 · "
+const change = (state: string, label: string, options: Options, ...clicks: readonly string[]): Scene => ({ state, label, options: { busy: true, ...options }, clicks: [choose, ...clicks] })
+const now = ["Neon", "Stop this turn and switch now"]
+
 // The panel is at its narrowest in the second one, and one line stands in its place in the third.
 const agents: readonly Scene[] = [
   { state: "", label: "On different models", chat: "many" }, { state: "narrow", label: "In a narrow window", chat: "many", width: 860 },
@@ -124,6 +128,13 @@ export const places: readonly { screen: string; label: string; scenes: readonly 
     waiting("joined", "Check the joined text", "busy", texts, { joins: oneText }, "Join follow-ups", "Join 3"), waiting("one", "Joined into one", "busy", texts, { joins: oneText }, "Join follow-ups", "Join 3", "Use this text"),
     waiting("not-joined", "Not joined", "busy", texts, { joins: { reason: "No model that joins messages can start now. Haiku 5.5: the weekly limit is used up until Friday, 9:00. Luna 6: Codex is not signed in." } }, "Join follow-ups", "Join 3"),
     waiting("correct", "Correct one on its way", "steering", [{ ...step, status: "steering" }], { busy: true }, "Edit follow-up 1"), waiting("late", "It left during the edit", "busy", [step], { leaves: true }, "Edit follow-up 1"),
+  ] },
+  { screen: "switch", label: "Another model takes over", scenes: [
+    change("", "Choose it while a turn runs", {}), change("waits", "The turn ends first", {}, "Neon"), change("writes", "The briefing is written", { switches: "writes" }, ...now),
+    change("starts", "The new model starts", { switches: "starts" }, ...now), change("queued", "A message waits for it", { switches: "writes", waiting: { hold: "busy", items: [step] }, busy: false }, ...now),
+    change("line", "The line in the chat", { switches: "done" }, ...now), change("briefing", "The briefing, open", { switches: "done" }, ...now, line + "briefing"),
+    change("record", "No briefing, open", { switches: { why: "Its weekly limit is used up until Friday, 9:00." } }, ...now, line + "record by Heldout"),
+    change("failed", "It cannot start", { switches: { reason: "Its limit is used up until 18:00." }, waiting: { hold: "busy", items: [step] }, busy: false }, ...now),
   ] },
   { screen: "viewer", label: "Files", scenes: [
     file("", "Changes of the agents"), file("live", "A change arrives", { path: changed, agent: "w2", view: "diff" }, { live: true }), file("no-changes", "No changes yet", undefined, { empty: true }),
