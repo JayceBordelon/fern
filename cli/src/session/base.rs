@@ -18,8 +18,12 @@ const NAMES: usize = 1024 * 1024;
 pub(crate) type Untracked = BTreeMap<String, Option<i64>>;
 
 /// A commit with the user's edits to tracked files, and the files Git does not track. Of those the
-/// commit has nothing, since their content can be private or large.
-pub(super) async fn base(workspace: &Path, run: &str) -> (Option<String>, Untracked) {
+/// commit has nothing, since their content can be private or large. The last ones are elsewhere in the
+/// repository, and unknown if there are too many or Git needs too long.
+pub(super) async fn base(
+    workspace: &Path,
+    run: &str,
+) -> (Option<String>, Untracked, Option<Untracked>) {
     let Some(cwd) = workspace.to_str().map(str::to_owned) else {
         return Default::default();
     };
@@ -29,11 +33,18 @@ pub(super) async fn base(workspace: &Path, run: &str) -> (Option<String>, Untrac
     // A killed Git leaves its temporary index in the repository, so a late one runs to its end unused.
     let (dir, run) = (cwd.clone(), run.to_owned());
     let edits = tokio::spawn(async move { capture_head_sha(&dir, &run).await });
-    let files = tokio::spawn(async move { untracked(&cwd).await });
-    let (edits, files) = tokio::join!(time::timeout(LIMIT, edits), time::timeout(LIMIT, files));
+    let dir = cwd.clone();
+    let files = tokio::spawn(async move { untracked(&dir, "").await });
+    let others = tokio::spawn(async move { outside(&cwd).await });
+    let (edits, files, others) = tokio::join!(
+        time::timeout(LIMIT, edits),
+        time::timeout(LIMIT, files),
+        time::timeout(LIMIT, others)
+    );
     let edits = edits.ok().and_then(Result::ok).and_then(Result::ok);
-    let files = files.ok().and_then(Result::ok).unwrap_or_default();
-    (Some(edits.unwrap_or(head)), files)
+    let (files, _) = files.ok().and_then(Result::ok).unwrap_or_default();
+    let others = others.ok().and_then(Result::ok).flatten();
+    (Some(edits.unwrap_or(head)), files, others)
 }
 
 /// Lets Git remove the commit, once nothing compares with it any more.
@@ -44,22 +55,39 @@ pub(super) async fn forget(workspace: &Path, run: &str) {
     }
 }
 
-async fn untracked(cwd: &str) -> Untracked {
+/// The untracked files of the repository that are not in `cwd`, unless that is its root.
+async fn outside(cwd: &str) -> Option<Untracked> {
+    let find = ["rev-parse", "--show-toplevel", "--show-prefix"];
+    let found = git(cwd, &find).await.ok()?;
+    let (root, start) = found.split_once('\n')?;
+    let (files, whole) = untracked(root, start).await;
+    whole.then_some(files)
+}
+
+/// The untracked files in `cwd`, except those whose name starts with `start`, and whether that is all.
+async fn untracked(cwd: &str, start: &str) -> (Untracked, bool) {
     let args = ["ls-files", "--others", "--exclude-standard", "-z"];
-    let names = git_output(git_command(cwd, &args), NAMES).await;
-    let names = names.unwrap_or_default();
+    let Ok(names) = git_output(git_command(cwd, &args), NAMES).await else {
+        return Default::default();
+    };
     // Each name ends with a zero byte, so what comes after the last one was cut off.
-    let whole = names.iter().rposition(|&b| b == 0).unwrap_or(0);
+    let end = names.iter().rposition(|&b| b == 0).map_or(0, |at| at + 1);
+    let mut whole = end == names.len() && end < NAMES;
     let mut files = Untracked::new();
-    for name in names[..whole].split(|&b| b == 0).take(FILES) {
+    for name in names[..end].split(|&b| b == 0) {
         let Ok(name) = std::str::from_utf8(name) else {
             continue;
         };
-        if !name.is_empty() {
-            files.insert(name.into(), changed(&Path::new(cwd).join(name)).await);
+        if name.is_empty() || !start.is_empty() && name.starts_with(start) {
+            continue;
         }
+        if files.len() == FILES {
+            whole = false;
+            break;
+        }
+        files.insert(name.into(), changed(&Path::new(cwd).join(name)).await);
     }
-    files
+    (files, whole)
 }
 
 async fn changed(path: &Path) -> Option<i64> {
@@ -165,7 +193,9 @@ mod tests {
             let slow = name.starts_with("a filter");
             let before = (!slow).then(|| state(dir));
             let start = Instant::now();
-            let (base, files) = base(dir, "r1").await;
+            let (base, files, others) = base(dir, "r1").await;
+            // The chat starts at the root.
+            assert_eq!(others, None, "{name}");
             // The slow filter alone takes three seconds.
             assert!(start.elapsed() < Duration::from_millis(2800), "{name}");
             assert_eq!(names(&files), untracked, "{name}");
@@ -185,6 +215,27 @@ mod tests {
                 assert_eq!(kept.trim(), base, "{name}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_chat_in_a_subfolder_knows_the_untracked_files_of_the_whole_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        run(root, &["init", "-q"]);
+        run(root, &["commit", "-qm1", "--allow-empty"]);
+        for name in ["a", "app/a", "app/src/b", "apple/c"] {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), "").unwrap();
+        }
+        let (_, files, others) = base(&root.join("app"), "r1").await;
+        assert_eq!(names(&files), ["a", "src/b"]);
+        assert_eq!(names(others.as_ref().unwrap()), ["a", "apple/c"]);
+        // Some of them are worse than none, because the rest would look like new files.
+        for n in 0..FILES {
+            fs::write(root.join(format!("apple/{n}")), "").unwrap();
+        }
+        let (files, whole) = untracked(root.to_str().unwrap(), "app/").await;
+        assert_eq!((files.len(), whole), (FILES, false));
     }
 
     #[tokio::test]

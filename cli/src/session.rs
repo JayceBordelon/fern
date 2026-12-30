@@ -175,7 +175,7 @@ impl Gate {
         let open = self.open.lock().unwrap();
         let session = open.as_ref().filter(|s| s.run == run)?;
         Some(
-            json!({"path":session.workspace.as_ref()?,"base":session.base,"untracked":session.untracked}),
+            json!({"path":session.workspace.as_ref()?,"base":session.base,"untracked":session.untracked,"outside":session.outside}),
         )
     }
 
@@ -479,6 +479,7 @@ fn first() -> Session {
         solo: false,
         base: None,
         untracked: Default::default(),
+        outside: None,
         process: None,
     }
 }

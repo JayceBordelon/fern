@@ -1,6 +1,7 @@
 //! The one session of the Heldout app: its route, its conversation and the messages that wait. The text
 //! stays in this database. It is read only for the private socket, never for HTTP, a report or sync.
 use super::*;
+use crate::session::base::Untracked;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -42,7 +43,10 @@ pub(crate) struct Session {
     pub solo: bool,
     /// The workspace before the first message, for the diff viewer: a commit and the untracked files.
     pub base: Option<String>,
-    pub untracked: crate::session::base::Untracked,
+    pub untracked: Untracked,
+    /// Those elsewhere in its repository, named from the root. None if nobody looked.
+    #[serde(default)]
+    pub outside: Option<Untracked>,
     /// The client's process: its ID and its start time. A daemon that was killed leaves it behind.
     pub process: Option<[i64; 2]>,
 }
@@ -486,6 +490,7 @@ mod tests {
             solo: false,
             base: None,
             untracked: Default::default(),
+            outside: None,
             process: None,
         }
     }
@@ -518,6 +523,16 @@ mod tests {
     }
     fn seqs(rows: &[Value]) -> Vec<i64> {
         rows.iter().map(|r| r["seq"].as_i64().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_session_from_before_heldout_looked_at_the_whole_repository_says_so() -> Result<()> {
+        let mut state = json!(session("a"));
+        state["untracked"] = json!({"notes":1});
+        state.as_object_mut().unwrap().remove("outside");
+        let known: Session = serde_json::from_value(state)?;
+        assert_eq!((known.untracked.len(), known.outside), (1, None));
+        Ok(())
     }
 
     #[tokio::test]

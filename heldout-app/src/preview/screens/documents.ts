@@ -189,6 +189,16 @@ const patches: Record<string, string> = {
 -export const client = createClient({ url: process.env.REDIS_URL })
 -
 -await client.connect()`),
+  "README.md": hunk("@@ -1,5 +1,5 @@", ` # API
+ 
+ ## Start
+ 
+-Start Redis, then run \`pnpm dev\`.
++Run \`pnpm migrate\`, then \`pnpm dev\`.`),
+  "src/panels/Queue.tsx": hunk("@@ -3,3 +3,3 @@ export function Queue() {", `   const jobs = useJobs()
+-  return <Panel title="Redis" rows={jobs} />
++  return <Panel title="Queue" rows={jobs} />
+ }`),
   "src/queue/retry.ts": hunk("@@ -8,7 +8,7 @@ export async function retry(job: Job, error: string) {", `   if (job.attempt >= limit) return bury(job, error)
    const wait = 2 ** job.attempt * 1000
    await pool.query(
@@ -200,9 +210,18 @@ const patches: Record<string, string> = {
 }
 
 export const changes: ChangedFiles[] = [
-  { author: "w1", files: { "migrations/0042_jobs.sql": "A" } },
-  { author: "w2", files: { "src/queue/claim.ts": "M", "src/queue/redis.ts": "D" } },
-  { author: "w3", files: { "src/queue/retry.ts": "M" } },
+  { project: "payments-api", author: "w1", files: { "migrations/0042_jobs.sql": "A" } },
+  { project: "payments-api", author: "w2", files: { "src/queue/claim.ts": "M", "src/queue/redis.ts": "D" } },
+  { project: "payments-api", author: "w3", files: { "src/queue/retry.ts": "M" } },
+]
+// Two folders are called the same, one author has nothing that can be read, and one name is longer than its line.
+export const projects: ChangedFiles[] = [
+  { project: "shop/api", author: "lead", files: { "README.md": "M" } },
+  { project: "shop/api", author: "w1", files: { "migrations/0042_jobs.sql": "A" } },
+  { project: "shop/api", author: "w2", files: { "src/queue/claim.ts": "M", "src/queue/redis.ts": "D" } },
+  { project: "billing/api", author: "w3", files: { "src/queue/retry.ts": "M" } },
+  { project: "billing/api", author: "w4", files: {}, notice: "Worktree and branch removed." },
+  { project: "dashboards-for-the-operations-team-with-every-queue-and-every-worker-of-the-last-two-years", author: "w5", files: { "src/panels/Queue.tsx": "M" } },
 ]
 
 const text = (value: string, kind = "text"): Document => ({ kind, text: value, size: value.length, reveal: true })

@@ -1665,6 +1665,7 @@ fn chat(run: &str) -> crate::store::session::Session {
         solo: false,
         base: None,
         untracked: Default::default(),
+        outside: None,
         process: None,
     }
 }

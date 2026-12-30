@@ -227,6 +227,8 @@ struct Worker {
     prompt: String,
     full: bool,
     cwd: String,
+    /// The folder that its own one was made from. Agents from before Heldout kept it have none.
+    source: Option<String>,
     branch: Option<String>,
     run_dir: std::path::PathBuf,
     /// The ledger's name for `cwd`. Kept so an attempt ends in the workspace where it began.
@@ -416,6 +418,10 @@ impl Worker {
     fn location(&self) -> Value {
         json!({"path":self.cwd,"branch":self.branch,"base":self.base})
     }
+    /// Whether Heldout made its folder.
+    fn apart(&self) -> bool {
+        self.run_dir.join(&self.id) == std::path::Path::new(&self.cwd)
+    }
     fn resolved(&self) -> Value {
         let mut row = json!({
             "worker":self.id,"title":self.title,"status":self.state(),"task":self.task,"role":self.role,
@@ -499,14 +505,25 @@ impl Workers {
             .lock()
             .unwrap()
             .values()
-            .filter(|w| w.run == run && w.run_dir.join(&w.id) == std::path::Path::new(&w.cwd))
+            .filter(|w| w.run == run && w.apart())
             .map(|w| {
                 let mut row = w.location();
+                row["source"] = json!(w.source);
                 // The viewer compares the branch there when the folder is gone.
                 row["repo"] = json!(workspace::repository(std::path::Path::new(&w.cwd)));
                 (w.id.clone(), row)
             })
             .collect()
+    }
+
+    /// The folder of the user that `cwd` is or was made from.
+    fn source(&self, run: &str, cwd: &str) -> String {
+        let all = self.all.lock().unwrap();
+        let above = all
+            .values()
+            .find(|w| w.run == run && w.apart() && std::path::Path::new(cwd).starts_with(&w.cwd));
+        let source = above.and_then(|w| w.source.clone());
+        source.unwrap_or_else(|| cwd.to_owned())
     }
 
     fn with<T>(&self, run: &str, id: &str, f: impl FnOnce(&mut Worker) -> T) -> Result<T> {
@@ -1048,6 +1065,7 @@ impl Daemon {
                 true => cwd.clone(),
                 false => place.path.clone(),
             },
+            source: Some(self.workers.source(run, &cwd)),
             attempt: previous.as_ref().and_then(|p| p.attempt.clone()),
             briefed: true,
             owner: random(),
@@ -2473,6 +2491,7 @@ mod tests {
                 run_dir: format!("/runs/{run}").into(),
                 branch: Some(format!("heldout/{run}/{id}")),
                 base: Some("original".into()),
+                source: Some("/project".into()),
                 prompt: "private".into(),
                 ..Default::default()
             };
@@ -2480,8 +2499,17 @@ mod tests {
         }
         assert_eq!(
             local::request("worktrees", json!({"run":"r"})).await?,
-            json!({"w2":{"path":"/runs/r/w2","branch":"heldout/r/w2","base":"original","repo":null}})
+            json!({"w2":{"path":"/runs/r/w2","branch":"heldout/r/w2","base":"original","source":"/project","repo":null}})
         );
+        // An agent can queue tasks from its own folder, which is no project of the user.
+        for (cwd, source) in [
+            ("/runs/r/w2", "/project"),
+            ("/runs/r/w2/src", "/project"),
+            ("/runs/r/w20", "/runs/r/w20"),
+            ("/project/src", "/project/src"),
+        ] {
+            assert_eq!(app.workers.source("r", cwd), source);
+        }
         let _lead = local::lead("r", None).await?;
         let attached = local::request("worktrees", json!({"run":"r"})).await?;
         assert_eq!(

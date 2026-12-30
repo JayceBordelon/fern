@@ -178,7 +178,7 @@ describe("Viewer", () => {
     const { viewer, files, groups, state, item, change, loads } = setup(), text = Array.from({ length: 40 }, (_, i) => hunk(i + 10)).join("")
     files.set("test.ts", { kind: "diff", text })
     const listed: Record<string, string> = { "test.ts": "M", "other.ts": "A" }
-    groups.push({ author: "w3", files: listed } as ChangedFiles)
+    groups.push({ project: "api", author: "w3", files: listed })
     await viewer.open({ agent: "w3", view: "diff", path: "test.ts", hunk: 12 })
     expect(state().shown).toMatchObject({ groups: [{ author: "w3" }], item: { hunk: 12 } })
     viewer.position = () => ({ place: { group: 12, row: 0, px: 0 } })
@@ -193,12 +193,52 @@ describe("Viewer", () => {
     expect([loads(), item().place, state().shown!.preview]).toEqual([before + 1, { group: 13, row: 0, px: 0 }, expect.objectContaining({ fresh: 0 })])
     // The file is gone, but the reader stays with it. An agent whose changes nobody could read is listed as well.
     files.delete("test.ts")
-    groups.push({ author: "w4", files: {}, notice: "Git took too long." } as unknown as ChangedFiles)
+    groups.push({ project: "api", author: "w4", files: {}, notice: "Git took too long." })
     await change("test.ts", "w3")
     expect(state().shown).toMatchObject({ title: "test.ts", preview: { kind: "notice" }, groups: [{ author: "w3" }, { notice: "Git took too long." }] })
     groups.length = 0
     await viewer.open({ agent: "w8", view: "diff" })
     expect(state().shown).toMatchObject({ title: "w8 · Changes", preview: { text: "No changes yet" }, groups: [] })
+    await viewer.open()
+    await viewer.open({ view: "diff" })
+    expect(state().shown).toMatchObject({ title: "Run · Changes", groups: [] })
+    // A folder without Git has only a reason, which stands under its name.
+    groups.push({ project: "notes", author: "lead", files: {}, notice: "No Git base for this checkout." })
+    await viewer.open({ view: "diff" })
+    expect(state().shown).toMatchObject({ title: "notes · Changes", preview: { text: "No Git base for this checkout." }, groups: [] })
+  })
+
+  test("A path from the list starts at the root, and one from the chat where the chat did", async () => {
+    const { viewer, groups, bridge, state, item, change, loads } = setup(), sent = () => bridge.calls.at(-1)!.args["request"] as ViewRequest
+    // The chat started in web/, and the root has a file of the same name.
+    bridge.answers["view_load"] = ({ request: { path = "", rooted, view } }: { request: ViewRequest }) =>
+      ({ kind: view === "diff" ? "diff" : "markdown", text: "", path: rooted ? path : "web/" + path, start: "web/", agent: "lead", reveal: true })
+    groups.push({ project: "shop", author: "lead", files: { "a.md": "M", "web/a.md": "M" } })
+    await viewer.open({ path: "a.md", view: "diff" })
+    expect([item().path, sent().rooted]).toEqual(["web/a.md", undefined])
+    await viewer.show("file")
+    expect([item().path, sent()]).toEqual(["web/a.md", { run: "r", path: "web/a.md", rooted: true, agent: "lead", view: "file" }])
+    // The daemon and the Orchestrator name it from the folder of the chat.
+    let before = loads()
+    await change("a.md")
+    await viewer.suggest({ path: "a.md", view: "file" })
+    expect([loads(), state().offer]).toEqual([before + 1, null])
+
+    await viewer.show("diff", { path: "a.md", agent: "lead" })
+    await viewer.show("file")
+    await viewer.reveal(false)
+    expect([item().path, sent()]).toEqual(["a.md", { run: "r", path: "a.md", rooted: true, agent: "lead", view: "file" }])
+    before = loads()
+    await change("a.md")
+    await viewer.suggest({ path: "a.md", view: "file" })
+    expect([loads(), state().offer?.label]).toEqual([before, "a.md"])
+
+    // The first file of the list opens by itself, and a restart leads back to the same one.
+    await viewer.open({ view: "diff" })
+    expect([item().path, sent().rooted]).toEqual(["a.md", true])
+    viewer.reset("r")
+    await vi.waitFor(() => expect(state().shown).toBeTruthy())
+    expect([item().path, sent().rooted]).toEqual(["a.md", true])
   })
 
   test("A folder goes to the file manager and leaves the viewer as it was", async () => {

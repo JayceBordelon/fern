@@ -26,6 +26,9 @@ export interface Item extends Position {
   request: Omit<ViewRequest, "run">
   mode: Mode
   path?: string
+  // Set once the path starts at the root of the repository. Until then it is as somebody named it.
+  rooted?: boolean
+  start?: string
   agent?: string
   line?: number
   endLine?: number
@@ -44,9 +47,13 @@ interface Trail {
   reading: boolean
 }
 
-export function affects({ mode, request, agent, path }: Item, file: Pick<FileRow, "agent_id" | "path">) {
+// Whether somebody who names a file from where the chat or the agent started means this one.
+const names = ({ path, start = "" }: Item, name?: string) => path === (name && start + name)
+
+export function affects(item: Item, file: Pick<FileRow, "agent_id" | "path">) {
+  const { mode, request, agent } = item
   if (mode === "diff") return !request.agent || file.agent_id === request.agent
-  return file.agent_id === (agent || "lead") && file.path === path
+  return file.agent_id === (agent || "lead") && names(item, file.path)
 }
 
 function readTrail(run: string | null): Trail {
@@ -222,7 +229,7 @@ export class Viewer {
     const { open } = this.trail, item = this.current
     const reading = this.opening > 0 || (open && !!item && (this.touched || !item.shown))
     if (!reading && !(!open && this.options.covered?.())) return this.enter(request, this.trail.wide, true)
-    if (reading && item && !request.line && request.path === item.path && (request.agent || "lead") === (item.agent || "lead") &&
+    if (reading && item && !request.line && names(item, request.path) && (request.agent || "lead") === (item.agent || "lead") &&
       initialMode(request) === item.mode) return
     const label = request.path ? visibleText(fileName(request.path)) : authorName(request.agent) + " · Changes"
     this.state.patch({ offer: { request, label } })
@@ -245,7 +252,7 @@ export class Viewer {
     let result: Document | undefined
     // A link to a folder goes to the file manager. The open document and the way forward stay.
     if (request?.path && initialMode(request) !== "diff") {
-      const token = ++this.version, file = { run: this.run ?? undefined, agent: request.agent, path: request.path, view: initialMode(request) }
+      const { agent, path, rooted } = request, token = ++this.version, file = { run: this.run ?? undefined, agent, path, rooted, view: initialMode(request) }
       this.state.patch({ busy: true })
       try {
         result = await this.options.bridge.invoke("view_load", { request: file })
@@ -271,16 +278,16 @@ export class Viewer {
     await this.load(false, result)
   }
 
-  private push({ path, agent, view, title, line, endLine, hunk }: ViewRequest, shown: boolean) {
-    const { trail } = this, request = { path, agent, view, title, line, endLine, hunk }
-    trail.entries.splice(trail.index + 1, Infinity, { request, mode: initialMode(request), path, agent, line, endLine, hunk, shown })
+  private push({ path, rooted, agent, view, title, line, endLine, hunk }: ViewRequest, shown: boolean) {
+    const { trail } = this, request = { path, rooted, agent, view, title, line, endLine, hunk }
+    trail.entries.splice(trail.index + 1, Infinity, { request, mode: initialMode(request), path, rooted, agent, line, endLine, hunk, shown })
     if (trail.entries.length > limit) trail.entries.shift()
     trail.index = trail.entries.length - 1
   }
 
-  private request({ path, agent, mode }: Item): ViewRequest {
+  private request({ path, rooted, agent, mode }: Item): ViewRequest {
     // A picture has no text diff, so a change to it shows the file.
-    return { run: this.run ?? undefined, path, agent, view: mode === "diff" && path && pictured(path) ? "render" : mode }
+    return { run: this.run ?? undefined, path, rooted, agent, view: mode === "diff" && path && pictured(path) ? "render" : mode }
   }
 
   async reveal(browser: boolean) {
@@ -293,11 +300,11 @@ export class Viewer {
     }
   }
 
-  // Another way to look at this file, or another file of the list.
+  // Another way to look at this file, or another file of the list, where each path starts at the root.
   show(mode: Mode, file?: { path: string; agent: string }) {
     const item = this.current
     if (!item || (!file && mode === item.mode)) return
-    if (file) Object.assign(item, file, { line: undefined, endLine: undefined, listTop: this.position().listTop })
+    if (file) Object.assign(item, file, { rooted: true, line: undefined, endLine: undefined, listTop: this.position().listTop })
     Object.assign(item, { mode, place: undefined, top: undefined, left: undefined, hunk: undefined, zoom: false })
     this.write()
     return this.load()
@@ -338,7 +345,7 @@ export class Viewer {
         if (token !== this.version) return
         if (!item.path) {
           const group = groups.find(({ files }) => Object.keys(files ?? {}).length)
-          if (group) Object.assign(item, { agent: group.author, path: Object.keys(group.files)[0] })
+          if (group) Object.assign(item, { agent: group.author, path: Object.keys(group.files)[0], rooted: true })
           else result = { kind: "notice", notice: groups.find(({ notice }) => notice)?.notice || "No changes yet" }
         } else item.agent ||= "lead"
       }
@@ -349,7 +356,7 @@ export class Viewer {
     }
     if (token !== this.version) return
     if (live) Object.assign(item, this.position())
-    if (result.path) item.path = result.path
+    if (result.path) Object.assign(item, { path: result.path, rooted: true, start: result.start })
     if (result.agent) item.agent = result.agent
     this.present(item, result, groups)
     this.state.patch({ busy: false })
@@ -372,14 +379,15 @@ export class Viewer {
       this.hunks = parsed
     } else this.hunks = undefined
     const counted = ({ files }: ChangedFiles) => Object.keys(files ?? {}).length
-    const listed = groups.filter((group) => counted(group) || group.notice)
+    const listed = groups.filter((group) => counted(group) || group.notice), alone = listed.length < 2 && !listed.some(counted)
+    const about = [authorName(item.agent), alone && listed[0] && visibleText(listed[0].project)].filter(Boolean).join(" · ")
     this.state.patch({
       shown: {
         item: { ...item }, preview: content, reveal: !!result.reveal, label: fileLabel(path, result),
-        title: (result.title && visibleText(result.title)) || (full ? fileName(full) : (authorName(item.agent) || "Run") + " · Changes"),
+        title: (result.title && visibleText(result.title)) || (full ? fileName(full) : (about || "Run") + " · Changes"),
         views: full ? views(full, result, item.mode, initialMode(item.request) === "diff" || item.mode === "diff") : [],
-        // The document already shows a notice that is alone.
-        groups: listed.length < 2 && !listed.some(counted) ? [] : listed,
+        // The document already shows a notice that is alone, under the name of its project.
+        groups: alone ? [] : listed,
       },
     })
   }

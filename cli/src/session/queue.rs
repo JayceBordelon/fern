@@ -120,7 +120,7 @@ impl Hub {
         if self.empty {
             let mut next = self.session.clone();
             let root = next.workspace.clone().unwrap_or_default();
-            (next.base, next.untracked) = base::base(&root, &next.run).await;
+            (next.base, next.untracked, next.outside) = base::base(&root, &next.run).await;
             self.change(next).await?;
         }
         Ok(())
