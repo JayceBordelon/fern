@@ -12,12 +12,12 @@ cargo build --locked --offline --release --manifest-path src-tauri/Cargo.toml --
 cargo build --locked --offline --release --manifest-path ../Cargo.toml --bin heldout
 prefix="$PWD/dist/linux"
 apps="$prefix/share/applications"
-icons="$prefix/share/icons/hicolor/512x512/apps"
+icons="$prefix/share/icons/hicolor/scalable/apps"
 umask 022
 mkdir -p "$prefix/bin" "$apps" "$icons"
 install -m 755 "$CARGO_TARGET_DIR/release/heldout" "$prefix/bin/heldout"
 install -m 755 "$CARGO_TARGET_DIR/release/heldout-desktop" "$prefix/bin/heldout-desktop"
-install -m 644 ../assets/png/heldout-mark.png "$icons/heldout-desktop.png"
+install -m 644 ../brand/square/tab-icon.svg "$icons/heldout-desktop.svg"
 cat > "$apps/heldout-desktop.desktop" <<'ENTRY'
 [Desktop Entry]
 Type=Application

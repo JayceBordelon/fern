@@ -5,9 +5,9 @@ cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 desktop="$tmp/My Apps/desktop"
-mkdir -p "$tmp/bin" "$desktop/scripts" "$desktop/app" "$tmp/My Apps/assets/png"
+mkdir -p "$tmp/bin" "$desktop/scripts" "$desktop/app" "$tmp/My Apps/brand/square"
 cp desktop/scripts/build-linux.sh "$desktop/scripts/"
-cp assets/png/heldout-mark.png "$tmp/My Apps/assets/png/"
+cp brand/square/tab-icon.svg "$tmp/My Apps/brand/square/"
 
 if [ "$(uname -s)" != Linux ]; then
   printf '#!/bin/sh\necho Linux\n' > "$tmp/bin/uname"
@@ -36,7 +36,7 @@ test -x "$prefix/bin/heldout-desktop"
 test -x "$prefix/bin/heldout"
 cmp "$desktop/src-tauri/target/release/heldout" "$prefix/bin/heldout"
 cmp "$desktop/src-tauri/target/release/heldout-desktop" "$prefix/bin/heldout-desktop"
-cmp assets/png/heldout-mark.png "$prefix/share/icons/hicolor/512x512/apps/heldout-desktop.png"
+cmp brand/square/tab-icon.svg "$prefix/share/icons/hicolor/scalable/apps/heldout-desktop.svg"
 entry="$prefix/share/applications/heldout-desktop.desktop"
 for line in '[Desktop Entry]' Type=Application 'Name=Heldout' Exec=heldout-desktop Icon=heldout-desktop Terminal=false; do
   grep -Fxq "$line" "$entry"

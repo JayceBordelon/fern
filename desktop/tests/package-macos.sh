@@ -25,7 +25,7 @@ mkdir -p "$tmp/cli" "$desktop/scripts" "$desktop/src-tauri/target/release" "$tmp
 cp "$root/scripts/build-macos.sh" "$root/scripts/package-macos.sh" "$desktop/scripts/"
 cp "$root/src-tauri/Cargo.toml" "$root/src-tauri/tauri.conf.json" "$desktop/src-tauri/"
 cp "$root/../cli/Cargo.toml" "$tmp/cli/"
-ln -s "$root/dock" "$desktop/dock"
+ln -s "$root/../brand" "$tmp/brand"
 cd "$tmp"
 # Provide tiny executables so the real bundle and icon steps run without Cargo and npm.
 echo 'int main(void) { return 0; }' > fixture.c
@@ -39,7 +39,7 @@ PATH="$tmp:$PATH" CARGO_TARGET_DIR="$tmp" "$desktop/scripts/build-macos.sh"
 # A running app can hide an incorrect Finder icon. Check the signed bundle alone.
 icon=$(plutil -extract CFBundleIconFile raw -o - "$app/Contents/Info.plist")
 iconutil -c iconset "$app/Contents/Resources/$icon" -o Heldout.iconset
-sips -z 128 128 "$root/dock/dark.png" --out expected.png >/dev/null
+sips -z 128 128 "$root/../brand/square/app-icon.png" --out expected.png >/dev/null
 cmp expected.png Heldout.iconset/icon_128x128.png
 
 sign_app() {

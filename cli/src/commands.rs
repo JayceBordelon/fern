@@ -23,12 +23,12 @@ const PREF_USAGE: [&str; 2] = ["heldout pref <harness> <model>", "heldout pref -
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
-    Frond,
+    Accent,
     Secondary,
     Dim,
-    Ember,
-    Crozier,
-    Moss,
+    Warning,
+    Failed,
+    Track,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1099,7 +1099,7 @@ fn quota_rows(value: (Vec<QuotaRow>, bool), cells: usize, now: i64) -> Vec<Vec<R
     if mismatch {
         output.push(vec![Run {
             text: clipped("update Heldout", cells),
-            tone: Tone::Ember,
+            tone: Tone::Failed,
         }]);
     }
     if rows.is_empty() || cells < 16 {
@@ -1343,7 +1343,7 @@ fn quota_cell(
             runs.push(Run { text: fill, tone });
             runs.push(Run {
                 text: track,
-                tone: Tone::Moss,
+                tone: Tone::Track,
             });
             runs.push(Run {
                 text: " ".to_string(),
@@ -1405,13 +1405,13 @@ impl PadLeft for String {
 
 fn quota_tone(used: u8) -> Tone {
     if used >= 90 {
-        Tone::Ember
+        Tone::Failed
     } else if used >= 75 {
-        Tone::Crozier
+        Tone::Warning
     } else if used >= 60 {
         Tone::Secondary
     } else {
-        Tone::Frond
+        Tone::Accent
     }
 }
 
@@ -1548,11 +1548,11 @@ fn bold(text: &str) -> String {
 }
 
 fn accent(text: &str) -> String {
-    tint(Tone::Frond, text)
+    tint(Tone::Accent, text)
 }
 
 fn alert(text: &str) -> String {
-    tint(Tone::Ember, text)
+    tint(Tone::Failed, text)
 }
 
 fn dim(text: &str) -> String {

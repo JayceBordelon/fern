@@ -129,7 +129,7 @@ The [changelog](../CHANGELOG.md) says when an upgrade changes your data.
 
 ```sh
 rm ~/.local/bin/heldout ~/.local/bin/heldout-desktop
-rm ~/.local/share/applications/heldout-desktop.desktop ~/.local/share/icons/hicolor/512x512/apps/heldout-desktop.png
+rm ~/.local/share/applications/heldout-desktop.desktop ~/.local/share/icons/hicolor/scalable/apps/heldout-desktop.svg
 ```
 
 Your settings and history [stay on your computer](config.md#where-things-live). So does `~/Heldout/workspace`, which can hold agent changes you haven't merged.

@@ -41,6 +41,6 @@
   },
   "bundle": {
     "active": true,
-    "icon": ["../../assets/png/heldout-mark.png"]
+    "icon": ["../../brand/square/app-icon.png"]
   }
 }

@@ -455,7 +455,7 @@ mod tests {
     }
     #[test]
     fn unknown_flags_fail_before_consuming_a_command() {
-        for flag in ["--widget", "--no-garden", "-x"] {
+        for flag in ["--widget", "--no-chat", "-x"] {
             let error = Args::parse([flag, "desktop"].map(str::to_owned))
                 .err()
                 .unwrap();

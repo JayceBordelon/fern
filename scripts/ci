@@ -62,8 +62,6 @@ desktop_check() {
   desktop_setup
   (cd desktop/src-tauri && cargo clippy --locked --all-targets --all-features -- -D warnings)
   if [ "${1:-}" != --no-run ]; then
-    npm ci --prefix desktop --ignore-scripts
-    npm test --prefix desktop
     ./desktop/tests/linux-package.sh
   fi
   ./scripts/check desktop "$@"

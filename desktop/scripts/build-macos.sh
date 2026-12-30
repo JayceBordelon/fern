@@ -34,7 +34,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 icons="$tmp/Heldout.iconset"
 # Finder and the Dock use this icon before Heldout can apply the running theme.
-artwork=dock/dark.png
+artwork=../brand/square/app-icon.png
 mkdir "$icons"
 for n in 16 32 128 256 512; do
   sips -z "$n" "$n" "$artwork" --out "$icons/icon_${n}x${n}.png" >/dev/null

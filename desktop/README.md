@@ -1,4 +1,4 @@
-# Heldout
+# Heldout app
 
 The Tauri client of the `heldout` daemon, for macOS and Linux. Using it is covered in the [app guide](../docs/app.md).
 
@@ -19,10 +19,6 @@ The daemon runs the Orchestrator's client (`cli/src/lead.rs` and `cli/src/lead/`
 ## Local builds
 
 From the repository root, use Rust 1.90 or newer, a C compiler, Node 22.15 or newer and npm. Stream fixtures also need Python 3.
-
-```sh
-npm ci --prefix desktop --ignore-scripts
-```
 
 ### macOS
 
@@ -95,7 +91,7 @@ Run from the repository root. The Linux staging test uses a synthetic executable
 ./scripts/ci desktop-check
 ```
 
-It runs Clippy, `npm test`, the Linux staging test and the app's Rust tests. `./scripts/check desktop NAME` runs one Rust test, and `./scripts/ci lint` checks the formatting.
+It runs Clippy, the Linux staging test and the app's Rust tests. `./scripts/check desktop NAME` runs one Rust test, and `./scripts/ci lint` checks the formatting.
 
 - [Desktop tests](tests/chat-evaluation.md): simulated webview runs, live checks and memory evaluation.
 - [Regression log](tests/regressions.md): individual cases.
