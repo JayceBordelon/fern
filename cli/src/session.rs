@@ -4,6 +4,7 @@
 pub(crate) mod base;
 pub(crate) mod command;
 mod event_log;
+mod join;
 mod queue;
 mod replies;
 mod reports;
@@ -254,6 +255,8 @@ struct Hub {
     late: Option<time::Instant>,
     /// The messages the user is changing.
     editing: BTreeSet<String>,
+    /// The messages that a model joins, and what it wrote until the user takes it.
+    join: Option<join::Join>,
     /// The number of the draft it holds, as the window counts them.
     drafted: u64,
     listed: Option<queue::Listed>,
@@ -315,6 +318,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
         // Without a window nobody finishes an edit or looks at a worktree.
         if hub.windows.is_empty() {
             hub.editing.clear();
+            hub.leave_join();
             app.view_folder(None);
         }
         hub.flow().await;
@@ -345,6 +349,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
                 } else if number == HELDOUT && event["run"] == *hub.session.run {
                     match event["type"].as_str() {
                         Some("note") => drop(hub.add(json!({"type":"note","text":event["text"]}))),
+                        Some("joined") => hub.wrote(&event),
                         _ => hub.ran(event).await,
                     }
                 }
@@ -499,6 +504,7 @@ impl Hub {
             flight: None,
             late: None,
             editing: BTreeSet::new(),
+            join: None,
             drafted: 0,
             listed: None,
             mail: Some(time::Instant::now()),
@@ -688,7 +694,10 @@ impl Hub {
 
     async fn call(&mut self, body: Value) -> Answer {
         let op = text(&body["op"]);
-        if matches!(op.as_str(), "send" | "command" | "again" | "resume") {
+        if matches!(
+            op.as_str(),
+            "send" | "command" | "again" | "resume" | "join"
+        ) {
             signed_in().await?;
         }
         match op.as_str() {
@@ -703,6 +712,8 @@ impl Hub {
             "stop_command" => self.stop_command(&body),
             "edit" => self.edit(&body).await,
             "remove" => self.remove(&body).await,
+            "join" => self.join(&body).await,
+            "split" => self.split(&body).await,
             "again" => self.again(&body).await,
             "resume" => self.resume().await,
             "stop" => self.stop().await,

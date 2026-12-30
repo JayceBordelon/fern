@@ -25,7 +25,7 @@ The desktop app is one window: the chat with the Orchestrator in the middle, its
 
 ## Send and steer
 
-- **Enter** sends. During a reply, Codex and Claude Code can take a follow-up into the current turn. Otherwise it waits in order in the daemon, also with the window closed. It stands above the message box, where you can edit or remove it.
+- **Enter** sends. During a reply, Codex and Claude Code can take a follow-up into the current turn. Otherwise it waits in order in the daemon, also with the window closed. It stands above the message box.
 - **Cmd+Enter** (**Ctrl+Enter** on Linux) stops the reply and sends your message now.
 - **Escape** stops the reply. Waiting messages stay paused until you press **Resume**.
 - **Escape** does nothing while an approval or a question from the client is open. Answer it, or press the stop button. In the viewer or a menu, **Escape** closes that first.
@@ -33,6 +33,24 @@ The desktop app is one window: the chat with the Orchestrator in the middle, its
 - A failed turn that used no tokens is retried once. If it fails again, you get the client's error and your prompt back.
 - After 60 seconds without output, Heldout offers to restart the client. It reopens the same session in a new process, and agents keep working.
 - A message that may or may not have arrived is marked **Delivery not confirmed**. Check the conversation before you choose **Send again**.
+
+### Change what you sent
+
+- **Edit** and **Remove** work on a follow-up until the Orchestrator gets it. An open editor holds it back.
+- If it left first, the window says so. Your text is then in the message box and goes out as a correction, which names the earlier message.
+- Every message that you sent has **Correct** beside it when you point at it or reach it with Tab. A follow-up on its way into the current turn has **Edit** for the same.
+- What was in the message box before a correction comes back after it.
+
+### Join follow-ups
+
+With two or more waiting follow-ups, **Join** makes one message of them. Among three or more, you choose which.
+
+- A cheap, fast model writes it: Haiku 5.5, or Luna 6 if Haiku cannot start. With a Codex Orchestrator, Luna goes first. It gets the text of these messages and the number of their images, but no images, files, tools or chat history, and it counts toward the limits of your plan.
+- You read and edit the text first. **Use this text** puts it in the place of the originals with all of their images, and **Keep the originals** drops it.
+- Until it is delivered, **Undo the join** brings the originals back.
+- Nothing is delivered while you choose, wait for the model or read its text. The model has 90 seconds.
+- If no model can start or it fails, the follow-ups stay as they are, and the window says why.
+- The result of a `!` command cannot be joined.
 
 ## Run a command
 

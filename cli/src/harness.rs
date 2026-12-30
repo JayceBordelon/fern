@@ -954,7 +954,7 @@ fn set_harness_env(
     Ok(())
 }
 
-fn set_content_off(command: &mut Command) {
+pub(crate) fn set_content_off(command: &mut Command) {
     for (name, value) in CONTENT_OFF {
         command.env(name, value);
     }

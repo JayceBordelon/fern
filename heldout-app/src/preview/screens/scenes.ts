@@ -73,7 +73,10 @@ const printout = (state: string, label: string, row: Partial<CommandRow>, live =
 const changed = "src/queue/claim.ts"
 
 const step = { id: "f1", text: "Then write down how to switch back, step by step.", status: "queued" }
-const three: Waits["items"] = [step, { id: "f2", text: "The dashboard looks like this now. Is the drop at noon the switch?", images: 2, status: "queued" }, { id: "f3", text: "!pnpm bench --workers 64", command: true, status: "queued" }]
+const pictures = { id: "f2", text: "The dashboard looks like this now. Is the drop at noon the switch?", images: 2, status: "queued" }
+const three: Waits["items"] = [step, pictures, { id: "f3", text: "!pnpm bench --workers 64", command: true, status: "queued" }]
+const texts: Waits["items"] = [step, pictures, { id: "f3", text: "Put it into docs/switch-over.md, at most 40 lines.", status: "queued" }]
+const oneText = { model: "claude-haiku-5-5", text: "Write down in docs/switch-over.md how to switch back, step by step, in at most 40 lines. Also look at the two images of the dashboard: is the drop at noon the switch?" }
 const waiting = (state: string, label: string, hold: string, items: Waits["items"], options?: Options, ...clicks: readonly string[]): Scene =>
   ({ state, label, options: { waiting: { hold, items }, ...options }, clicks })
 
@@ -117,6 +120,10 @@ export const places: readonly { screen: string; label: string; scenes: readonly 
     waiting("", "Paused, nobody was signed in", "signed_out", [step]), waiting("signed-out", "Nobody is signed in", "signed_out", [step], { signedOut: soon }), waiting("signing-in", "Signing in", "signed_out", [step], { signedOut: nobody }, google),
     waiting("queued", "Three behind a reply", "busy", three), waiting("stopped", "Paused after Stop", "stopped", three), waiting("edit", "Edit one", "busy", three, {}, "Edit follow-up 1"),
     waiting("unconfirmed", "Delivery not confirmed", "unconfirmed", [{ ...step, status: "unconfirmed" }]),
+    waiting("choose", "Choose what to join", "busy", texts, {}, "Join follow-ups"), waiting("joining", "A model joins them", "busy", texts, { joins: "never" }, "Join follow-ups", "Join 3"),
+    waiting("joined", "Check the joined text", "busy", texts, { joins: oneText }, "Join follow-ups", "Join 3"), waiting("one", "Joined into one", "busy", texts, { joins: oneText }, "Join follow-ups", "Join 3", "Use this text"),
+    waiting("not-joined", "Not joined", "busy", texts, { joins: { reason: "No model that joins messages can start now. Haiku 5.5: the weekly limit is used up until Friday, 9:00. Luna 6: Codex is not signed in." } }, "Join follow-ups", "Join 3"),
+    waiting("correct", "Correct one on its way", "steering", [{ ...step, status: "steering" }], { busy: true }, "Edit follow-up 1"), waiting("late", "It left during the edit", "busy", [step], { leaves: true }, "Edit follow-up 1"),
   ] },
   { screen: "viewer", label: "Files", scenes: [
     file("", "Changes of the agents"), file("live", "A change arrives", { path: changed, agent: "w2", view: "diff" }, { live: true }), file("no-changes", "No changes yet", undefined, { empty: true }),

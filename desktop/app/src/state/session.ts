@@ -74,6 +74,14 @@ const initial: SessionState = {
 }
 
 type Outgoing = Extract<SessionBody, { op: "send" | "command" }>
+// The message that the next one corrects.
+export interface Correction {
+  id: string
+  earlier: string
+  // The Orchestrator got it while the user still edited it.
+  late: boolean
+}
+
 interface Delivery {
   body: Outgoing
   // What was in the field.
@@ -116,6 +124,9 @@ export class Session {
   readonly memory: Memory
   readonly history: History
   readonly connections: Connections
+  readonly correcting = new Store<Correction | null>(null)
+  // What was in the message field before a correction took its place.
+  private aside = ""
   // Set by the app: opens the file picker, the menu with the models, a screen or a new chat.
   open: (place: Place) => void = () => {}
 
@@ -179,10 +190,12 @@ export class Session {
       this.conversation.add({ type: "inquiry", key: this.conversation.nextKey("inquiry"), inquiry }), timers.now)
     this.handoffs = new Handoffs((answer) => this.request({ op: "handoff", ...answer }), error, (result) => this.deliverHandoff(result),
       () => this.render(), timers.now)
-    this.queue = new Queue((body) => this.request(body), error, (id) => {
-      this.outgoing.get(id)?.settle?.("removed")
-      this.outgoing.delete(id)
-    }, (text) => {
+    this.queue = new Queue((body) => this.request(body), error, (left) => {
+      for (const id of this.queue.joined(left)) {
+        this.outgoing.get(id)?.settle?.("removed")
+        this.outgoing.delete(id)
+      }
+    }, (id, earlier, text, late) => this.correct(id, earlier, text, late), (text) => {
       this.write([this.composer.text.get(), text].filter(Boolean).join("\n\n"))
       void this.saveDraft()
     })
@@ -303,6 +316,8 @@ export class Session {
     if (other) {
       this.outgoing.clear()
       this.sending = this.doubt = null
+      this.correcting.set(null)
+      this.aside = ""
     }
     this.turn = null
     this.oldest = frame.rows[0]?.seq ?? 0
@@ -380,7 +395,7 @@ export class Session {
         conversation.draw(event)
         if (event.from !== "command") this.composer.remember(event.text)
         this.delivered(event.id)
-        this.outgoing.delete(event.id)
+        for (const id of this.queue.joined(event.id)) this.outgoing.delete(id)
         return
       case "command":
         if (state.get().empty) {
@@ -468,9 +483,9 @@ export class Session {
     else this.connections.reset()
   }
 
-  // Whether the reader answers a question. Then a "!" is only a letter.
+  // Whether the next message belongs to an earlier one or to a question. Then a "!" is only a letter.
   private get answering() {
-    return !!this.options.questions.state.get().context || !!this.inquiry
+    return !!this.correcting.get() || !!this.options.questions.state.get().context || !!this.inquiry
   }
 
   // The question of the Orchestrator that the message field answers. A decision comes first.
@@ -652,7 +667,7 @@ export class Session {
   async saveDraft() {
     this.stopSaving?.()
     this.stopSaving = undefined
-    const text = this.composer.text.get()
+    const text = [this.aside, this.composer.text.get()].filter(Boolean).join("\n\n")
     if (text === this.saved || !this.state.get().online) return
     const number = ++this.drafts
     this.saved = null
@@ -669,7 +684,8 @@ export class Session {
     if (this.composer.text.get().startsWith("!") && !this.answering) return this.runCommand()
     const { composer, images, recall, inquiry } = this
     if (!this.canSend() || composer.select()) return
-    if (inquiry && !now && !images.urls.length) {
+    const corrects = this.correcting.get()?.id
+    if (inquiry && !corrects && !now && !images.urls.length) {
       inquiry.answer(composer.text.get())
       this.write("")
       void this.saveDraft()
@@ -692,14 +708,15 @@ export class Session {
       this.preparing = false
       this.update()
     }
-    const answer = this.options.questions.quote(draft), text = answer?.text ?? draft
+    const answer = corrects ? null : this.options.questions.quote(draft), text = answer?.text ?? draft
     const body: Outgoing = { op: "send", id: crypto.randomUUID(), text }
     if (pictures.length) body.images = pictures
     if (picked?.selected.length) body.wire = text + picked.wire.slice(draft.length)
     // The user has seen the notes that fit, so the daemon adds none.
     if (picked) body.offered = true
+    if (corrects) body.corrects = corrects
     // Sent again as it was, a message without an answer keeps its id.
-    const same = ({ op, text, wire, images }: Partial<Extract<Outgoing, { op: "send" }>>) => JSON.stringify([op, text, wire, images])
+    const same = ({ op, text, wire, images, corrects }: Partial<Extract<Outgoing, { op: "send" }>>) => JSON.stringify([op, text, wire, images, corrects])
     if (this.doubt?.body.op === "send" && same(this.doubt.body) === same(body)) body.id = this.doubt.body.id
     if (now) body.now = true
     this.outgoing.set(body.id, { picked, settle: answer?.settle, images: body.images })
@@ -777,7 +794,7 @@ export class Session {
     answer?.accept()
     if (body.op === "send") this.recall.clear()
     if (this.composer.text.get() === draft) {
-      this.write("")
+      this.write(body.op === "send" && body.corrects ? this.uncorrect() : "")
       if (body.op === "send" && body.images) this.images.clear()
     }
     void this.saveDraft()
@@ -785,12 +802,41 @@ export class Session {
   }
 
   // A message left for good, as its own turn or inside the running one.
-  private delivered(id: string) {
-    const sent = this.outgoing.get(id)
-    if (!sent) return
-    this.recall.delivered(sent.picked)
-    sent.picked = null
-    sent.settle?.("sent")
+  private delivered(left: string) {
+    for (const id of this.queue.joined(left)) {
+      const sent = this.outgoing.get(id)
+      if (!sent) continue
+      this.recall.delivered(sent.picked)
+      sent.picked = null
+      sent.settle?.("sent")
+    }
+  }
+
+  // The client has this message, so the next one corrects it. What was in the field comes back afterwards.
+  correct(id: string, earlier: string, text = earlier, late = false) {
+    const field = this.composer.text.get()
+    // The field is still in use.
+    if (this.sending || this.composer.composing) return void this.timers.later(200, () => this.correct(id, earlier, text, late))
+    if (field !== this.correcting.get()?.earlier) this.aside = [this.aside, field].filter(Boolean).join("\n\n")
+    this.correcting.set({ id, earlier, late })
+    this.write(text)
+    void this.saveDraft()
+    this.composer.field?.focus()
+  }
+
+  // Ends the correction and returns what it took the place of.
+  private uncorrect() {
+    const { aside } = this
+    this.correcting.set(null)
+    this.aside = ""
+    return aside
+  }
+
+  // A text that came too late for its message stays, so nothing that was typed gets lost.
+  readonly leaveCorrection = () => {
+    const kept = this.correcting.get()?.late ? this.composer.text.get() : ""
+    this.write([this.uncorrect(), kept].filter(Boolean).join("\n\n"))
+    void this.saveDraft()
   }
 
   readonly stop = async () => {

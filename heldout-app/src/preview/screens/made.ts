@@ -19,6 +19,10 @@ export interface Options {
   first?: boolean
   // The messages that wait, and why the first one does not leave.
   waiting?: { items: readonly FollowUp[]; hold: string }
+  // What the model that joins them answers. Without this, it takes a moment and puts their texts in a row.
+  joins?: { model: string; text: string } | { reason: string } | "never"
+  // The first one leaves at the moment in which the user edits it.
+  leaves?: boolean
   // Somebody else changes the note that the user edits.
   raced?: boolean
   // Nothing was kept, and no agent has changed a file.
@@ -54,7 +58,7 @@ function slowly<T>(find: (harness: Harness) => T) {
   }
 }
 
-export const prepare = ({ answers, signedOut, first = false, waiting, raced = false, empty = false, busy = false, writing = false, lid = true, trouble, live = false }: Options = {}) => (host: Host): Partial<AppOptions> => {
+export const prepare = ({ answers, signedOut, first = false, waiting, joins, leaves = false, raced = false, empty = false, busy = false, writing = false, lid = true, trouble, live = false }: Options = {}) => (host: Host): Partial<AppOptions> => {
   const notes = new Notes(empty, raced), events = new Events(empty), account = new MadeAccount(signedOut, () => void leads("open the page of Google in the browser"))
   let awake = "open", results = true, icon: DockIcon = "system", loads = 0
   host.answers = {
@@ -85,6 +89,20 @@ export const prepare = ({ answers, signedOut, first = false, waiting, raced = fa
   if (!empty) host["grants"] = ["pnpm install", "git push origin queue-postgres"].map((text) => ({ text, scope: "Until you start a new chat." }))
   if (writing) host["draft"] = "Also run the load test"
   if (waiting) Object.assign(host, { items: [...waiting.items], hold: waiting.hold })
+  host.writes = (texts) => {
+    if (!joins) host.later(2500, () => host.wrote({ model: "claude-haiku-5-5", text: texts.join(" ") }))
+    else if (joins !== "never") host.wrote(joins)
+  }
+  if (leaves) {
+    const handle = host.handle.bind(host)
+    host.handle = (body) => {
+      if (body.op === "edit") {
+        for (const item of host.items.splice(0, 1)) host.store({ type: "said", images: 0, ...item })
+        host.waiting()
+      }
+      return handle(body)
+    }
+  }
   // A turn without a script goes on until somebody stops it.
   if (busy || waiting?.hold === "busy") host.begin({ id: "endless", from: "user", text: "Go on." })
   if (live) host.later(2500, () => host.row("file", { seq: 1, agent_id: "w2", path: "src/queue/claim.ts" }))

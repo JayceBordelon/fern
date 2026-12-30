@@ -15,7 +15,8 @@ export function Composer({ placeholder }: { placeholder?: string }) {
   const text = useStore(composer.text), { ready, sending, mode, hint: help } = useStore(session.state), canStop = useValue(session.conversation.status, (status) => status.canStop)
   const asks = useValue(session.approvals.asked, ({ length }) => length > 0), answers = useValue(questions.state, ({ context }) => (context && !context.late ? context.row.title : ""))
   const field = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null), [choosing, setChoosing] = useState(false)
-  const says = placeholder ?? (asks ? "Write your own answer" : answers ? "Answer " + answers : "Message the Orchestrator")
+  const corrects = useValue(session.correcting, (about) => !!about)
+  const says = placeholder ?? (corrects ? "Correct the message" : asks ? "Write your own answer" : answers ? "Answer " + answers : "Message the Orchestrator")
   useEffect(() => {
     const node = field.current
     if (!node) return

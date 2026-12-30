@@ -2,6 +2,26 @@
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
 
+/// The process group of a client that Heldout starts for one answer. The client can start servers of its
+/// own, so dropping this stops the whole group.
+pub(crate) struct Group(i32);
+
+impl Group {
+    /// The child has to lead its group.
+    pub(crate) fn of(child: &tokio::process::Child) -> Option<Self> {
+        Some(Self(child.id()? as i32))
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if self.0 > 1 {
+            // SAFETY: only the private group created for this client is targeted.
+            unsafe { libc::kill(-self.0, libc::SIGKILL) };
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn info(pid: i32) -> Option<(i32, u64)> {
     let mut row = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();

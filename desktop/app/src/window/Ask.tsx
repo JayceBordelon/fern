@@ -1,7 +1,8 @@
-import { QuestionIcon, ShieldIcon } from "@phosphor-icons/react"
+import { PencilSimpleIcon, QuestionIcon, ShieldIcon } from "@phosphor-icons/react"
 import { useId, useState, type FormEvent, type ReactNode } from "react"
 import type { Field, QuestionOption } from "../bridge/data"
 import type { Inquiry, Review } from "../state/approvals"
+import { Button } from "../parts/Button"
 import { useStore } from "../state/use"
 import { useApp } from "./app"
 import "./ask.css"
@@ -9,11 +10,11 @@ import "./ask.css"
 // What waits for the user, one thing at a time and right above the message box: a permission, a question of the Orchestrator, a
 // call by another client, and then the question of an agent. That one stays in view while the message box answers it.
 export function Ask() {
-  const { session: { approvals, handoffs }, questions } = useApp(), review = useStore(approvals.review), [inquiry] = useStore(approvals.asked), card = useStore(handoffs.card)
-  const { open, context } = useStore(questions.state)
-  if (!review && inquiry) return <InquiryView key={inquiry.request.request} inquiry={inquiry} />
+  const { session: { approvals, handoffs, correcting }, questions } = useApp(), review = useStore(approvals.review), [inquiry] = useStore(approvals.asked), card = useStore(handoffs.card)
+  const { open, context } = useStore(questions.state), corrects = useStore(correcting)
+  if (!review && inquiry) return <><InquiryView key={inquiry.request.request} inquiry={inquiry} />{corrects && <Corrects />}</>
   const first = review ? <Permission key={review.entry.request} review={review} /> : card && <HandoffCard />
-  return <>{first}{(first ? !inquiry && context : open ?? context) && <AgentQuestion />}</>
+  return <>{first}{corrects ? <Corrects /> : (first ? !inquiry && context : open ?? context) && <AgentQuestion />}</>
 }
 
 // The question or the title, and what else waits.
@@ -134,6 +135,25 @@ function HandoffCard() {
           {ask.clients.map(({ client, name, best }) => <button key={client} type="button" className={best ? "button main" : "button"} disabled={locked} onClick={act(() => handoffs.decide(client))}>Allow {name} once</button>)}
           <button type="button" className="button" disabled={locked} onClick={act(() => handoffs.decide(null))}>Decline</button>
         </> : <button type="button" className="button" disabled={locked} onClick={act(() => handoffs.stop())}>Stop</button>}
+      </div>
+    </section>
+  )
+}
+
+// The next message corrects an earlier one.
+function Corrects() {
+  const app = useApp(), { session } = app, id = useId(), about = useStore(session.correcting)
+  if (!about) return null
+  return (
+    <section aria-labelledby={id}>
+      <Title id={id} icon={PencilSimpleIcon}>{about.late ? "The Orchestrator already has this follow-up" : "Correct a message"}</Title>
+      <p className="asked-line cut">“{about.earlier}”</p>
+      <div className="answers">
+        <span className="quiet">Your next message goes out as its correction.</span>
+        <Button onClick={() => {
+          session.leaveCorrection()
+          app.focusField()
+        }}>Cancel</Button>
       </div>
     </section>
   )

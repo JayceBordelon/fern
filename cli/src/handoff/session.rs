@@ -1,7 +1,7 @@
 //! One turn in a new session of the other client. Both conversations use only messages the desktop chat
 //! already exchanges, and neither client keeps the session.
 use super::{Ask, End, Flow, Gate, Place};
-use crate::{connections, harness, wire};
+use crate::{connections, harness, process::Group, wire};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
@@ -14,17 +14,6 @@ use tokio::{
 const MAX_PAGES: usize = 32;
 const DECLINED: &str = include_str!("../../../prompts/handoff-declined.txt");
 
-/// A session can start servers of its own. Stop the whole group however the session ends.
-struct Group(i32);
-impl Drop for Group {
-    fn drop(&mut self) {
-        if self.0 > 1 {
-            // SAFETY: only the private group created for this session is targeted.
-            unsafe { libc::kill(-self.0, libc::SIGKILL) };
-        }
-    }
-}
-
 /// Dropping this future ends the client and everything it started.
 pub(super) async fn open(
     client: &str,
@@ -35,7 +24,7 @@ pub(super) async fn open(
     let mut child = command(client, gate.ask, place)
         .spawn()
         .map_err(|_| End::Failed)?;
-    let group = Group(child.id().ok_or(End::Failed)? as i32);
+    let group = Group::of(&child).ok_or(End::Failed)?;
     let wire = Wire::new(
         child.stdin.take().ok_or(End::Failed)?,
         child.stdout.take().ok_or(End::Failed)?,

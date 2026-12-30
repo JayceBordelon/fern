@@ -60,8 +60,8 @@ export class Host extends Daemon implements Bridge {
     this.playback.later(ms, act)
   }
 
-  override received({ id, text }: { id: string; text: string }) {
-    this.job.hear(text, undefined, id)
+  override received({ id, text, ...about }: { id: string; text: string; images?: number; corrects?: string; joined?: number }) {
+    this.job.hear(text, undefined, id, about)
   }
 
   // Whatever ends a turn, the script has to know.

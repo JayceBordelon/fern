@@ -106,10 +106,10 @@ export class Job {
   }
 
   // The user wrote something. The daemon passes it on once nothing else runs. An answer quotes the question of the agent.
-  hear(text: string, body = this.heard(text), id = this.id("said")) {
+  hear(text: string, body = this.heard(text), id = this.id("said"), about: Partial<TurnRow> = {}) {
     const [, agent = ""] = /^> .* (\w+) asks \(#\d+\)\n/.exec(text) ?? [], own = text.replace(/^(> .*\n)+\n/, "")
     this.halted = false
-    this.begin({ start: { id, from: "user", text }, body: this.asking.get(agent)?.(own) ?? body })
+    this.begin({ start: { id, from: "user", text, ...about }, body: this.asking.get(agent)?.(own) ?? body })
   }
 
   // The daemon calls this whenever nothing runs any more.

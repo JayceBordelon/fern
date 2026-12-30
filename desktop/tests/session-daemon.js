@@ -33,7 +33,7 @@ const working = ["w4","w5","w6"]
 export class Daemon {
   constructor(scene = "first") {
     Object.assign(this,{run:runs[0],empty:true,rows:[],seq:0,draft:"",driver:"claude",model:"claude-opus-5-6",effort:"high",workspace:folder,
-      items:[],hold:null,open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,time:Date.now()-7200000,earlier:[],
+      items:[],hold:null,join:null,open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,time:Date.now()-7200000,earlier:[],
       calls:[],seen:new Set(),refuse:{},down:false,busy:false,replies:null,timers:new Set(),emit:null})
     this[scene]()
     if (!this.empty) this.process()
@@ -233,16 +233,28 @@ export class Daemon {
   }
   waiting(hold = this.hold) {
     this.hold = !this.items.length ? null : hold === "busy" && this.editing.has(this.items[0].id) ? "editing" : hold
-    this.send({type:"waiting",items:this.items,hold:this.hold})
+    if (this.join && !this.joined().length) this.join = null
+    if (this.hold === "busy" && this.joins(this.items[0].id)) this.hold = "joining"
+    this.send({type:"waiting",items:this.items.map(({parts,...item}) => ({...item,joined:parts?.length ?? 0})),hold:this.hold,join:this.join})
+  }
+  // ---- joining. `writes` is the cheap model: it gets the texts and answers through `wrote`.
+  joined() { return this.items.filter(({id}) => this.join?.ids.includes(id)) }
+  joins(id) { return !!this.join && this.join.state !== "failed" && this.join.ids.includes(id) }
+  writes(texts) { this.wrote({model:"claude-haiku-5-5",text:texts.join(" ")}) }
+  wrote(end) {
+    if (!this.join) return
+    Object.assign(this.join,{state:end.reason ? "failed" : "ready"},end)
+    this.waiting("busy")
+    this.next()
   }
   next() {
-    if (!this.items.length || this.live || this.hold === "stopped" || this.editing.has(this.items[0].id) || this.hold === "failed") return
-    const [{id,text,images}] = this.items.splice(0,1)
+    if (!this.items.length || this.live || this.hold === "stopped" || this.editing.has(this.items[0].id) || this.joins(this.items[0].id) || this.hold === "failed") return
+    const [{id,text,images,corrects,parts}] = this.items.splice(0,1)
     this.waiting("busy")
-    this.received({id,text,images})
+    this.received({id,text,images,...corrects && {corrects},...parts && {joined:parts.length}})
   }
-  received({id,text,images = 0}) {
-    this.begin({id,text,images})
+  received({id,text,images = 0,...about}) {
+    this.begin({id,text,images,...about})
     this.replies?.(text)
   }
   request(event) { this.open.set(event.request,event); this.send(event) }
@@ -303,22 +315,29 @@ export class Daemon {
   handle({op,...body}) {
     const item = () => {
       const found = this.items.find(item => item.id === body.id)
-      if (!found) throw fault("gone","That message already left the queue.")
+      if (!found || ["sending","steering"].includes(found.status)) throw fault("gone","The Orchestrator already has this message.")
+      if (this.joins(found.id)) throw fault("busy","This follow-up is being joined.")
       return found
     }
     switch (op) {
       case "send":
         for (const [request,event] of this.handoffs) if (event.id === body.id) this.handoffs.delete(request)
         if (this.seen.has(body.id)) return {}
+        if (body.corrects) {
+          const earlier = this.items.find(({id}) => id === body.corrects) ?? this.rows.find(({id}) => id === body.corrects)
+          if (!earlier) throw fault("gone","This chat does not hold the message to correct.")
+          body.corrects = earlier.text
+        }
         this.seen.add(body.id)
+        const message = {id:body.id,at_ms:this.now(),text:body.text,images:body.images?.length ?? 0,status:"queued",...body.corrects && {corrects:body.corrects}}
         if (this.live && body.now) {
-          this.items.unshift({id:body.id,at_ms:this.now(),text:body.text,images:body.images?.length ?? 0,status:"queued"})
+          this.items.unshift(message)
           this.finish("interrupted")
           this.hold = null; this.next()
         } else if (this.live || this.items.length && this.hold !== "stopped") {
-          this.items.push({id:body.id,at_ms:this.now(),text:body.text,images:body.images?.length ?? 0,status:"queued"})
+          this.items.push(message)
           this.waiting("busy")
-        } else this.received({...body,images:body.images?.length})
+        } else this.received({id:body.id,text:body.text,images:body.images?.length,...body.corrects && {corrects:body.corrects}})
         return {}
       case "command": this.command(body); return {}
       case "stop_command": {
@@ -336,6 +355,31 @@ export class Daemon {
         return {}
       }
       case "remove": item(); this.items = this.items.filter(({id}) => id !== body.id); this.waiting(); return {}
+      case "join": {
+        if (body.cancel) this.join = null
+        else if (body.ids) {
+          this.join = {ids:body.ids,state:"writing"}
+          for (const id of body.ids) this.editing.delete(id)
+          this.waiting("busy")
+          this.writes(this.joined().map(({text}) => text))
+          return {}
+        } else {
+          if (this.join?.state !== "ready") throw fault("gone","This join has ended.")
+          const parts = this.joined(), at = this.items.indexOf(parts[0])
+          this.items = this.items.filter(item => !parts.includes(item))
+          this.items.splice(at,0,{...parts[0],id:body.id,text:body.text,images:parts.reduce((sum,{images}) => sum+images,0),parts})
+          this.join = null
+        }
+        this.waiting("busy")
+        this.next()
+        return {}
+      }
+      case "split": {
+        const found = item()
+        this.items.splice(this.items.indexOf(found),1,...found.parts)
+        this.waiting()
+        return {}
+      }
       case "again": item().status = "queued"; this.hold = "busy"; this.next(); return {}
       case "resume": this.hold = "busy"; this.next(); return {}
       case "stop":
@@ -390,7 +434,7 @@ export class Daemon {
     if (held.length) throw fault("agents","Finish or cancel these first.",{agents:held})
     const [chat] = this.handle({op:"chats"}).chats
     if (chat?.closed_ms === null) this.earlier.unshift({...chat,closed_ms:this.now(),rows:this.rows})
-    Object.assign(this,{run:runs[(runs.indexOf(this.run)+1)%runs.length],empty:true,rows:[],mail:[],items:[],handoffs:new Map(),grants:[],trouble:null,held:null,running:null})
+    Object.assign(this,{run:runs[(runs.indexOf(this.run)+1)%runs.length],empty:true,rows:[],mail:[],items:[],join:null,handoffs:new Map(),grants:[],trouble:null,held:null,running:null})
     this.tasks.clear()
     this.show()
     // The new session does not wait for the worktrees.

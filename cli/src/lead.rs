@@ -221,7 +221,7 @@ pub(crate) fn lost(message: &str) -> bool {
 
 /// Whether the client says that it has no login, in its answer or in its error output. Codex only says
 /// so when it is asked, see `no_login`.
-fn signed_out(driver: &str, message: &str, errors: &str) -> bool {
+pub(crate) fn signed_out(driver: &str, message: &str, errors: &str) -> bool {
     message == crate::harness::signed_out(driver)
         || match driver {
             "claude" => message.starts_with("Not logged in"),

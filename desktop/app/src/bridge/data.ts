@@ -93,6 +93,9 @@ export interface TurnRow {
   effort: string
   at_ms?: number
   cause?: Cause[] | null
+  // How the message begins that this one corrects, and how many follow-ups became this one.
+  corrects?: string
+  joined?: number
 }
 
 export interface SaidRow {
@@ -101,6 +104,8 @@ export interface SaidRow {
   from?: string
   text: string
   images: number
+  corrects?: string
+  joined?: number
 }
 
 export interface DoneRow {
@@ -196,6 +201,17 @@ export interface FollowUp {
   images?: number
   status?: string
   command?: boolean
+  corrects?: string | null
+  joined?: number
+}
+
+// Follow-ups that a model makes one message of.
+export interface Join {
+  ids: string[]
+  state: "writing" | "ready" | "failed"
+  model?: string
+  text?: string
+  reason?: string
 }
 
 export interface HandoffEvent {
@@ -283,7 +299,7 @@ export type SessionEvent =
   | { type: "engine_wait" }
   | ({ type: "trouble" } & Trouble)
   | { type: "commands"; running: number }
-  | { type: "waiting"; items: FollowUp[]; hold: string | null }
+  | { type: "waiting"; items: FollowUp[]; hold: string | null; join?: Join | null }
   | ({ type: "route" } & Route)
   | { type: "grants"; items: Grant[] }
   | { type: "learned" }
@@ -631,7 +647,7 @@ export type LedgerBody =
   | { op: "delete" }
 
 export type SessionBody =
-  | { op: "send"; id: string; text: string; wire?: string; offered?: boolean; images?: string[]; now?: boolean }
+  | { op: "send"; id: string; text: string; wire?: string; offered?: boolean; images?: string[]; now?: boolean; corrects?: string }
   | { op: "command"; id: string; text: string }
   | { op: "stop" | "resume" | "replace" | "chats" }
   // `cancel` ends what the agents still do.
@@ -643,6 +659,8 @@ export type SessionBody =
   // Without a run, the open chat.
   | { op: "page"; before?: number; run?: string }
   | { op: "edit"; id: string; text?: string; cancel?: boolean }
-  | { op: "remove" | "again"; id: string }
+  | { op: "remove" | "again" | "split"; id: string }
+  // `ids` starts a join, `text` takes the result as the message `id`, and `cancel` leaves the messages as they are.
+  | { op: "join"; ids?: string[]; id?: string; text?: string; cancel?: boolean }
   | { op: "viewing"; agent: string | null }
   | { op: "handoff"; request: number; client?: Harness | null; action: "approve" | "decline" | "stop" | "dismiss" }
