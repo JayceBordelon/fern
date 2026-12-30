@@ -16,7 +16,7 @@ State a fact only in its home and link to it elsewhere.
 - `docs/account.md`: sign-in, stored data
 - `docs/privacy.md`, `docs/terms.md`: who gets which data, what users may expect. Keep them true with every change
 - `DESIGN.md`: colors, signs, glyphs, motion, artwork
-- `heldout-app/README.md`, `heldout-app/STANDARDS.md`: the next window of the app and the rules of its code
+- `heldout-app/README.md`, `heldout-app/STANDARDS.md`: the preview of the window with scripted chats, and the rules of the code of the window
 - `brand/README.md`: the logo
 - `prompts/README.md`: agent prompts, tool catalog, model guide
 - `defaults/README.md`: shipped defaults

@@ -29,7 +29,7 @@ Claude Code, Codex and Antigravity need their own installs.
 |---|---|
 | `cli/` | The `fern` binary: command line, relay and daemon |
 | `desktop/` | The Tauri app |
-| `heldout-app/` | The next window of the app, as a [preview for the browser](heldout-app/README.md) |
+| `heldout-app/` | A [preview for the browser](heldout-app/README.md) of the app's window, with scripted chats |
 | `prompts/`, `defaults/` | Text and roles sent to agents |
 | `server/` | Supabase Auth: its settings and migrations |
 | `docs/`, `docs-site/` | User docs and their site |

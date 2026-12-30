@@ -162,7 +162,7 @@ How changes are measured:
 | Setting | What it changes |
 |---|---|
 | Model, Reasoning effort | The Orchestrator's, from the next turn |
-| Appearance | System, Light or Dark |
+| Appearance | Dark, or Light on request |
 | Keep awake while agents work | See [Keep awake](#keep-awake) |
 | Dock icon (macOS) | The icon while Heldout runs: System, Light or Dark |
 | Workspace | The session's folder, until the first message |
