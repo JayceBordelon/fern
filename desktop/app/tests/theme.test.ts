@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { expect, test } from "vitest"
+import shell from "../../src-tauri/tauri.conf.json" with { type: "json" }
 import { cell, line } from "../src/lib/tree"
 
 // The docs and the website use this file too, so it has to be right by itself.
@@ -28,6 +29,10 @@ test("The logo has the colors of the theme", () => {
     const fills = [...readFileSync(`../../brand/square/name-on-${name}.svg`, "utf8").matchAll(/fill="(.*?)"/g)].map(([, fill]) => fill)
     expect(fills).toEqual(["text", "accent", "text"].map((color) => value(colors, color)))
   }
+})
+
+test("The window has the color of the page before the page is there", () => {
+  expect(shell.app.windows[0]?.backgroundColor).toBe(value(dark, "window"))
 })
 
 test("The connectors stand on the grid of the small type", () => {

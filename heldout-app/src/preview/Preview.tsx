@@ -33,7 +33,7 @@ export function Preview({ first, appearance }: { first: Session; appearance: Sto
         <button type="button" onClick={restart}><ArrowCounterClockwiseIcon />Restart</button>
         <button type="button" aria-pressed={slow} onClick={() => playback.slow.set(!slow)}>Half speed</button>
       </header>
-      <div className="frame">
+      <div className="frame" data-lights>
         <div className="lights" aria-hidden><i /><i /><i /></div>
         <Window key={session.id} app={app} />
       </div>

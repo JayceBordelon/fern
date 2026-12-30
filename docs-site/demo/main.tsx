@@ -68,7 +68,7 @@ function Demo() {
   }, [app, host, playback])
   return (
     <div className="demo" ref={node} data-paused={!playing || undefined}>
-      <div className="frame" inert>
+      <div className="frame" data-lights inert>
         <div className="lights"><i /><i /><i /></div>
         <Window key={id} app={app} />
       </div>

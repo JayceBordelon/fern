@@ -12,14 +12,13 @@ import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--self-test", action="store_true", help="Run the webview checks at launch and exit")
-parser.add_argument("--react", action="store_true",
-                    help="Ship the page in app/ instead of ui/ (needs npm ci --prefix desktop/app)")
+parser.add_argument("--old", action="store_true", help="Ship the page in ui/ instead of app/, for --visual and --native")
 parser.add_argument("--release", action="store_true")
 parser.add_argument("--visual", action="store_true", help="Save snapshots of the isolated self-test on macOS")
 parser.add_argument("--native", action="store_true", help="Build a live macOS test bundle for native.py")
 args = parser.parse_args()
-if args.react and (args.native or args.visual):
-    sys.exit("--react goes only with --self-test and --release.")
+if (args.native or args.visual) and not args.old:
+    sys.exit("--native and --visual need --old.")
 if args.native:
     if args.release or sys.platform != "darwin":
         sys.exit("The live test requires a macOS debug build.")
@@ -39,7 +38,7 @@ for folder in ["cli", "assets", "prompts", "defaults"]:
 shutil.copytree(desktop / "ui", copy / "ui")
 (copy / "node_modules").symlink_to(desktop / "node_modules")
 page = copy / "app" / "dist"
-if args.react:
+if not args.old:
     subprocess.run(["npm","run","build"],cwd=desktop / "app",stdout=sys.stderr,check=True)
     shutil.copytree(desktop / "app" / "dist", page)
 shutil.copytree(desktop / "src-tauri" / "src", src)
@@ -61,7 +60,7 @@ if not args.native:
     for driver in ["codex", "claude", "agy"]:
         shutil.copyfile(desktop.parent / "cli" / "tests" / "fixtures" / "stream-fixture.py", clients / driver)
         (clients / driver).chmod(0o700)
-    if not args.react:
+    if args.old:
         shutil.copyfile(desktop / "tests" / "frame-probe.js", copy / "ui" / "probe.js")
         swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
              'import {probeBridge as bridge} from "./probe.js";')
@@ -70,7 +69,7 @@ if not args.native:
     swap(src / "paths.rs", "    find_in(dirs, &app, &excluded)", "    find_in(vec!["+found+"], &app, &[])")
     swap(main, "fn main() {", (desktop / "tests" / "fixture.rs").read_text()+"\nfn main() {\n    isolate();")
 if args.self_test:
-    if args.react:
+    if not args.old:
         # The checks come first, because they clear what an earlier run left in the webview.
         shutil.copyfile(desktop / "tests" / "page.js", page / "page.js")
         swap(page / "index.html", '<script type="module"',
@@ -105,7 +104,7 @@ fn main() {""")
             println!("WEBVIEW closed before its checks ended");
             std::process::exit(1);""")
         # The page waits for an answer that changes nothing on it.
-        if not args.react:
+        if args.old:
             swap(copy / "ui/chat.js", "const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);",
                  """const invoke=async(name,params)=>{
   const reply=await window.__TAURI__.core.invoke(name,params);
@@ -172,8 +171,9 @@ elif args.self_test:
 config = rust / "tauri.conf.json"
 data = json.loads(config.read_text())
 data["identifier"] = identifier
-if args.react:
-    data["build"]["frontendDist"] = "../app/dist"
+if args.old:
+    data["build"]["frontendDist"] = "../ui"
+    data["app"]["windows"][0].update(titleBarStyle="Visible", hiddenTitle=False)
 data["app"]["windows"][0]["title"] = name
 if args.self_test:
     # WebKit would stop the timers of a page that nobody sees.

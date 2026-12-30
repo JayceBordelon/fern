@@ -43,7 +43,7 @@ These use your signed-in clients and quota.
 ### Native Orchestrator test (macOS)
 
 ```sh
-app=$(python3 desktop/tests/build-fixture.py --native)
+app=$(python3 desktop/tests/build-fixture.py --old --native)
 output=$(mktemp -d)
 for harness in claude codex agy; do
   python3 desktop/tests/native.py "$app" "$output" "$harness"

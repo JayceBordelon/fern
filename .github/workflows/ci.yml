@@ -91,7 +91,7 @@ jobs:
               esac
               # The site is built from docs/ and the app's interface, and its tests follow the links into the repository.
               case "$file" in
-                docs/* | docs-site/* | site/* | *.md | prompts/* | cli/models.json | cli/assets/palette.json | ci/* | .github/* | heldout-app/* | desktop/app/* | brand/* | desktop/tests/chromium.mjs) site=true ;;
+                docs/* | docs-site/* | site/* | *.md | prompts/* | cli/models.json | cli/assets/palette.json | ci/* | .github/* | heldout-app/* | desktop/app/* | brand/* | desktop/tests/chromium.mjs | desktop/tests/session-daemon.js) site=true ;;
               esac
               # The install script and the formula have their tests in the site job, and on macOS in test-darwin.
               case "$file" in
@@ -433,7 +433,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # The types, the build and the tests of the page in desktop/app. They need no Rust.
+  # The types, the build, the rules and the tests of the page in desktop/app and of its preview. They need no Rust.
   desktop-page:
     needs: [changes, version, image]
     if: needs.changes.outputs.desktop == 'true' && (github.event_name != 'push' || needs.version.outputs.new == 'true')
@@ -563,14 +563,14 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Reads the release cache that desktop-package writes on main. The second run ships the page in desktop/app.
+  # Reads the release cache that desktop-package writes on main. The second run ships the page in desktop/ui.
   desktop-selftest:
     needs: [changes, version, image]
     if: needs.changes.outputs.selftest == 'true' && (github.event_name != 'push' || needs.version.outputs.new == 'true')
     strategy:
       fail-fast: false
       matrix:
-        page: ["", --react]
+        page: ["", --old]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     container:

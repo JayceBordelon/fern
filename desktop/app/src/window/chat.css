@@ -1,7 +1,6 @@
 /* The agents, and the chat beside them. */
 .panes {
-  /* The logo stands behind the buttons of the system. */
-  --lights: 86px; --margin: var(--space-xl); --logo: max(var(--lights), var(--margin)); --aside: 0px;
+  --lights: 0px; --margin: var(--space-xl); --logo: max(var(--lights), var(--margin)); --aside: 0px;
   /* The panel takes the room beside the text, which stands in the middle of the window as long as that leaves enough. The text is
      as wide without the panel, so no line breaks anew when agents start or finish. */
   --panel: clamp(var(--panel-least), (100cqw - var(--column)) / 2 - var(--margin), var(--panel-most));
@@ -10,6 +9,8 @@
   --left: max(0px, var(--middle-left) - var(--aside));
   display: grid; grid-template-columns: var(--aside) minmax(0, 1fr); height: 100%; transition: --open 0.24s ease-out;
 }
+/* macOS draws the buttons of the window in this corner, so the logo stands behind them. */
+[data-lights] .panes { --lights: 86px }
 .chat { grid-column: 2; position: relative; display: flex; flex-direction: column; min-height: 0 }
 .column { max-width: var(--wide); margin-left: var(--left) }
 @container window (width < 512px) { .panes { --margin: var(--space-l) } }
