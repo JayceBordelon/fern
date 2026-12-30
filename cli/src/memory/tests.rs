@@ -963,8 +963,17 @@ fn a_model_saves_and_deletes_only_its_own_notes() {
     memory.send(json!({"op": "remove", "id": "n2"}));
     assert_eq!(texts(&memory.list()["items"]), ["Use tabs."]);
 
+    // With notes off, a model reads none of them this way either.
+    memory.send(json!({"op": "settings", "recall": false}));
+    let rival = memory.send(add("Use spaces."));
+    assert_eq!(rival, json!({"conflicts": []}));
+    assert_eq!(memory.send(add("use tabs")), json!({"known": true}));
+
+    memory.send(add("Use vitest."));
     memory.send(json!({"op": "settings", "saves": false}));
-    assert_eq!(memory.send(add("Use vitest."))["refused"]["code"], "off");
+    assert_eq!(memory.send(add("Use bun."))["refused"]["code"], "off");
+    let kept = memory.send(json!({"op": "remove", "id": "n3"}));
+    assert_eq!(kept["refused"]["code"], "off");
 }
 
 #[test]

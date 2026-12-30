@@ -43,15 +43,19 @@ impl Daemon {
                 let reply = self.notes(run, request).await?;
                 if let Some(rivals) = reply["conflicts"].as_array() {
                     let rivals: Vec<_> = rivals.iter().map(quoted).collect();
+                    let rivals = match rivals.is_empty() {
+                        true => String::new(),
+                        false => format!(": {}", rivals.join(", ")),
+                    };
                     bail!(
-                        "Nothing was saved, because it goes against a note that is there: {}. Tell the user, who can change it in Personalization.",
-                        rivals.join(", ")
+                        "Nothing was saved, because it goes against a note that is there{rivals}. Tell the user, who can change it in Personalization."
                     );
                 }
-                let note = row(&reply["item"]);
                 if reply["known"] == true {
-                    return Ok(json!({"already_there":note}));
+                    let item = reply.get("item").map(row);
+                    return Ok(json!({"already_there":item.unwrap_or(true.into())}));
                 }
+                let note = row(&reply["item"]);
                 let line = format!(
                     "The Orchestrator saved a note: {}. Edit, pause or delete it in Settings, Personalization.",
                     quoted(&note)
@@ -63,7 +67,9 @@ impl Daemon {
                 let request = json!({"op":"remove","id":text("id")?});
                 let note = row(&self.notes(run, request).await?["item"]);
                 let line = format!("The Orchestrator deleted its note {}.", quoted(&note));
-                Ok(self.tell_user(run, json!({"deleted":note}), line).await)
+                Ok(self
+                    .tell_user(run, json!({"deleted":note["id"]}), line)
+                    .await)
             }
             _ => bail!("Unknown tool {name}."),
         }

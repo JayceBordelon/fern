@@ -70,7 +70,7 @@ const SECRET: Refused = Refused(
 );
 const OFF: Refused = Refused(
     "off",
-    "The user turned off that the Orchestrator saves notes.",
+    "The user turned off that the Orchestrator saves and deletes notes.",
 );
 const THEIRS: Refused = Refused(
     "theirs",
@@ -415,7 +415,8 @@ impl Memory<'_> {
 
     /// Saves what a model learned. The user is not asked, so it changes nothing that is there already.
     fn add(&self, request: &Value) -> Result<Value> {
-        ensure!(self.switches()?.saves, OFF);
+        let switches = self.switches()?;
+        ensure!(switches.saves, OFF);
         let mut note = Note::new(self.now);
         note.text = one_line(string(request, "text")?.unwrap_or_default())?;
         check(&note.text)?;
@@ -425,13 +426,19 @@ impl Memory<'_> {
         let author: String = author.chars().take(AUTHOR).collect();
         note.author = Some(named(&author)?);
         let notes = self.notes();
+        // With notes off, no model reads one, and a refusal is no way around that.
+        let reads = switches.recall;
         if let Some(twin) = notes.iter().find(|peer| peer.repeats(&note)) {
-            return Ok(json!({"item": twin.show(), "known": true}));
+            return Ok(match reads {
+                true => json!({"item": twin.show(), "known": true}),
+                false => json!({"known": true}),
+            });
         }
         let rivals = notes.iter().filter(|peer| peer.enabled);
         let rivals: Vec<_> = rivals.filter(|peer| peer.clashes(&note)).collect();
         if !rivals.is_empty() {
-            let conflicts: Value = rivals.iter().map(|rival| rival.show()).collect();
+            let shown = rivals.iter().filter(|_| reads);
+            let conflicts: Value = shown.map(|rival| rival.show()).collect();
             return Ok(json!({"conflicts": conflicts}));
         }
         self.write(&mut note, &notes)?;
@@ -440,6 +447,7 @@ impl Memory<'_> {
 
     /// Deletes a note that a model saved and the user has not made their own.
     fn remove(&self, request: &Value) -> Result<Value> {
+        ensure!(self.switches()?.saves, OFF);
         let note = take(&mut self.notes(), id(request)?)?;
         ensure!(note.author.is_some(), THEIRS);
         self.erase(&note)?;

@@ -72,9 +72,9 @@ All models share the notes, whichever client you chat with.
 - **Trigger:** it learned something that later chats need and the project does not say.
 - **Changes:** the note counts at once and names the client and model that wrote it. A line in the chat says what was saved. In a terminal, the Orchestrator is asked to tell you.
 - It cannot change your notes or save one that goes against them, and it deletes only notes that an Orchestrator saved.
-- Agents can search but not save, so a web page that an agent reads cannot write a note directly.
+- Agents can search, and Heldout gives them no tool to save, so a web page that an agent reads cannot write a note that way. An agent with full access can write any file of yours, these too.
 - **Default:** on.
-- **Undo it:** edit, pause or delete the note, or turn off **Let the Orchestrator save notes**. A note you reword is yours.
+- **Undo it:** edit, pause or delete the note, or turn off **Let the Orchestrator save notes**, which also keeps it from deleting any. A note you reword is yours.
 
 ### Notes are files
 
