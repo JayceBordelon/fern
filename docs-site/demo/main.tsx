@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client"
 import type { Appearance } from "@app/state/settings"
 import { Store } from "@app/state/store"
 import { useStore } from "@app/state/use"
+import { queue } from "@heldout/preview/chats/queue"
 import { begin } from "@heldout/preview/session"
 import { Window } from "@app/window/Window"
 import "@fontsource-variable/geist/wght.css"
@@ -23,7 +24,7 @@ const answer = "Run them over 10 minutes"
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)")
 const appearance = new Store<Appearance>("dark")
-const session = (at: number) => begin({ chat: "run", at, pause: false }, appearance)
+const session = (at: number) => begin({ chat: queue, earlier: [], at, pause: false }, appearance)
 
 function Demo() {
   const [{ id, app, host, playback }, setSession] = useState(() => session(calm.matches ? still : busy))

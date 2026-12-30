@@ -7,6 +7,7 @@ import { Store } from "@app/state/store"
 import { Window } from "@app/window/Window"
 import { Preview } from "../src/preview/Preview"
 import { prepare, type Options } from "../src/preview/screens/made"
+import { starting } from "../src/preview/chats/all"
 import { begin } from "../src/preview/session"
 
 // It loads with the first screen, which would take one test longer than the others.
@@ -39,7 +40,7 @@ function place() {
 }
 
 export async function enter(options: Options = {}) {
-  const session = begin({ chat: options.first ? "new" : "plain", at: undefined, pause: false }, new Store<Appearance>("light"), prepare(options)), { app, playback } = session, root = place(), stop = playback.start()
+  const session = begin(starting({ chat: options.first ? "new" : "plain", at: undefined, pause: false }), new Store<Appearance>("light"), prepare(options)), { app, playback } = session, root = place(), stop = playback.start()
   act(() => root.render(<StrictMode><Window app={app} /></StrictMode>))
   onTestFinished(() => {
     stop()
