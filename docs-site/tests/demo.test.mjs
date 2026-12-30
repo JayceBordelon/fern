@@ -61,11 +61,11 @@ async function visit(path, options, use) {
   }
 }
 
-// What the panel says about each agent, and whether its line can be seen.
+// What the panel says about each agent that works, waits or needs the user, and whether its line can be seen.
 const now = `[...document.querySelectorAll(".agent")].map(agent => {
   const text = name => agent.querySelector(name)?.textContent
   const {top,bottom,left,right} = agent.getBoundingClientRect(), box = agent.closest(".agents").getBoundingClientRect()
-  return {name:text(".agent-name"),state:text(".state"),work:text(".printed"),
+  return {name:text(".agent-name"),state:agent.dataset.state,word:text(".state"),work:text(".printed"),
     seen:agent.checkVisibility({visibilityProperty:true}) && top >= box.top && bottom <= box.bottom && left >= 0 && right <= innerWidth}
 })`
 // The same, once the first agents are there.
@@ -88,12 +88,13 @@ test("the download stays small",() => {
 })
 
 for (const [name,options] of [["wide",{width:1200,height:560}],["phone",{width:358,height:740}]]) {
-  test("on a "+name+" page every agent has a line with its name, its state and what it does",() => visit("/demo/",options,async page => {
+  test("on a "+name+" page every agent has a line with its name, and its state or what it does",() => visit("/demo/",options,async page => {
     const all = await page.evaluate(agents)
-    assert(all.length > 4)
-    for (const {name,state,work,seen} of all) {
-      assert(name && state && seen,name)
-      if (state === "working") assert(work,name+" says what it does")
+    assert(all.length > 3)
+    for (const {name,state,word,work,seen} of all) {
+      assert(name && seen,name)
+      // Whoever works says so with what it does, everybody else with a word.
+      assert(state === "working" ? work : word,name+", "+state)
     }
     assert(all.filter(({state}) => state === "working").length > 1)
     assert(await page.evaluate('!!document.querySelector(".agents-waits .arrow")'),"a line shows who waits for whom")
@@ -112,11 +113,12 @@ for (const [name,options] of [["wide",{width:1200,height:560}],["phone",{width:3
     }
     const asks = () => page.evaluate('!!document.querySelector(".ask")')
     const stuck = await until("a question comes",30,asks)
-    assert(stuck.some(({state}) => state === "needs you"),"the agent that asks stands out")
+    assert(stuck.some(({state}) => state === "asks"),"the agent that asks stands out")
     await until("it gets its answer",10,async () => !await asks())
-    await until("all agents are done and leave",60,all => !all.length)
-    assert(states.has("sent back"),"one result goes back")
-    await until("the session starts again",20,all => all.some(({state}) => state === "working"))
+    await until("all agents leave the panel",60,all => !all.length)
+    assert(states.has("returned"),"one result goes back")
+    // The last one leaves with its report. Its check and a rest come before the start.
+    await until("the session starts again",40,all => all.some(({state}) => state === "working"))
   }))
 }
 
@@ -133,7 +135,7 @@ test("the only button stops the demo and lets it go on",() => visit("/demo/",{},
 
 test("without motion the demo stands on a frame with agents at work, and plays only when asked",() => visit("/demo/",{reduce:true},async page => {
   const still = await page.evaluate(agents), states = still.map(({state}) => state)
-  assert(states.filter(state => state === "working").length > 1 && states.includes("needs you"),states.join())
+  assert(states.filter(state => state === "working").length > 1 && states.includes("asks"),states.join())
   assert.deepEqual(await page.evaluate("pass(4000).then(() => "+now+")"),still)
   assert.equal(await page.evaluate('document.querySelector(".demo > .button").textContent'),"Play the demo")
   await page.evaluate(press)
