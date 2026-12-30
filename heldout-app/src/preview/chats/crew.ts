@@ -1,7 +1,6 @@
 // How a task of a scripted chat goes: the agent works and hands in its result, the Orchestrator checks it, and accepts it
 // or sends it back. A task can also need an answer of the user or fail.
-import { Agent } from "@app/state/members"
-import { arrival, type Asked, type Check, type Job, type Work } from "../job"
+import { Agent, arrival, type Asked, type Check, type Job, type Work } from "../job"
 import type { Script } from "../stage"
 
 export interface Task {
@@ -55,7 +54,7 @@ export class Crew {
   }
 
   accepted(...keys: readonly string[]) {
-    return keys.every((key) => this.who(key).row.get().state === "finished")
+    return keys.every((key) => this.who(key).state === "finished")
   }
 
   get done() {
@@ -63,7 +62,7 @@ export class Crew {
   }
 
   private *run({ key, after = [], delay = 0.6, steps, starts, question, failure, checks, returned, accepted, parent }: Task): Script {
-    const { job } = this, { agents } = job.chat, agent = this.who(key), all = [...checks], crew = this
+    const { job } = this, agent = this.who(key), all = [...checks], crew = this
     yield () => this.accepted(...after)
     yield delay * 1000
     job.start(agent)
@@ -72,14 +71,14 @@ export class Crew {
     yield* job.work(agent, steps, 0, half)
 
     if (parent) {
-      agents.send(key, parent, "done")
+      job.send(agent, this.who(parent), "done", "", { status: "idle" })
       yield arrival
       return job.accept(agent)
     }
 
     if (starts) {
       this.begin(this.tasks.filter((task) => task.key === starts.key))
-      job.change(agent, { now: "Waiting for " + agents.name(starts.key) })
+      job.change(agent, { now: "Waiting for " + this.who(starts.key).title })
       yield () => this.accepted(starts.key)
       yield* job.work(agent, starts.steps, half, 1)
     }
@@ -98,7 +97,7 @@ export class Crew {
 
     if (failure) {
       const { options: [, leave], left } = failure
-      const again = yield* job.ask(agent, { ...failure, failed: true }, (text) => (text === leave ? { says: left, leaves: true } : failure))
+      const again = yield* job.askAgain(agent, failure, (text) => (text === leave ? { says: left, leaves: true } : failure))
       if (!again) return
       yield 1200
       yield* job.work(agent, failure.steps, half, 1)
@@ -110,7 +109,7 @@ export class Crew {
         yield* job.say(returned.says)
         job.sendBack(agent)
       })
-      yield () => agent.row.get().state === "returned"
+      yield () => agent.state === "returned"
       yield (returned.pause ?? 1.7) * 1000
       yield* job.work(agent, returned.steps, 0, 1)
     }

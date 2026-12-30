@@ -35,7 +35,7 @@ test("After an interruption the page equals what the daemon holds, no row twice 
   daemon.items.pop()
   daemon.back()
   await wait()
-  expect(said()).toHaveLength(daemon.rows.filter(({ type, item, from }) => (type === "item" && item.role === "assistant") || (type === "turn" && from === "user")).length)
+  expect(said()).toHaveLength(daemon.rows.filter((row) => (row.type === "item" ? row.item.role === "assistant" : row.type === "turn" && row.from === "user")).length)
   expect(said().filter((text) => /own worktree\.\s+The migration is next\.$/.test(text))).toHaveLength(1)
   expect(entries().flatMap((entry) => (entry instanceof ToolGroup ? entry.state.get().calls : []))).toHaveLength(3)
   expect([state().receipt, session.queue.state.get().title]).toEqual(["", "1 follow-up"])
@@ -402,7 +402,7 @@ test("The last model chosen wins however late the answers come, and a message wa
     await wait()
     seen.add(state().model)
   }
-  expect([[...seen], daemon.model, daemon.rows.find(({ text }) => text === "Hello")!.model]).toEqual([["gpt-6.3-astra"], "gpt-6.3-astra", "gpt-6.3-astra"])
+  expect([[...seen], daemon.model, daemon.rows.find((row) => row.type === "turn" && row.text === "Hello")]).toEqual([["gpt-6.3-astra"], "gpt-6.3-astra", expect.objectContaining({ model: "gpt-6.3-astra" })])
 })
 
 test("Launching the app again in another folder moves only an empty session", async () => {
@@ -422,7 +422,7 @@ test("Launching the app again in another folder moves only an empty session", as
 test("A first message asks for a folder, and none means nothing is sent", async () => {
   let folder: string | null = null
   const { session, daemon, state, send, text, sent, wait } = await openPage("first", { before: (daemon, bridge) => {
-    daemon.workspace = null
+    Object.assign(daemon, { workspace: null })
     bridge.answers.choose_workspace = () => folder
   } })
   await send("Hello")

@@ -1,6 +1,6 @@
 // A chat in which an agent has failed.
-import { Job } from "../job"
-import type { Playback } from "../playback"
+import type { Chat } from "../host"
+import type { Job } from "../job"
 import { Crew } from "./crew"
 
 const request = "The nightly export of all invoices has not finished since Tuesday. Find out why and fix it."
@@ -22,8 +22,7 @@ const left = `The nightly export still does not finish, because **Stream export*
 - **Cause:** it loads every invoice at once, and they no longer fit into its 2 GB.
 - **Missing days:** there has been no file since Tuesday.`
 
-export function nightly(playback: Playback) {
-  const job = new Job("failed", { title: "Fix the nightly export", project: "web-dashboard" }, playback, 30)
+function play(job: Job) {
   const crew = new Crew(job, [
     {
       key: "load", title: "Load script",
@@ -57,7 +56,7 @@ export function nightly(playback: Playback) {
     yield* job.say(split)
     crew.start()
   })
-  playback.seek(() => job.chat.questions.get().length > 0)
-  playback.jump(4000)
-  return job.chat
+  return { until: () => job.asks, more: 4000 }
 }
+
+export const nightly: Chat = { id: "failed", project: "web-dashboard", request, play }

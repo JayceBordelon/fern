@@ -57,14 +57,15 @@ function Permission({ review: { rows, entry, title, status, fields, question, de
 const optionOf = (option: string | QuestionOption): QuestionOption => (typeof option === "string" ? { label: option } : option)
 
 // A question suggests answers. A field of a form takes only the ones it lists.
-function Entry({ field: { id, question: text, label, type, required = true, options = [] }, question }: { field: Field; question: boolean }) {
-  const list = useId(), number = type === "integer" || type === "number", labels = options.map((option) => optionOf(option).label)
+function Entry({ field: { id, question: text, label, type, required = true, options }, question }: { field: Field; question: boolean }) {
+  const list = useId(), number = type === "integer" || type === "number", labels = options?.map((option) => optionOf(option).label) ?? []
   return (
     <label className="entry">
       <span>{text || label || id}</span>
-      {labels.length > 0 && !question ? <select name={id} required={required} defaultValue=""><option value="">Choose</option>{labels.map((label) => <option key={label}>{label}</option>)}</select> :
+      {labels.length > 0 && !question ? <select name={id} required={required} defaultValue=""><option value="">Choose</option>{labels.map((option) => <option key={option}>{option}</option>)}</select> :
         <input name={id} type={number ? "number" : "text"} step={type === "integer" ? 1 : "any"} required={required} autoComplete="off" list={labels.length ? list : undefined} />}
-      {question && labels.length > 0 && <datalist id={list}>{labels.map((label) => <option key={label} value={label} />)}</datalist>}
+      {/* oxlint-disable-next-line jsx-a11y/control-has-associated-label -- The label is an attribute of the option. */}
+      {question && labels.length > 0 && <datalist id={list}>{labels.map((option) => <option key={option} value={option} label={option} />)}</datalist>}
     </label>
   )
 }

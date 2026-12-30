@@ -266,7 +266,7 @@ export class Agents {
     if (data && this.visible) this.schedule.place(data.agents, keys)
   }
 
-  // Tells a question for the user once, and otherwise what has another state now.
+  // Tells a question for the user once, and otherwise who has another state now, in one sentence for each state.
   private announce(data: Outline, questions: readonly AskedQuestion[], news: readonly Node[]) {
     const notices: string[] = []
     for (const { id, question } of questions) {
@@ -275,7 +275,14 @@ export class Agents {
       this.announced.add(question.seq)
       notices.push(node.title + " asks: " + question.text)
     }
-    if (!notices.length) for (const node of news) notices.push(node.title + ": " + agentWords[stateOf(node, this.asking)])
+    if (!notices.length) {
+      const titles = new Map<string, string[]>()
+      for (const node of news) {
+        const words = agentWords[stateOf(node, this.asking)]
+        titles.set(words, [...titles.get(words) ?? [], node.title])
+      }
+      for (const [words, those] of titles) notices.push(those.join(", ") + ": " + words)
+    }
     if (notices.length) this.announcement.set(notices.join(". "))
   }
 

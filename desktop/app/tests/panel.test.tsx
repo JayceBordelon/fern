@@ -1,0 +1,96 @@
+// @vitest-environment happy-dom
+// The agents beside the chat, and the one line for them in a narrow window.
+import { expect, test } from "vitest"
+import type { AgentState } from "../src/lib/words"
+import { show } from "./show"
+
+interface More {
+  parent?: string
+  after?: string[]
+  now?: string
+}
+
+const states: Partial<Record<AgentState, string>> = { queued: "queued", failed: "failed", finished: "done" }
+
+// A chat in which the test says what each agent does.
+async function open() {
+  const page = await show("first"), { daemon, bridge, wait } = page, made: string[] = []
+  daemon.begin({ id: "t", text: "Do it" })
+  const change = (title: string, state: AgentState, { parent, after = [], now }: More = {}) => {
+    const key = title.toLowerCase(), known = made.includes(key), by = parent ? "w" + (made.indexOf(parent.toLowerCase()) + 1) : "lead"
+    if (!known) made.push(key)
+    const id = state === "queued" ? null : "w" + (made.indexOf(key) + 1)
+    daemon.row("task", {
+      task_id: key, title, state: states[state] ?? "in_progress", position: made.indexOf(key), claimed_by: id, after, created_by: by, parent_task_id: parent?.toLowerCase() ?? null,
+      ...state === "returned" && { rubric: { state: "open", passed: 0, total: 1, criteria: [{ id: "c1", text: "It works", result: "fail" }], returns: [{ agent: id, failed: [{ id: "c1" }] }], changes: [] } },
+    })
+    if (!id) return
+    daemon.row("agent", { agent_id: id, task_id: key, parent_id: by, role: "implementer", title })
+    daemon.row("event", { agent_id: id, kind: "agent_start", seq: ++daemon.seq, ts_ms: Date.now() })
+    if (now) daemon.row("milestone", { agent_id: id, done: 1, total: 4, label: now })
+    if (state === "asks") bridge.emit("live-msg", { run: daemon.run, replay: false, msg: { seq: ++daemon.seq, run: daemon.run, from: id, to: "lead", kind: "question", text: "Go on?", re: null, referred: true, ts_ms: Date.now() } })
+  }
+  await wait(50)
+  return { ...page, change, settle: () => wait(1000) }
+}
+
+test("Every agent has a row with its state in words, below whoever started it", async () => {
+  const { change, settle, texts, all } = await open()
+  change("Alpha", "working", { now: "Writing claim.ts" })
+  change("Beta", "queued", { after: ["alpha"] })
+  change("Helper", "queued", { parent: "Alpha" })
+  await settle()
+  expect(texts(".agent")).toEqual(["AlphaworkingWriting claim.ts", "Helperqueued", "Betaqueued"])
+  // A screen reader hears all changes of a moment in one sentence each.
+  expect(texts("main > [role=status]")).toEqual(["Alpha: Working. Helper, Beta: Queued"])
+  expect(all(".agents .arrow")).toHaveLength(1)
+  change("Alpha", "asks")
+  change("Beta", "returned", { now: "Reading what is missing" })
+  await settle()
+  expect(texts(".agent")).toEqual(["Alphaneeds you", "Helperqueued", "Betasent backReading what is missing"])
+  // It gets a sentence for each row too, and none of the drawing.
+  expect(texts(".agents li > .unseen")).toEqual(["Alpha: Needs you", "Helper: Queued", "Beta: Sent back, Reading what is missing"])
+  expect(all(".agent, .agents svg, .letters").filter((node) => node.getAttribute("aria-hidden") !== "true")).toEqual([])
+  expect(all(".agents ul").map((list) => ["role", "aria-label"].map((name) => list.getAttribute(name)))).toEqual([["list", "Agents"], ["list", "Agents of Alpha"]])
+})
+
+test("Agents are there to be watched: nothing in the panel takes a click or the focus", async () => {
+  const { change, settle, all } = await open()
+  change("Alpha", "asks")
+  change("Beta", "working", { now: "Running 9 tests" })
+  await settle()
+  expect(all(".agent")).toHaveLength(2)
+  expect(all(":is(.agents, .agents *, .tally *):is(a, button, input, select, textarea, summary, [tabindex='0'], [contenteditable], [title], [role=button], [role=link], [aria-expanded], [aria-haspopup])")).toEqual([])
+})
+
+test("A panel that is too low for all of them says who is out of sight, and only then the keys reach it", async () => {
+  const { change, settle, texts, all, wait } = await open()
+  change("First", "asks")
+  for (let n = 0; n < 10; n++) change("Agent " + n, "queued")
+  change("Last", "failed")
+  await settle()
+  const [panel] = all(".agents"), look = async (lines: number, scrolled = 0) => {
+    Object.defineProperty(panel, "clientHeight", { value: lines * 18, configurable: true })
+    panel!.scrollTop = scrolled * 18
+    panel!.dispatchEvent(new Event("scroll"))
+    await wait(50)
+  }
+  await look(6)
+  expect([texts(".more"), panel!.tabIndex]).toEqual([["Lastfailed8 queued"], 0])
+  await look(6, 8)
+  expect(texts(".more")).toEqual(["Firstneeds you7 queued"])
+  panel!.focus()
+  await look(14)
+  expect([texts(".more"), panel!.tabIndex, document.activeElement]).toEqual([[], -1, document.querySelector("textarea")])
+})
+
+test("Without room for the panel, one line counts them all and names those who cannot go on alone", async () => {
+  const { change, settle, texts } = await open(), line = async (...changes: [string, AgentState][]) => {
+    for (const one of changes) change(...one)
+    await settle()
+    return texts(".tally")
+  }
+  expect(await line(["Alpha", "working"], ["Beta", "queued"], ["Gamma", "queued"])).toEqual(["1 agent working, 2 queued"])
+  expect(await line(["Beta", "asks"])).toEqual(["Betaneeds you1 working, 1 queued"])
+  expect(await line(["Alpha", "failed"], ["Gamma", "asks"])).toEqual(["2 agents need youBeta, GammaAlphafailed"])
+})

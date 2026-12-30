@@ -38,6 +38,8 @@ export class Daemon {
     this[scene]()
     if (!this.empty) this.process()
   }
+  // The time, which the preview runs faster.
+  now() { return Date.now() }
   later(ms,act) {
     const id = setTimeout(() => { this.timers.delete(id); act() },ms)
     this.timers.add(id)
@@ -69,13 +71,13 @@ export class Daemon {
       kind:"implement",created_by:"lead",model:"claude-sonnet-5-6",effort:"medium",workspace:"own",after:["t4"]})
   }
   ask() {
-    this.mail.push({seq:++this.seq,from:"w4",to:"lead",kind:"question",referred:true,ts_ms:Date.now()-20000,
+    this.mail.push({seq:++this.seq,from:"w4",to:"lead",kind:"question",referred:true,ts_ms:this.now()-20000,
       text:"Can I block writes for up to 1 s during cutover?"})
   }
   working() {
     this.past(); this.crew("in_progress"); this.ask()
     this.draft = "Also check that webhooks keep their order"
-    this.begin({id:"t3",from:"agents",text:"",cause:[{from:"w4",kind:"question",status:null}],at_ms:Date.now()-41000})
+    this.begin({id:"t3",from:"agents",text:"",cause:[{from:"w4",kind:"question",status:null}],at_ms:this.now()-41000})
     this.store(say("a3",reply.slice(0,reply.indexOf("The migration"))))
   }
   rebooted() {
@@ -102,7 +104,7 @@ export class Daemon {
   }
   stuck() {
     this.past(); this.crew("in_progress")
-    this.begin({id:"t3",text:"How far is the migration?",at_ms:Date.now()-96000})
+    this.begin({id:"t3",text:"How far is the migration?",at_ms:this.now()-96000})
     this.store(tool("c9","git -C ../w4 log --oneline"))
     this.held = {type:"quiet",seconds:64}
   }
@@ -134,7 +136,7 @@ export class Daemon {
   }
   queued() {
     this.working()
-    this.items = [["f1","Then update the changelog."],["f2","And add the new flag to the settings page."]].map(([id,text]) => ({id,at_ms:Date.now(),text,images:0,status:"queued"}))
+    this.items = [["f1","Then update the changelog."],["f2","And add the new flag to the settings page."]].map(([id,text]) => ({id,at_ms:this.now(),text,images:0,status:"queued"}))
     this.hold = "busy"
   }
   // Commands that the user typed after a `!`. The last one waits for a sign-in in the browser.
@@ -164,7 +166,7 @@ export class Daemon {
   // ---- the Orchestrator
   send(event) { if (!this.down) this.emit?.("session-event",structuredClone(event)) }
   store(row) {
-    const full = {seq:++this.seq,...row.type === "turn" && {at_ms:Date.now(),images:0,model:this.model,effort:this.effort,from:"user"},...row}
+    const full = {seq:++this.seq,...row.type === "turn" && {at_ms:this.now(),images:0,model:this.model,effort:this.effort,from:"user"},...row}
     if (["turn","command"].includes(row.type)) this.empty = false
     const old = row.type === "item" && this.rows.findLastIndex(r => r.type === "item" && r.item.id === row.item.id)
     if (old >= 0 && old !== false && this.live) this.rows[old] = full
@@ -194,7 +196,7 @@ export class Daemon {
   }
   finish(status = "completed",more) {
     if (!this.live) return
-    const ms = Date.now()-this.live.at_ms
+    const ms = this.now()-this.live.at_ms
     this.live = this.held = null
     for (const request of this.open.keys()) this.resolve(request)
     this.store({type:"done",status,ms,accepted:true,...more})
@@ -215,7 +217,7 @@ export class Daemon {
   command({id,text}) {
     if (this.seen.has(id)) return
     this.seen.add(id)
-    this.store({type:"command",id,at_ms:Date.now(),command:text.slice(1).trim(),status:"running",output:""})
+    this.store({type:"command",id,at_ms:this.now(),command:text.slice(1).trim(),status:"running",output:""})
     this.commands()
   }
   ran() { return this.rows.filter(row => row.type === "command" && row.status === "running") }
@@ -287,11 +289,11 @@ export class Daemon {
       const id = task.claimed_by, step = this.steps[id], done = task.state !== "in_progress"
       if (!id) continue
       this.row("agent",{agent_id:id,task_id:task.task_id,parent_id:"lead",role:task.role,model:task.model,effort:task.effort,title:task.title,access:"full",workspace:"own"})
-      this.row("event",{agent_id:id,kind:"agent_start",seq:++this.seq,ts_ms:Date.now()-600000})
+      this.row("event",{agent_id:id,kind:"agent_start",seq:++this.seq,ts_ms:this.now()-600000})
       if (step && !done) this.row("milestone",{agent_id:id,done:step[0],total:step[1],label:step[2]})
-      if (done) this.row("event",{agent_id:id,kind:"agent_end",ok:true,seq:++this.seq,ts_ms:Date.now()-60000})
+      if (done) this.row("event",{agent_id:id,kind:"agent_end",ok:true,seq:++this.seq,ts_ms:this.now()-60000})
     }
-    for (const msg of this.mail) this.emit("live-msg",{run,replay:true,msg:{...msg,seq:++this.seq}})
+    for (const msg of this.mail) this.emit("live-msg",{run,replay:true,msg:Object.assign(msg,{seq:++this.seq})})
     this.emit("live-connection",{run,status:"live"})
   }
   // The daemon goes away and comes back. The page has to be right again afterwards.
@@ -310,11 +312,11 @@ export class Daemon {
         if (this.seen.has(body.id)) return {}
         this.seen.add(body.id)
         if (this.live && body.now) {
-          this.items.unshift({id:body.id,at_ms:Date.now(),text:body.text,images:body.images?.length ?? 0,status:"queued"})
+          this.items.unshift({id:body.id,at_ms:this.now(),text:body.text,images:body.images?.length ?? 0,status:"queued"})
           this.finish("interrupted")
           this.hold = null; this.next()
         } else if (this.live || this.items.length && this.hold !== "stopped") {
-          this.items.push({id:body.id,at_ms:Date.now(),text:body.text,images:body.images?.length ?? 0,status:"queued"})
+          this.items.push({id:body.id,at_ms:this.now(),text:body.text,images:body.images?.length ?? 0,status:"queued"})
           this.waiting("busy")
         } else this.received({...body,images:body.images?.length})
         return {}
@@ -360,8 +362,8 @@ export class Daemon {
       }
       case "chats": {
         const first = this.rows.find(row => row.type === "turn" && row.from === "user" || row.type === "command")
-        const open = first && {run:this.run,title:first.text || "!"+first.command,workspace:this.workspace,at_ms:Date.now(),closed_ms:null}
-        return {chats:[...open ? [open] : [],...this.earlier.map(({rows,...chat}) => chat)]}
+        const open = first && {run:this.run,title:first.text || "!"+first.command,workspace:this.workspace,at_ms:this.now(),closed_ms:null}
+        return {chats:[...open ? [open] : [],...this.earlier.map(({run,title,workspace,at_ms,closed_ms}) => ({run,title,workspace,at_ms,closed_ms}))]}
       }
       case "page": {
         if (body.run && body.run !== this.run) return {rows:this.earlier.find(({run}) => run === body.run)?.rows ?? [],more:false}
@@ -396,7 +398,7 @@ export class Daemon {
       .map(t => ({id:t.claimed_by || t.task_id,title:t.title,state:asks.has(t.claimed_by) ? "waiting" : states[t.state]}))
     if (held.length) throw fault("agents","Finish or cancel these first.",{agents:held})
     const [chat] = this.handle({op:"chats"}).chats
-    if (chat?.closed_ms === null) this.earlier.unshift({...chat,closed_ms:Date.now(),rows:this.rows})
+    if (chat?.closed_ms === null) this.earlier.unshift({...chat,closed_ms:this.now(),rows:this.rows})
     Object.assign(this,{run:runs[(runs.indexOf(this.run)+1)%runs.length],empty:true,rows:[],mail:[],items:[],handoffs:new Map(),grants:[],trouble:null,held:null,running:null})
     this.tasks.clear()
     this.show()

@@ -111,7 +111,7 @@ const causes: Record<string, string> = { done: "Result from", question: "Questio
 // model, so only another one stands here.
 function Turn({ heading: { model, effort, cause } }: { heading: Heading }) {
   const { agents, session } = useApp(), [open, setOpen] = useState(false), names = useStore(agents.names)
-  const used = useValue(session.state, ({ model, models }) => models.find(({ id }) => id === model)?.name ?? "")
+  const used = useValue(session.state, (state) => state.models.find(({ id }) => id === state.model)?.name ?? "")
   const [first, ...others] = cause.filter(({ from }) => from !== "fern"), task = first && names[first.from]
   if (first) return (
     <>
@@ -191,7 +191,6 @@ function PlanView({ conversation, plan }: { conversation: Conversation; plan: Pl
         <Sign state={done < steps.length ? "working" : "finished"} share={done / steps.length} />Plan · {done} of {steps.length} steps<CaretRightIcon size={12} className="caret" />
       </button>
       {open && <ol role="list" className="branches">{steps.map(({ step, status }, i) => (
-        // oxlint-disable-next-line react/no-array-index-key -- Two steps can have the same text, and only their place tells them apart.
         <li key={i} className="step" data-status={status}><Sign state={signs[status]} />{step}<span className="unseen">, {stepWords[status]}</span></li>
       ))}</ol>}
     </div>

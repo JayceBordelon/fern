@@ -720,8 +720,15 @@ export class Session {
     return !!this.state.get().workspace && this.canSend()
   }
 
-  // Set by the screen: the reader wants to see the newest text again.
-  sent: () => void = () => {}
+  // Whoever sends a message wants to see the newest text again. The window follows it until the returned function is called.
+  readonly onSent = (act: () => void) => {
+    this.sent = act
+    return () => {
+      this.sent = () => {}
+    }
+  }
+
+  private sent: () => void = () => {}
 
   private send(delivery: Delivery) {
     this.sending = delivery

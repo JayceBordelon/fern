@@ -11,7 +11,7 @@ const signs = { inProgress: "working", completed: "finished", failed: "failed", 
 // A command that the user ran after a "!", with what it printed so far.
 export function CommandView({ conversation, command }: { conversation: Conversation; command: Command }) {
   const { session } = useApp(), { row, open } = useStore(command.state), { status, outcome, note } = commandOutcome(row)
-  const state = signs[status as keyof typeof signs] ?? "finished", folds = !!row.output || !!note
+  const state = signs[status], folds = !!row.output || !!note
   const line = <><Sign state={state} /><span className="cut">{row.command}</span><span className="call-end state" data-state={state}>{outcome}</span></>
   return (
     <div className="tools command">
@@ -21,7 +21,6 @@ export function CommandView({ conversation, command }: { conversation: Conversat
         {row.status === "running" && <button type="button" className="button" onClick={() => void session.stopCommand(row.id)}>Stop command</button>}
       </div>
       {open && row.output && <pre className="output" role="group" aria-label="Output" tabIndex={0}>{linked(row.output).map((piece, i) => (
-        // oxlint-disable-next-line react/no-array-index-key -- The pieces of a text only grow at its end.
         typeof piece === "string" ? piece : <Link key={i} href={piece.href}>{piece.href}</Link>
       ))}</pre>}
       {open && note && <p className="quiet">{note}</p>}

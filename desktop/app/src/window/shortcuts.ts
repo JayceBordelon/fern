@@ -39,6 +39,6 @@ function find(app: App, event: KeyboardEvent): (() => void) | undefined {
     app.questions.reply()
     app.focusField()
   }
-  const screen = list.find((screen) => screen.key === key)
+  const screen = list.find((one) => one.key === key)
   return screen && (() => screens.open(screen.name))
 }

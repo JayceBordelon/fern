@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs"
 import { expect, test } from "vitest"
-import { cell, line } from "@app/lib/tree"
+import { cell, line } from "../src/lib/tree"
 
 // The docs and the website use this file too, so it has to be right by itself.
-const theme = readFileSync("../desktop/app/src/tokens.css", "utf8"), [dark = "", light = ""] = theme.split('[data-appearance="light"]')
+const theme = readFileSync("src/tokens.css", "utf8"), [dark = "", light = ""] = theme.split('[data-appearance="light"]')
 const px = (name: string) => Number(new RegExp(`--${name}: (\\d+)px;`).exec(theme)?.[1])
 const value = (colors: string, name: string) => new RegExp(`--${name}: (#[0-9a-f]{6});`).exec(colors)?.[1] ?? ""
 
@@ -25,7 +25,7 @@ test("In both themes, text has a contrast of at least 4.5 to 1, and an edge 3 to
 
 test("The logo has the colors of the theme", () => {
   for (const [name, colors] of Object.entries({ dark, light })) {
-    const fills = [...readFileSync(`../brand/square/name-on-${name}.svg`, "utf8").matchAll(/fill="(.*?)"/g)].map(([, fill]) => fill)
+    const fills = [...readFileSync(`../../brand/square/name-on-${name}.svg`, "utf8").matchAll(/fill="(.*?)"/g)].map(([, fill]) => fill)
     expect(fills).toEqual(["text", "accent", "text"].map((color) => value(colors, color)))
   }
 })
@@ -36,6 +36,6 @@ test("The connectors stand on the grid of the small type", () => {
 })
 
 test("In a contrast theme, every color is one of the system", () => {
-  const [, system = ""] = readFileSync("../desktop/app/src/base.css", "utf8").split("(forced-colors: active)")
+  const [, system = ""] = readFileSync("src/base.css", "utf8").split("(forced-colors: active)")
   expect([...dark.matchAll(/--[\w-]+: (?=#|rgb\(255)/g)].filter(([name]) => !system.includes(name))).toEqual([])
 })

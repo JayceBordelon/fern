@@ -1,6 +1,6 @@
 // A chat in which work has just been sent back.
-import { Job } from "../job"
-import type { Playback } from "../playback"
+import type { Chat } from "../host"
+import type { Job } from "../job"
 import { Crew } from "./crew"
 
 const request = "The invoice table freezes with more than 5,000 invoices. Make it smooth. Sorting and ⌘F have to work as before."
@@ -14,8 +14,7 @@ const done = `The invoice table stays smooth with 10,000 invoices.
 
 All 5 checks and all 188 tests pass.`
 
-export function table(playback: Playback) {
-  const job = new Job("returned", { title: "Speed up the invoice table", project: "web-dashboard" }, playback, 30)
+function play(job: Job) {
   const crew = new Crew(job, [
     {
       key: "rows", title: "Table rows",
@@ -48,7 +47,7 @@ export function table(playback: Playback) {
     yield* job.say(split)
     crew.start()
   })
-  playback.seek(() => crew.who("rows").row.get().state === "returned" && crew.accepted("sorting"))
-  playback.jump(400)
-  return job.chat
+  return { until: () => crew.who("rows").state === "returned" && crew.accepted("sorting"), more: 400 }
 }
+
+export const table: Chat = { id: "returned", project: "web-dashboard", request, play }

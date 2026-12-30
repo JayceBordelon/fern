@@ -5,7 +5,7 @@ import type { Appearance } from "@app/state/settings"
 import type { Store } from "@app/state/store"
 import { useStore } from "@app/state/use"
 import { Window } from "@app/window/Window"
-import { follow, read, show } from "./address"
+import { follow, read } from "./address"
 import { begin, type Session } from "./session"
 import "./preview.css"
 
@@ -15,10 +15,10 @@ export function Preview({ first, appearance }: { first: Session; appearance: Sto
   useEffect(() => playback.start(), [playback])
   useEffect(() => follow(app), [app])
   useEffect(() => {
-    const changed = () => (read().at === undefined ? show(app, read()) : setSession(begin(read(), appearance)))
+    const changed = () => setSession(begin(read(), appearance))
     addEventListener("hashchange", changed)
     return () => removeEventListener("hashchange", changed)
-  }, [app, appearance])
+  }, [appearance])
 
   function restart() {
     const next = begin({ ...read(), at: 0 }, appearance)

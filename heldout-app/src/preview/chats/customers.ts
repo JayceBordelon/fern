@@ -1,6 +1,6 @@
 // A chat that waits for an answer.
-import { Job } from "../job"
-import type { Playback } from "../playback"
+import type { Chat } from "../host"
+import type { Job } from "../job"
 import { Crew } from "./crew"
 
 const request = "Some customers exist twice because they signed up again with the same email. Merge them without losing an invoice, and make sure it cannot happen again."
@@ -22,8 +22,7 @@ const answers = {
   },
 }
 
-export function customers(playback: Playback) {
-  const job = new Job("question", { title: "Merge duplicate customers", project: "payments-api" }, playback, 30)
+function play(job: Job) {
   let answer = answers[leave]
   const crew = new Crew(job, [
     {
@@ -79,7 +78,7 @@ All 8 checks and all 270 tests pass.`)
     yield* job.say(split)
     crew.start()
   })
-  playback.seek(() => job.chat.questions.get().length > 0 && crew.accepted("pairs", "signup"))
-  playback.jump(9000)
-  return job.chat
+  return { until: () => job.asks && crew.accepted("pairs", "signup"), more: 9000 }
 }
+
+export const customers: Chat = { id: "question", project: "payments-api", request, play }

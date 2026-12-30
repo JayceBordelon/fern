@@ -11,6 +11,7 @@ interface Wait {
 
 export class Stage {
   private readonly waits = new Set<Wait>()
+  private closed = false
 
   constructor(private readonly timers: Timers) {}
 
@@ -18,8 +19,9 @@ export class Stage {
   play(script: Script<unknown>) {
     let cancel: (() => void) | undefined, over = false
     const go = () => {
+      if (this.closed) return
       const { value, done } = script.next()
-      if (done || over) return
+      if (done || over || this.closed) return
       if (typeof value === "number") {
         cancel = this.timers.later(value, () => {
           go()
@@ -47,5 +49,11 @@ export class Stage {
       this.waits.delete(wait)
       wait.go()
     }
+  }
+
+  // Nobody goes on after this.
+  close() {
+    this.closed = true
+    this.waits.clear()
   }
 }

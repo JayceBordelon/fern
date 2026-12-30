@@ -1,45 +1,8 @@
 // @vitest-environment happy-dom
 import { renders } from "./renders"
-import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import { flushSync } from "react-dom"
-import { createRoot, type Root } from "react-dom/client"
+import { expect, test, vi } from "vitest"
 import { Message } from "../src/state/conversation"
-import { Window } from "../src/window/Window"
-import { openPage, type PageOptions } from "./page"
-
-let root: Root | undefined
-beforeEach(() => void vi.useFakeTimers())
-afterEach(() => {
-  root?.unmount()
-  root = undefined
-  vi.useRealTimers()
-})
-
-async function show(scene: string, options?: PageOptions) {
-  document.body.innerHTML = "<div id=root></div>"
-  const page = await openPage(scene, options)
-  root = createRoot(document.getElementById("root")!)
-  flushSync(() => root!.render(<Window app={page.app} />))
-  await page.wait(100)
-  const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)]
-  const named = (node: HTMLElement) => node.getAttribute("aria-label") ?? node.textContent.trim()
-  const button = (name: string | RegExp) => {
-    const found = all("button").find((node) => (typeof name === "string" ? named(node) === name : name.test(named(node))))
-    if (!found) throw new Error("No button " + name + " in " + all("button").map(named).join(" | "))
-    return found
-  }
-  return {
-    ...page, all, button, text: () => document.body.textContent,
-    async click(name: string | RegExp) {
-      button(name).click()
-      await page.wait(50)
-    },
-    async press(key: string, target: Element = document.querySelector("textarea")!) {
-      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
-      await page.wait(50)
-    },
-  }
-}
+import { show } from "./show"
 
 test("While a long answer streams into 200 messages, only its own components render", async () => {
   // The old messages are short, because drawing them is most of the work here and none may render again.
@@ -171,4 +134,92 @@ test("Search lists only the chats that the daemon has, and an earlier one opens 
   expect([text().includes("Everything is merged."), document.querySelector("textarea")]).toEqual([true, null])
   await click("Back to the open chat")
   expect(text()).toContain("New job in")
+})
+
+test("Search finds chats and actions by their words, and the focus is back where it was once it closes", async () => {
+  const { app, wait, press, texts, all, text } = await show("finished"), field = () => document.querySelector<HTMLInputElement>(".palette input")!
+  const write = async (value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), value)
+    field().dispatchEvent(new Event("input", { bubbles: true }))
+    await wait()
+  }
+  await press("k", document.body, { ctrlKey: true })
+  await wait(100)
+  expect(document.activeElement).toBe(field())
+  await write("light")
+  expect(texts(".palette-row")).toEqual(["Use light appearance"])
+  // These end a word of an input method.
+  for (const more of [{ isComposing: true }, { keyCode: 229 }]) await press("Enter", field(), more)
+  expect(app.appearance.get()).toBe("dark")
+  await write("xyz")
+  expect([texts("[role=dialog] [role=status]"), all("[role=option]")]).toEqual([["Nothing found for “xyz”."], []])
+  await press("Escape", field())
+  await wait(400)
+  expect([all("[role=dialog]"), document.activeElement, text().includes("Everything is merged.")]).toEqual([[], document.querySelector("textarea"), true])
+})
+
+test("Enter sends, unless it makes a new line or ends a word of an input method", async () => {
+  const { type, wait, press, sent } = await show("first"), field = () => document.querySelector("textarea")!
+  type("Go")
+  await wait()
+  // WebKit sends the last one after the word has ended.
+  for (const more of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }]) await press("Enter", field(), more)
+  expect(sent("send")).toEqual([])
+  await press("Enter")
+  expect([sent("send").map(({ text }) => text), field().value]).toEqual([["Go"], ""])
+})
+
+test("An example goes below what the user wrote, and takes the place of another example", async () => {
+  const { texts, click, type, text: _, session, wait } = await show("first"), written = session.composer.text.get, [first = "", second = ""] = texts(".start li")
+  await click(first)
+  await click(second)
+  expect(written()).toBe(second)
+  type("My own words")
+  await wait()
+  await click(first)
+  expect(written()).toBe("My own words\n\n" + first)
+  await click(second)
+  expect([written(), document.activeElement]).toEqual(["My own words\n\n" + second, document.querySelector("textarea")])
+})
+
+test("Tool calls stay folded until one fails, and from then on the reader decides", async () => {
+  const { daemon, wait, texts, click } = await show("first"), call = async (id: string, kind: string, words: string, failed = false) => {
+    daemon.store({ type: "item", item: { id, role: "activity", kind, text: words, status: failed ? "failed" : "completed", report: failed ? "1 test fails." : "", durationMs: 100 } })
+    await wait(50)
+  }
+  daemon.begin({ id: "t", text: "Look" })
+  await call("a", "commandExecution", "ls")
+  await call("b", "commandExecution", "pwd")
+  expect(texts(".tools")).toEqual(["2 tool calls"])
+  await call("c", "commandExecution", "npm test", true)
+  expect(texts(".tools > *")).toEqual(["3 tool calls1 failed", expect.stringMatching(/ls.*pwd.*npm test.*failed/)])
+  await click(/npm test/)
+  expect(texts(".output")).toEqual(["1 test fails."])
+  await click(/^3 tool calls/)
+  await call("d", "commandExecution", "date")
+  expect(texts(".tools")).toEqual(["4 tool calls1 failed"])
+})
+
+test("Each step of a plan says in words how far it is", async () => {
+  const { daemon, wait, texts } = await show("first")
+  daemon.begin({ id: "t", text: "Plan it" })
+  daemon.store({ type: "plan", steps: [{ step: "Read", status: "completed" }, { step: "Write", status: "inProgress" }, { step: "Check", status: "pending" }] })
+  await wait(50)
+  expect(texts(".step")).toEqual(["Read, finished", "Write, in progress", "Check, not started"])
+})
+
+test("An error in one entry leaves the rest of the chat, and one outside of them offers to load the page again", async () => {
+  const { app, session, daemon, texts, all, wait } = await show("finished"), told = vi.spyOn(console, "error").mockImplementation(() => {}), before = all("[role=log] > *").length
+  // React cannot draw an object, so this entry breaks.
+  daemon.store({ type: "note", text: {} })
+  await wait(50)
+  expect(texts("[role=log] > *").slice(before)).toEqual(["An error hides this part of the conversation."])
+  expect(all("textarea")).toHaveLength(1)
+  // The same for the bar at the top.
+  session.state.patch({ workspace: {} as never })
+  app.chats.close()
+  await wait(50)
+  expect(texts("[role=alert], button")).toEqual(["An error stopped this window. The daemon and the agents keep working.", "Reload"])
+  expect(told).toHaveBeenCalled()
+  told.mockRestore()
 })

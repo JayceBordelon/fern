@@ -30,15 +30,13 @@ export function TaskReport({ task }: { task: string }) {
           <h3>Criteria{grade && <span className="quiet"> {[grade.label, grade.words, grade.attempt].filter(Boolean).join(" · ")}</span>}</h3>
           {grade?.note && <p>{grade.note}</p>}
           <ul role="list" className="branches">{orderCriteria(rubric.criteria, new Set()).map((criterion) => <li key={criterion.id}><Criterium criterion={criterion} /></li>)}</ul>
-          {rubric.returns.length > 0 && <p className="quiet">Sent back {count(rubric.returns.length, "time")}: {rubric.returns.map(({ failed }) => failed.map(({ id, follow_up }) => follow_up || id).join(", ")).join(". ")}</p>}
-          {revisions(rubric).map(({ id, action, by, reason, old, next }, i) => (
-            // oxlint-disable-next-line react/no-array-index-key -- The list of changes only grows at its end.
-            <p key={i} className="quiet">{[id + " " + action + " by " + (by === "lead" ? "the Orchestrator" : by), reason, old?.pass && "Before: " + old.pass, next?.pass && "Now: " + next.pass].filter(Boolean).join(". ")}</p>
+          {rubric.returns.length > 0 && <p className="quiet">Sent back {count(rubric.returns.length, "time")}: {rubric.returns.map(({ failed }) => failed.map((check) => check.follow_up || check.id).join(", ")).join(". ")}</p>}
+          {revisions(rubric).map(({ id: changed, action, by, reason: why, old, next }, i) => (
+            <p key={i} className="quiet">{[changed + " " + action + " by " + (by === "lead" ? "the Orchestrator" : by), why, old?.pass && "Before: " + old.pass, next?.pass && "Now: " + next.pass].filter(Boolean).join(". ")}</p>
           ))}
         </div>
       )}
       {letters.length > 0 && <div><h3>Messages</h3><ul role="list">{letters.map(({ kind, from, to, text }, i) => (
-        // oxlint-disable-next-line react/no-array-index-key -- A message has no key of its own, and nothing in it has a state.
         <li key={i} className="plain"><span className="quiet">{kind}, {from} to {to}:</span> {text}</li>
       ))}</ul></div>}
       {agent && agent !== "lead" && workspace !== "shared" && <button type="button" className="button" onClick={() => void viewer.open({ agent, view: "diff", title })}>View changes</button>}

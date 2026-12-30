@@ -22,7 +22,7 @@ import "./chat.css"
 // All there is in the window: the title, the conversation and the message box, and beside them the agents while there are some.
 export function ChatView() {
   const { session, agents, chats } = useApp(), busy = useValue(agents.running, ({ length }) => length > 0)
-  const run = useValue(session.state, ({ run }) => run ?? ""), kept = useValue(session.state, ({ run, empty }) => !!run && !empty)
+  const run = useValue(session.state, (state) => state.run ?? ""), kept = useValue(session.state, (state) => !!state.run && !state.empty)
   const folder = useValue(session.state, ({ workspace }) => folderName(workspace) ?? ""), title = useValue(chats.list, (list) => list.find((chat) => chat.run === run)?.title ?? "")
   return (
     <div className="panes" data-agents={busy || undefined}>
@@ -54,9 +54,7 @@ export function Bar({ title, about, children }: { title: string; about: string; 
 
 function Talk() {
   const { session, agents } = useApp(), [follower, setFollower] = useState<Follower | null>(null), foot = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    session.sent = () => follower?.follow()
-  }, [session, follower])
+  useEffect(() => session.onSent(() => follower?.follow()), [session, follower])
   return (
     <>
       <Conversation conversation={session.conversation} foot={foot} onFollower={setFollower} />

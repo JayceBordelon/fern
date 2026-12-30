@@ -1,5 +1,4 @@
 /* The window, and below it the only control of the demo. */
-html, body, #root { height: 100% }
 .demo { display: flex; flex-direction: column; gap: var(--space-m); height: 100% }
 .demo > .frame { border: 1px solid var(--border); box-shadow: none }
 .demo > .button { align-self: end; gap: var(--space-s) }

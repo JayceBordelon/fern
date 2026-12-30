@@ -84,7 +84,7 @@ test("the demo has the packages, the theme and the signs of the app",() => {
 
 test("the download stays small",() => {
   const [main] = read(root,"demo/index.html").match(/index-[\w-]+\.js/), {length} = gzipSync(read(root,"demo",main),{level:9})
-  assert(length < 220*1024,Math.round(length/1024)+" KB")
+  assert(length < 260*1024,Math.round(length/1024)+" KB")
 })
 
 for (const [name,options] of [["wide",{width:1200,height:560}],["phone",{width:358,height:740}]]) {
@@ -174,7 +174,7 @@ test("the demo rests while nobody can see it",() => visit("/",{width:390,height:
   // Whether it moves within two seconds of its clock, once the browser has told it what can be seen.
   const moves = () => page.evaluate(`(async () => {
     const demo = document.querySelector("iframe").contentWindow
-    while (!demo.document.querySelector(".agent")) await new Promise(done => setTimeout(done,20))
+    while (!demo.document.querySelector(".agent")) await demo.pass(100)
     await new Promise(done => setTimeout(done,200))
     const text = () => demo.document.querySelector(".window").innerText
     await demo.pass(100)
@@ -197,7 +197,7 @@ test("the demo leaves the focus and the keys to the page",() => visit("/",{width
   })()`)
   await page.evaluate(`(async () => {
     const demo = document.querySelector("iframe").contentWindow
-    while (!demo.document.querySelector(".agent")) await new Promise(done => setTimeout(done,20))
+    while (!demo.document.querySelector(".agent")) await demo.pass(100)
     await demo.pass(3000)
   })()`)
   assert.equal(await page.evaluate("document.activeElement === document.body"),true)

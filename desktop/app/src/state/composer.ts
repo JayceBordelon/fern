@@ -28,14 +28,30 @@ export interface Press {
 const closed: Menu = { rows: [], cursor: 0 }
 const historySize = 32
 
+// What the window can do with the field: `select` moves the caret once the new text is on screen, `attach` opens the file
+// picker and `model` the menu with the models.
+interface Field {
+  focus: () => void
+  select: (at: number) => void
+  selection: () => [start: number, end: number]
+  attach: () => void
+  model: () => void
+}
+
 export class Composer {
   readonly text = new Store("")
   readonly menu = new Store<Menu>(closed)
   // An input method is composing a word.
   composing = false
-  // Set by the screen. `select` moves the caret once the new text is on screen, `attach` opens the file picker and `model`
-  // the menu with the models.
-  field: { focus(): void; select(at: number): void; selection(): [start: number, end: number]; attach(): void; model(): void } | null = null
+  field: Field | null = null
+
+  // The field is on screen until the returned function is called.
+  readonly show = (field: Field) => {
+    this.field = field
+    return () => {
+      this.field = null
+    }
+  }
 
   private prompts: string[] = []
   private index = 0

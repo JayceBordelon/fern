@@ -19,23 +19,21 @@ export function Composer({ placeholder }: { placeholder?: string }) {
   useEffect(() => {
     const node = field.current
     if (!node) return
-    composer.field = {
+    const hide = composer.show({
       focus: () => node.focus(),
       // The new text has to be in the field first.
-      select(at) {
+      select: (at) => {
         flushSync(() => {})
         node.setSelectionRange(at, at)
       },
       selection: () => [node.selectionStart, node.selectionEnd],
       attach: () => picker.current?.click(),
       model: () => setChoosing(true),
-    }
+    })
     // A text that was not sent yet goes on at its end.
     node.setSelectionRange(node.value.length, node.value.length)
     node.focus()
-    return () => {
-      composer.field = null
-    }
+    return hide
   }, [composer])
   useDrop(images.add)
 

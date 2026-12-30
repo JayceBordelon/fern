@@ -1,6 +1,6 @@
 # Standards
 
-What the code of this page keeps to, with the source of each rule. `npm run check` runs the compiler and the linter, `npm test` the tests. Browser means by hand in both themes, with a checker such as axe. Reader means whoever reviews a change. Where a rule is off, a comment says why.
+What the code of the window keeps to, in `desktop/app/src/{window,parts,palette,screens}` and in the preview, with the source of each rule. `npm run check` runs the compiler and the linter over both. The tests are in `desktop/app/tests` and in `tests`. Browser means by hand in both themes, with a checker such as axe. Reader means whoever reviews a change. Where a rule is off, a comment says why.
 
 ## React
 
@@ -11,7 +11,7 @@ What the code of this page keeps to, with the source of each rule. `npm run chec
 | An effect connects to [something outside of React](https://react.dev/reference/react/useEffect), names all that it uses and cleans up | Linter, StrictMode |
 | A store is read with [`useSyncExternalStore`](https://react.dev/reference/react/useSyncExternalStore), and its snapshot stays the same until it changes | Tests |
 | While a reply streams, [only the reply](https://react.dev/reference/react/memo) and the time render | Test |
-| A key [comes from the data](https://react.dev/learn/rendering-lists), not from the place in the list | Linter |
+| A key [comes from the data](https://react.dev/learn/rendering-lists). Only what never moves in its list, such as a line of code, takes its place there | Reader |
 | An error hides one entry, not [the whole page](https://react.dev/reference/react/Component) | Test |
 
 ## Accessibility
@@ -38,7 +38,7 @@ What the code of this page keeps to, with the source of each rule. `npm run chec
 
 | Rule | Checked by |
 |---|---|
-| TypeScript is strict, also [beyond `strict`](https://www.typescriptlang.org/tsconfig/) where that finds a missing value | Compiler |
+| TypeScript is [strict](https://www.typescriptlang.org/tsconfig/#strict) | Compiler |
 | No `any`, no `!`, and no [assertion](https://typescript-eslint.io/rules/no-unsafe-type-assertion/) without a reason | Linter |
 | Whoever starts a promise [handles its end](https://typescript-eslint.io/rules/no-floating-promises/), also a bad one | Linter |
 | The address is checked before use, and text is drawn [as text, never as HTML](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html) | Linter, test |

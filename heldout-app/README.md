@@ -1,16 +1,12 @@
 # Heldout preview
 
-The main window of Heldout as a page for the browser. A scripted job plays in it. No agent runs, and nothing leaves your computer.
+The window of the app as a page for the browser. A scripted job plays in it. No agent runs, and nothing leaves your computer.
 
-The window is one chat with the Orchestrator. While agents run, a panel on its left shows each one with its state, what it does right now and whom it waits for. A window narrower than 832 px has one line for all of them instead, at the top of the chat. They are there to be watched, and nothing opens them. A question that only you can answer stands above the message box.
-
-The number on Search counts the other chats that wait for you.
-
-The window is dark whatever the system says. Search offers the light appearance.
+It has no window of its own. Everything inside the frame comes from `desktop/app/src`, with its stores, and the scripted daemon of the app's tests answers in place of the real one. [The app](../docs/app.md) says what the window does.
 
 ## Start
 
-Use Node 22.12 or newer. The page takes the window from `desktop/app/src` and the logo from `brand`, so keep these folders in one checkout.
+Use Node 22.12 or newer. The page takes the window from `desktop/app/src`, the daemon from `desktop/tests` and the logo from `brand`, so keep these folders in one checkout.
 
 ```sh
 cd heldout-app
@@ -20,7 +16,7 @@ npm run dev
 
 Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`, which works from any folder of a web server. `npm run preview` serves it.
 
-`npm run check` runs the compiler and the linter, and `npm test` the tests. [STANDARDS.md](STANDARDS.md) lists the rules behind both.
+`npm run check` runs the compiler and the linter, also over the window in `desktop/app`, and `npm test` the tests of the scripts. The tests of the window are in `desktop/app/tests`. [STANDARDS.md](STANDARDS.md) lists the rules behind both.
 
 ## Addresses
 
@@ -35,19 +31,9 @@ Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`,
 | `#/many` | Twelve agents, a long name and two open questions |
 | `#/new` | A new chat |
 
+- Search lists the other chats as earlier ones, to read.
 - `#/run?t=30` starts the job at second 30, and `#/run?t=30&pause` stands still there.
 - The bar above the window belongs to the preview. It pauses, restarts and slows down the job.
-
-## Keys
-
-| Key | What it does |
-|---|---|
-| Cmd+K | Finds chats and actions |
-| Cmd+N | New chat |
-| Escape | One step back, then stops a reply |
-| Enter, Shift+Enter | Sends, makes a new line |
-
-Outside of macOS, Ctrl takes the place of Cmd.
 
 Chrome keeps Cmd+N for itself in a normal tab. A window without tabs passes it on:
 
@@ -60,7 +46,5 @@ open -na "Google Chrome" --args --app=http://127.0.0.1:3022
 | Folder | What is in it |
 |---|---|
 | `src/preview` | The bar and the scripted chats |
-| `tests` | What can break without being seen |
+| `tests` | The scripts and the addresses |
 | `shots` | The main states at 1440x900 in both themes |
-
-The app needs two things for this window: `titleBarStyle` set to `Overlay` in its Tauri config, and a drag region on the bar at the top.

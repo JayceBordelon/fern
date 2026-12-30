@@ -50,9 +50,10 @@ export function Link({ href, children }: { href: string; children: string }) {
 function Change({ path }: { path: string }) {
   const { edits, viewer } = useApp(), [edit, setEdit] = useState<Readable<Edit> | null>(null)
   useEffect(() => {
-    const { edit, release } = edits.watch(path)
-    setEdit(edit)
-    return release
+    const watched = edits.watch(path)
+    // oxlint-disable-next-line react/set-state-in-effect -- The reader starts with this effect, so there is nothing to draw before.
+    setEdit(watched.edit)
+    return watched.release
   }, [edits, path])
   return (
     <div className="change">

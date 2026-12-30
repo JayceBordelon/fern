@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
-import { grow, waits, way } from "@app/lib/tree"
-import type { AgentState } from "@app/lib/words"
+import { grow, waits, way } from "../src/lib/tree"
+import type { AgentState } from "../src/lib/words"
 
 const member = (key: string, state: AgentState, { parent = "lead", after = [] as string[] } = {}) => ({ key, state, parent, after })
 

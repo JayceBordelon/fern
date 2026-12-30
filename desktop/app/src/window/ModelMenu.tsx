@@ -18,7 +18,7 @@ export function ModelMenu({ open, onOpenChange }: { open: boolean; onOpenChange:
         <Menu.Positioner side="top" align="end" sideOffset={8} className="above">
           <Menu.Popup className="popup menu">
             {clients.map((client) => (
-              <Choices key={client} label={clientName(client, product)} value={model} options={models.filter(({ harness }) => harness === client).map(({ id, name }) => ({ value: id, label: name }))} onChange={(id) => void session.setModel(id)} />
+              <Choices key={client} label={clientName(client, product)} value={model} options={models.filter(({ harness }) => harness === client).map((one) => ({ value: one.id, label: one.name }))} onChange={(id) => void session.setModel(id)} />
             ))}
             {chosen && <>
               <Menu.Separator className="menu-line" />

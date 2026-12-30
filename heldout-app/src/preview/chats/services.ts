@@ -1,6 +1,6 @@
 // A chat with twelve agents. Ten of them do the same work for one service each, and two were started by others.
-import { Job } from "../job"
-import type { Playback } from "../playback"
+import type { Chat } from "../host"
+import type { Job } from "../job"
 import { Crew, type Task } from "./crew"
 
 const request = "Move all our services from Node 20 to Node 24. None of them may go down for it."
@@ -68,8 +68,7 @@ const helpers: Task[] = [
   },
 ]
 
-export function services(playback: Playback) {
-  const job = new Job("many", { title: "Move every service to Node 24", project: "platform" }, playback, 30)
+function play(job: Job) {
   let answer = "", times = ""
   const delivery = task({
     key: "delivery", title: "Delivery", tests: 152, start: 1.6, slow: 2.2,
@@ -113,6 +112,7 @@ All 32 checks and all 1,646 tests pass.`)
     yield* job.say(split)
     crew.start()
   })
-  playback.jump(25_000)
-  return job.chat
+  return { more: 25_000 }
 }
+
+export const services: Chat = { id: "many", project: "platform", request, play }

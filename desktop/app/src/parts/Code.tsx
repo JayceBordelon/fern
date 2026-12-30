@@ -10,7 +10,7 @@ export function Code({ lines }: { lines: readonly Line[] }) {
   const parts = []
   for (let from = 0; from < lines.length; from += chunk) {
     const to = Math.min(lines.length, from + chunk)
-    parts.push(<Lines key={from} lines={lines} from={from} to={to} last={lines[to - 1]!} more={to < lines.length} />)
+    parts.push(<Lines key={from} lines={lines} from={from} to={to} last={lines[to - 1]} more={to < lines.length} />)
   }
   return <code>{parts}</code>
 }
@@ -20,7 +20,7 @@ interface Part {
   from: number
   to: number
   // Lines change only from the end, so the last one tells for all of them.
-  last: Line
+  last: Line | undefined
   more: boolean
 }
 

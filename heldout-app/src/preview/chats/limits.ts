@@ -1,6 +1,6 @@
 // A chat whose job is finished. One of its agents only came up later.
-import { Job } from "../job"
-import type { Playback } from "../playback"
+import type { Chat } from "../host"
+import type { Job } from "../job"
 import { Crew } from "./crew"
 
 const request = "Add rate limits per API key. 100 requests a minute by default, and we want to change it for single keys."
@@ -15,8 +15,7 @@ const done = `Every API key now has a limit of 100 requests a minute, and suppor
 
 All 9 checks and all 271 tests pass.`
 
-export function limits(playback: Playback) {
-  const job = new Job("finished", { title: "Rate limits per API key", project: "payments-api" }, playback, 30)
+function play(job: Job) {
   const crew = new Crew(job, [
     {
       key: "limiter", title: "Limiter",
@@ -56,7 +55,7 @@ export function limits(playback: Playback) {
     yield* job.say(split)
     crew.start()
   })
-  playback.seek(() => job.chat.head.get().state === "finished")
-  job.chat.head.patch({ ended: "Yesterday" })
-  return job.chat
+  return { until: () => job.finished.get() }
 }
+
+export const limits: Chat = { id: "finished", project: "payments-api", request, play }
