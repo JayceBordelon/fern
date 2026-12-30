@@ -31,13 +31,13 @@ const is = (state: State, ...who: readonly Agent[]) => who.every((agent) => agen
 function play(job: Job) {
   const { stage } = job
   const all = {
-    schema: new Agent("schema", "Schema"),
+    schema: new Agent("schema", "Schema", "", [], "claude-sonnet-5-6"),
     claim: new Agent("claim", "Claim loop", "", ["schema"]),
-    retries: new Agent("retries", "Retries", "", ["schema"]),
-    backfill: new Agent("backfill", "Backfill", "", ["schema"]),
-    flag: new Agent("flag", "Feature flag", "", ["claim", "retries", "backfill"]),
+    retries: new Agent("retries", "Retries", "", ["schema"], "gpt-6.3-astra"),
+    backfill: new Agent("backfill", "Backfill", "", ["schema"], "gemini-4-neon"),
+    flag: new Agent("flag", "Feature flag", "", ["claim", "retries", "backfill"], "claude-sonnet-5-6"),
   }
-  const load = new Agent("load", "Load test", "claim")
+  const load = new Agent("load", "Load test", "claim", [], "gpt-6-luna")
   // Until the user answers, what the Orchestrator suggests.
   let answer: Pick = "run"
 

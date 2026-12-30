@@ -6,6 +6,8 @@ import type { Script } from "../stage"
 export interface Task {
   key: string
   title: string
+  // Opus 5.6 if none is named.
+  model?: string
   // The agent that started it, if that was not the Orchestrator. It reports to that agent.
   parent?: string
   // After its steps it starts another agent, waits for the result and goes on with more steps.
@@ -33,7 +35,7 @@ export class Crew {
 
   // `end` is what the Orchestrator says once everything is accepted.
   constructor(private readonly job: Job, private readonly tasks: readonly Task[], private readonly end: () => string) {
-    this.agents = new Map(tasks.map(({ key, title, parent, after }) => [key, new Agent(key, title, parent, after)]))
+    this.agents = new Map(tasks.map(({ key, title, parent, after, model }) => [key, new Agent(key, title, parent, after, model)]))
   }
 
   // Shows the agents and starts whoever does not have to wait.

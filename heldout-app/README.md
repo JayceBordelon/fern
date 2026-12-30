@@ -34,6 +34,7 @@ Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`,
 | `#/welcome` | The first start, before anybody has signed in |
 | `#/settings`, `#/personalization`, `#/history`, `#/connections` | The screens in the place of the chat |
 | `#/viewer`, `#/output` | A file or the changes of the agents, and what a command printed |
+| `#/agents` | Agents on different models, with a wide and a narrow panel |
 | `#/waiting` | Messages that wait above the message box, also while nobody is signed in |
 
 - Search lists the other chats as earlier ones, to read.

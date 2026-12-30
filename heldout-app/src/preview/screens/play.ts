@@ -16,7 +16,7 @@ export function sceneAt({ chat, state }: Address): Scene | undefined {
 // The running job goes on behind a screen. Behind a scripted reply or waiting messages, there is a chat that stands still.
 export function start(address: Address, appearance: Store<Appearance>): { session: Session; scene: Scene | undefined } {
   const scene = sceneAt(address), { first, busy, waiting } = scene?.options ?? {}
-  const chat = !scene ? address.chat : first ? "new" : busy || waiting ? "plain" : "run"
+  const chat = !scene ? address.chat : scene.chat ?? (first ? "new" : busy || waiting ? "plain" : "run")
   return { scene, session: begin({ ...address, chat }, appearance, prepare(scene?.options)) }
 }
 

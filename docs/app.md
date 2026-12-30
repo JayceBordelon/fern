@@ -110,7 +110,7 @@ Heldout shows the choices each client offers. A one-time decision ends with that
 
 ## Agents
 
-- While agents work, a panel on the left shows each one with its task, its state, what it does right now and whom it waits for. It is there to be watched, and nothing in it opens. A window narrower than 832 px has one line for all of them instead.
+- While agents work, a panel on the left shows each one with its task, its model, its state, what it does right now and whom it waits for. The first line has the model of the Orchestrator. A queued task shows the model that was chosen for it, and one of Claude's own subagents shows a model only if the client reports it. The panel is there to be watched, and nothing in it opens. A window narrower than 832 px has one line for all of them instead.
 - Whoever started an agent stands above it. A message between agents shows on its way from the sender to the recipient.
 - Claude's own subagents appear once they report starting. One cut off when its agent ends shows as stopped.
 - When the last one is done, the panel leaves, and a line in the chat names them. A failed agent stays in the panel as long as others still work.

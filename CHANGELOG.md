@@ -5,6 +5,7 @@ Every release of Heldout, newest first. The format follows Keep a Changelog, and
 ## [Unreleased]
 
 - **Agents** also start in a repository that has a branch named `heldout`. Their own branches are then under `heldout-agents/`.
+- **Models:** the panel beside the chat shows which model the Orchestrator and each agent run on.
 
 ## [1.0.0] - 2026-12-29
 

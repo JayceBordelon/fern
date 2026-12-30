@@ -21,7 +21,7 @@ export interface Chat {
 }
 
 const model = (id: string, name: string, harness: Model["harness"]): Model => ({ id, name, harness, efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" })
-const models = [model("claude-opus-5-6", "Opus 5.6", "claude"), model("claude-sonnet-5-6", "Sonnet 5.6", "claude"), model("gpt-6.3-astra", "Astra 6.3", "codex"), model("gpt-6-luna", "Luna 6", "codex")]
+const models = [model("claude-opus-5-6", "Opus 5.6", "claude"), model("claude-sonnet-5-6", "Sonnet 5.6", "claude"), model("gpt-6.3-astra", "Astra 6.3", "codex"), model("gpt-6-luna", "Luna 6", "codex"), model("gemini-4-neon", "Neon", "agy")]
 const day = 86_400_000
 
 // The earlier chats in Search. Whoever opens one gets what its script said until then.

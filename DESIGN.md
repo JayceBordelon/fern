@@ -16,7 +16,7 @@ One dark surface like a terminal, divided by space and thin square lines. No gra
 
 ## Agents
 
-Agents stand in a tree, and so do the tasks in the diagrams. Each has a line with its sign, its name and the word for its state. The line below says what it runs right now.
+Agents stand in a tree, and so do the tasks in the diagrams. Each has a line with its sign, its name, its model and the word for its state. In a narrow panel the name is cut first. The line below says what it runs right now.
 
 | State | Sign | Word |
 |---|---|---|

@@ -8,6 +8,7 @@ interface More {
   parent?: string
   after?: string[]
   now?: string
+  model?: string
 }
 
 const states: Partial<Record<AgentState, string>> = { queued: "queued", failed: "failed", finished: "done" }
@@ -16,16 +17,16 @@ const states: Partial<Record<AgentState, string>> = { queued: "queued", failed: 
 async function open() {
   const page = await show("first"), { daemon, bridge, wait } = page, made: string[] = []
   daemon.begin({ id: "t", text: "Do it" })
-  const change = (title: string, state: AgentState, { parent, after = [], now }: More = {}) => {
+  const change = (title: string, state: AgentState, { parent, after = [], now, model }: More = {}) => {
     const key = title.toLowerCase(), known = made.includes(key), by = parent ? "w" + (made.indexOf(parent.toLowerCase()) + 1) : "lead"
     if (!known) made.push(key)
     const id = state === "queued" ? null : "w" + (made.indexOf(key) + 1)
     daemon.row("task", {
-      task_id: key, title, state: states[state] ?? "in_progress", position: made.indexOf(key), claimed_by: id, after, created_by: by, parent_task_id: parent?.toLowerCase() ?? null,
+      task_id: key, title, state: states[state] ?? "in_progress", position: made.indexOf(key), claimed_by: id, after, created_by: by, parent_task_id: parent?.toLowerCase() ?? null, model,
       ...state === "returned" && { rubric: { state: "open", passed: 0, total: 1, criteria: [{ id: "c1", text: "It works", result: "fail" }], returns: [{ agent: id, failed: [{ id: "c1" }] }], changes: [] } },
     })
     if (!id) return
-    daemon.row("agent", { agent_id: id, task_id: key, parent_id: by, role: "implementer", title })
+    daemon.row("agent", { agent_id: id, task_id: key, parent_id: by, role: "implementer", title, model })
     daemon.row("event", { agent_id: id, kind: "agent_start", seq: ++daemon.seq, ts_ms: Date.now() })
     if (now) daemon.row("milestone", { agent_id: id, done: 1, total: 4, label: now })
     if (state === "asks") bridge.emit("live-msg", { run: daemon.run, replay: false, msg: { seq: ++daemon.seq, run: daemon.run, from: id, to: "lead", kind: "question", text: "Go on?", re: null, referred: true, ts_ms: Date.now() } })
@@ -52,6 +53,28 @@ test("Every agent has a row with its state in words, below whoever started it", 
   expect(texts(".agents li > .unseen")).toEqual(["Alpha: Needs you", "Helper: Queued", "Beta: Sent back, Reading what is missing"])
   expect(all(".agent, .agents svg, .letters").filter((node) => node.getAttribute("aria-hidden") !== "true")).toEqual([])
   expect(all(".agents ul").map((list) => ["role", "aria-label"].map((name) => list.getAttribute(name)))).toEqual([["list", "Agents"], ["list", "Agents of Alpha"]])
+})
+
+test("Every row has the short name of its model, also in the sentence for a screen reader", async () => {
+  const { change, settle, texts, all, daemon } = await open()
+  change("Alpha", "working", { now: "Writing claim.ts", model: "gpt-6.3-astra" })
+  change("Beta", "queued", { model: "agy:claude-opus-5-5", after: ["alpha"] })
+  // A subagent of Claude Code has no task. One says which model it runs on, and the other does not.
+  for (const [id, model] of [["a1", "claude-haiku-5-5"], ["a2", undefined]]) {
+    daemon.row("agent", { agent_id: id, parent_id: "w1", title: "Helper " + id, model })
+    daemon.row("event", { agent_id: id, kind: "agent_start", seq: ++daemon.seq, ts_ms: Date.now() })
+  }
+  await settle()
+  expect(texts(".agents-lead")).toEqual(["Orchestrator, Opus 5.6"])
+  expect(texts(".agent-model")).toEqual(["Astra 6.3", "Haiku 5.5", "", "Opus 5.5"])
+  expect(texts(".agents li > .unseen")).toEqual([
+    "Alpha, Astra 6.3: Working, Writing claim.ts", "Helper a1, Haiku 5.5: Working, Working", "Helper a2: Working, Working", "Beta, Opus 5.5: Queued, waits for Alpha",
+  ])
+  // Only the name gives way in a narrow panel.
+  expect(all(".agent > .cut").map(({ className }) => className)).toEqual(Array(4).fill("agent-name cut"))
+  daemon.emit("session-event", { type: "route", model: "gpt-6-luna", effort: "high", driver: "codex", workspace: daemon.workspace })
+  await settle()
+  expect(texts(".agents-lead")).toEqual(["Orchestrator, Luna 6"])
 })
 
 test("Agents are there to be watched: nothing in the panel takes a click or the focus", async () => {

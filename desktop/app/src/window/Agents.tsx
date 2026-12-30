@@ -5,7 +5,7 @@ import type { Readable } from "../state/store"
 import { useStore } from "../state/use"
 import { awaited, cell, grow, line, prints, waits, way, type Branch, type Spot, type Wait } from "../lib/tree"
 import { agentWords, count, stuck, tally } from "../lib/words"
-import { useLines } from "../parts/hooks"
+import { useLines, useValue } from "../parts/hooks"
 import { Printed, Sign } from "../parts/Sign"
 import { lead, type Member } from "../state/agents"
 import { useApp } from "./app"
@@ -15,6 +15,7 @@ import "./agents.css"
 // takes a click or the focus. Only the panel does, while there is more in it than it shows.
 export const Agents = memo(function Agents() {
   const app = useApp(), { agents } = app, members = useStore(agents.running), panel = useRef<HTMLElement>(null), [first, end] = useLines(panel, line)
+  const model = useValue(agents.outline, (outline) => outline?.nodes.get(lead)?.runs ?? "")
   const { branches, spots, lines } = grow(lead, members), waiting = waits(members, spots), room = Math.max(0, ...waiting.map(({ place }) => place + 1))
   // The Orchestrator has the first line, and after the last one there is an empty one.
   const scrolls = lines + 2 > end - first, at = ({ key }: Member) => (spots.get(key)?.above ?? 0) + 1
@@ -31,7 +32,7 @@ export const Agents = memo(function Agents() {
     <aside className="agents" aria-label="Agents" ref={panel} tabIndex={scrolls ? 0 : -1}>
       {first > 0 && <More side="above" members={members.filter((member) => at(member) <= first)} />}
       <div className="agents-tree" style={{ "--room": room }}>
-        <p className="strong">Orchestrator</p>
+        <p className="agents-lead"><span className="strong">Orchestrator</span>{model && <><span className="unseen">, </span><span className="quiet">{model}</span></>}</p>
         <ul role="list" className="branches" aria-label="Agents">{branches.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}</ul>
         <svg className="agents-waits" aria-hidden>{waiting.map((wait) => <Waits key={wait.key} wait={wait} room={room} />)}</svg>
         <Letters spots={spots} flights={agents.flights} />
@@ -43,16 +44,16 @@ export const Agents = memo(function Agents() {
 
 // A screen reader gets one sentence for each agent, as a single text, and nothing of the drawing.
 function Twig({ branch: { member, lines, below }, members }: { branch: Branch<Member>; members: readonly Member[] }) {
-  const { title, state, now, share } = member, node = useRef<HTMLDivElement>(null), after = awaited(member, members)
+  const { title, model, state, now, share } = member, node = useRef<HTMLDivElement>(null), after = awaited(member, members)
   const does = prints(state) ? ", " + now : "", needs = after.length ? ", waits for " + after.map((other) => other.title).join(", ") : ""
   useEffect(() => {
     if (stuck(state)) node.current?.scrollIntoView({ block: "nearest" })
   }, [state])
   return (
     <li>
-      <span className="unseen">{`${title}: ${agentWords[state]}${does}${needs}`}</span>
+      <span className="unseen">{`${title}${model && ", " + model}: ${agentWords[state]}${does}${needs}`}</span>
       <div className="agent" data-state={state} style={{ "--lines": lines }} ref={node} aria-hidden>
-        <Sign state={state} share={share} /><span className="agent-name cut">{title}</span><span className="state" data-state={state}>{agentWords[state].toLowerCase()}</span>
+        <Sign state={state} share={share} /><span className="agent-name cut">{title}</span><span className="agent-model">{model}</span><span className="state" data-state={state}>{agentWords[state].toLowerCase()}</span>
         {prints(state) && <Printed text={now} />}
       </div>
       {below.length > 0 && <ul role="list" className="branches" aria-label={"Agents of " + title}>{below.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}</ul>}

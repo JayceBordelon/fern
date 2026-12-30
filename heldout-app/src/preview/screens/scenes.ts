@@ -11,6 +11,10 @@ export interface Scene {
   state: string
   label: string
   options?: Options
+  // The chat behind it, if that is not the running job or one that stands still.
+  chat?: string
+  // How wide the window is, for a state that depends on it.
+  width?: number
   // Opens it, and whatever has to happen before the state is there.
   play?: (session: Session) => void
   // The buttons to press after that.
@@ -73,6 +77,12 @@ const three: Waits["items"] = [step, { id: "f2", text: "The dashboard looks like
 const waiting = (state: string, label: string, hold: string, items: Waits["items"], options?: Options, ...clicks: readonly string[]): Scene =>
   ({ state, label, options: { waiting: { hold, items }, ...options }, clicks })
 
+// The panel is at its narrowest in the second one, and one line stands in its place in the third.
+const agents: readonly Scene[] = [
+  { state: "", label: "On different models", chat: "many" }, { state: "narrow", label: "In a narrow window", chat: "many", width: 860 },
+  { state: "line", label: "Without room for the panel", chat: "many", width: 640 },
+]
+
 export const places: readonly { screen: string; label: string; scenes: readonly Scene[] }[] = [
   { screen: "welcome", label: "First start", scenes: [
     welcome("", "Nobody is signed in", soon), welcome("waiting", "Waits for the browser", nobody, google), welcome("cancelled", "Cancelled", nobody, google, "Cancel"),
@@ -102,6 +112,7 @@ export const places: readonly { screen: string; label: string; scenes: readonly 
     connections("", "Usual"),
     connections("checking", "Checking", { answers: { client_status: never, discover_connections: never } }), trouble("signed-out", "Signed out"), trouble("missing", "Not installed"), trouble("failed", "No answer"), trouble("used-up", "Limit used up"),
   ] },
+  { screen: "agents", label: "Agents and their models", scenes: agents },
   { screen: "waiting", label: "Waiting messages", scenes: [
     waiting("", "Paused, nobody was signed in", "signed_out", [step]), waiting("signed-out", "Nobody is signed in", "signed_out", [step], { signedOut: soon }), waiting("signing-in", "Signing in", "signed_out", [step], { signedOut: nobody }, google),
     waiting("queued", "Three behind a reply", "busy", three), waiting("stopped", "Paused after Stop", "stopped", three), waiting("edit", "Edit one", "busy", three, {}, "Edit follow-up 1"),
