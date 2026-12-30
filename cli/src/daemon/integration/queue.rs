@@ -2607,6 +2607,8 @@ isolated_test!(signed_out_starts_nothing_but_lets_work_finish, async {
     }
     go("w1");
     until(&app, "r", "t1", "state", "done").await;
+    // The end of w1 holds this lock until its slot is free.
+    drop(app.workers.changes.lock().await);
     let follow_up = json!({"worker":"w1","message":"Go on."});
     let error = lead(&app, "r", "worker_send", follow_up).await.unwrap_err();
     assert_eq!(error.to_string(), crate::account::NEEDED);
