@@ -466,6 +466,8 @@ export interface Document {
 
 export interface MemorySource {
   kind: string
+  // The client and model that saved it, when kind is model.
+  author?: string
   at: number
   edited?: number
 }
@@ -484,6 +486,8 @@ export interface Note {
   always?: boolean
   helpful?: boolean | null
   source: MemorySource
+  // The state of its file, which an edit names. Lists and changed notes have it.
+  version?: string
   for?: Quote[]
   against?: Quote[]
   conflicts?: { text: string; scope?: "workspace" | "everywhere" }[]
@@ -495,11 +499,20 @@ export interface Suggestion extends Omit<Note, "source"> {
   days: number
 }
 
+export interface UnusedFile {
+  file: string
+  reason: string
+}
+
 export interface MemoryList {
   recall: boolean
   learning: boolean
+  // Whether the Orchestrator may save notes.
+  saves: boolean
   items?: Note[]
   suggestions?: Suggestion[]
+  // Files in the folder of the notes that are not used.
+  unreadable?: UnusedFile[]
 }
 
 export interface RecalledNote {
@@ -523,6 +536,10 @@ export interface MemoryChange {
   refused?: { message: string }
   conflicts?: { text: string; scope: "workspace" | "everywhere" }[]
   item?: Note
+  // The note as it is now, if it changed after an edit began. Nothing was saved.
+  changed?: Note
+  // The files that a reset left, because they cannot be used.
+  kept?: UnusedFile[]
 }
 
 export interface Impact {
@@ -543,10 +560,10 @@ export type MemoryBody =
   | { op: "impact" }
   | { op: "impact_record"; outcome: string; tokens: number }
   | { op: "feedback"; id: string; kind: "helpful" | "unhelpful" | "none" }
-  | { op: "save"; id?: string; text?: string; scope?: string; always?: boolean; enabled?: boolean; resolve?: string }
+  | { op: "save"; id?: string; version?: string; text?: string; scope?: string; always?: boolean; enabled?: boolean; resolve?: string }
   | { op: "forget" | "reject"; id: string }
   | { op: "confirm"; id: string; resolve?: string }
-  | { op: "settings"; recall?: boolean; learning?: boolean }
+  | { op: "settings"; recall?: boolean; learning?: boolean; saves?: boolean }
   | { op: "reset"; scope: "corrections" | "workspace" | "all" }
 
 export interface LedgerRow {
@@ -567,7 +584,7 @@ export type LedgerBody =
   | { op: "delete" }
 
 export type SessionBody =
-  | { op: "send"; id: string; text: string; wire?: string; images?: string[]; now?: boolean }
+  | { op: "send"; id: string; text: string; wire?: string; offered?: boolean; images?: string[]; now?: boolean }
   | { op: "command"; id: string; text: string }
   | { op: "stop" | "resume" | "replace" | "restart" }
   | { op: "stop_command"; id?: string }

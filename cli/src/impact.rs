@@ -119,7 +119,7 @@ mod tests {
         let note = json!({"outcome":"used","tokens":21,"text":"DO_NOT_STORE"});
         assert_eq!(record(&db, &note, "a", now)?["recorded"], false);
         assert_eq!(report(&db, None, now)?, json!({"learning":false}));
-        db.execute("INSERT INTO memory_settings VALUES ('local',1,1)", [])?;
+        db.execute("INSERT INTO memory_settings VALUES ('local',1,1,1)", [])?;
         record(&db, &note, "a", now)?;
         record(&db, &json!({"outcome":"skip"}), "b", now)?;
         record(&db, &note, "b", now - 7 * MS)?;

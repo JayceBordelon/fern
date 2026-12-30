@@ -1,12 +1,12 @@
 //! Everyday situations with a known right answer, for scoring a ranker or a change to the learning rules.
-//! Each case runs offline on its own in-memory database with a fixed clock, so the same code always gives
+//! Each case runs offline on its own database and folder with a fixed clock, so the same code always gives
 //! the same report. Reports name failures only.
 //!
 //! See them with `cargo test memory::evaluation -- --nocapture`.
 use super::{
     Note, apply_at, init,
     recall::{Lexical, Match, Ranker},
-    tests::{DAY, HERE, OTHER},
+    tests::{DAY, HERE, Names, OTHER, project},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
@@ -69,18 +69,21 @@ fn run(arm: &Arm<'_>) -> Result<Report> {
 fn replay(case: &Case, arm: &Arm<'_>) -> Result<(Vec<String>, Vec<String>)> {
     let mut conn = Connection::open_in_memory()?;
     init(&conn)?;
+    let home = tempfile::tempdir()?;
+    let mut names = Names::default();
     let mut now = 1_798_000_000_000;
     let mut send = |request: &Value| -> Result<Value> {
         now += if request["later"] == true { DAY } else { 1000 };
-        let mut request = request.clone();
+        let mut request = names.full(request.clone());
         request["profile_id"] = "local".into();
-        request["workspace_id"] = if request["in"] == "other" {
-            OTHER
-        } else {
-            HERE
-        }
-        .into();
-        let reply = apply_at(&mut conn, &request, now, arm.ranker)?;
+        let workspace = match request["in"] == "other" {
+            true => OTHER,
+            false => HERE,
+        };
+        request["workspace_id"] = workspace.into();
+        let project = project(workspace);
+        let reply = apply_at(&mut conn, home.path(), &project, &request, now, arm.ranker)?;
+        let reply = names.short(&reply);
         // A refused event would leave the case testing something else.
         ensure!(reply["refused"].is_null(), "{request} was refused");
         ensure!(reply["conflicts"].is_null(), "{request} needs a choice");

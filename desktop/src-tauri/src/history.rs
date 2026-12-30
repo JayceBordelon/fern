@@ -46,6 +46,10 @@ pub async fn local_data(
     ) {
         return Err("Unsupported local operation.".into());
     }
+    if area == "memory" {
+        // The notes of a repository also count in its worktrees, which only the folder tells.
+        body["folder"] = workspace.to_str().into();
+    }
     scoped(workspace, &mut body)?;
     if !fern::local::ready().await && !ensure_service(&find()?).await? {
         return Err("Wait for agents to finish before updating the Fern engine.".into());
@@ -56,6 +60,17 @@ pub async fn local_data(
     fern::local::request(&area, body)
         .await
         .map_err(|_| UNAVAILABLE.into())
+}
+
+/// Shows the files of the notes, also when there is none yet.
+#[tauri::command]
+pub async fn open_notes() -> Result<(), String> {
+    let folder = tokio::task::spawn_blocking(fern::notes_folder).await;
+    let folder = folder
+        .ok()
+        .and_then(Result::ok)
+        .ok_or("Could not open the folder with the notes.")?;
+    crate::chat::reference::reveal(folder, true).await
 }
 
 async fn export(body: Value) -> Result<Value, String> {

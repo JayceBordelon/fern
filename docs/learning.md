@@ -13,8 +13,8 @@ Heldout records how each task went and keeps the preferences you save. The Orche
 ## Limits
 
 - Learning from corrections is off until you turn it on. The rest is on by default.
-- Nothing you say becomes a note until you save it.
-- Notes, corrections and ratings stay on your computer. A note you tick goes to your model provider with that message.
+- What you say becomes a note only when you save it or the Orchestrator does, which the chat then tells you.
+- Notes, corrections and ratings are stored only on your computer. A note that is used goes to your model provider with the message.
 - Results of tasks stay on your computer too, each in its own project.
 - Nothing is pooled between users, and no failure report leaves your computer.
 
@@ -54,12 +54,51 @@ Heldout keeps one record for each agent that worked on a task: its kind, prompt,
 
 ### Saved notes
 
-- **Trigger:** you add one under **Settings > Personalization**, or save a suggestion.
-- **Changes:** as you type, Heldout offers up to three matching notes, about 300 tokens. Only the ones you tick are sent. A note that goes against your message isn't offered, and agents get none. Editing a waiting message drops its notes.
-- **Stored:** on your computer, for one workspace or all of them.
-- **Default:** **Recall notes as I write** is on. There are no notes until you save one.
+All models share the notes, whichever client you chat with.
+
+- **Trigger:** you add one under **Settings > Personalization**, save a suggestion or write a [file](#notes-are-files). The Orchestrator can save one too.
+- **Changes:** notes reach a model in three ways, and then its provider gets them.
+  - As you type, Heldout offers up to three that match, about 300 tokens. Only the ones you tick are sent. Editing a waiting message drops its notes.
+  - If it had none to offer while you typed, for example because you sent at once, the first message of a chat takes the matching ones along. The limit counts everything that is added. They are marked as notes and not as your instructions, and a line in the chat names them. In a terminal, only notes for any message go along.
+  - The Orchestrator and its agents can search them.
+- A note that goes against your message isn't offered.
+- **Stored:** on your computer, for one project or all of them. A project is the same as for [results of tasks](#results-of-tasks).
+- **Default:** **Recall notes** is on. Turning it off stops all three ways.
 - **See it:** **Personalization**, and the receipt under a message that used notes.
-- **Undo it:** pause, edit or delete the note, or turn recall off. A provider keeps what it already received.
+- **Undo it:** pause, edit or delete the note. A provider keeps what it already received.
+
+### Notes the Orchestrator saves
+
+- **Trigger:** it learned something that later chats need and the project does not say.
+- **Changes:** the note counts at once and names the client and model that wrote it. A line in the chat says what was saved. In a terminal, the Orchestrator is asked to tell you.
+- It cannot change your notes or save one that goes against them, and it deletes only notes that an Orchestrator saved.
+- Agents can search, and Heldout gives them no tool to save, so a web page that an agent reads cannot write a note that way. An agent with full access can write any file of yours, these too.
+- **Default:** on.
+- **Undo it:** edit, pause or delete the note, or turn off **Let the Orchestrator save notes**, which also keeps it from deleting any. A note you reword is yours.
+
+### Notes are files
+
+Each note is a Markdown file in the [notes folder](config.md#where-things-live), and the files are the only record. **Open the folder** in Personalization shows them.
+
+```markdown
+---
+id: n1798000060000
+created: 2026-12-23T04:27:40Z
+updated: 2026-12-23T04:27:40Z
+author: user
+always: false
+enabled: true
+helpful: null
+---
+
+Use pnpm instead of npm.
+```
+
+- Read, edit, copy or delete them with any tool, or put the folder into Git. Changes count at once. If a note changed while you edited it in Personalization, Heldout shows what it says now and asks before it saves yours.
+- A file without the part between the lines counts as your note.
+- No note can grant a permission or skip an approval, and none may hold a password or a key. That also goes for files you write yourself.
+- Such a file isn't used, and neither is one that Heldout can't read, a link, one over about 300 tokens or more than 100 in one place. It stays as it is. Personalization and `fern memory list` name it with the reason.
+- **After an update from 1.1.0,** each note in `fern.db` becomes a file once, those of every account included. The old rows stay as a backup that nothing reads. **Reset** deletes them too, deleting a single note does not. It leaves files that Heldout can't use, and says how many and why.
 
 ### Suggestions from your corrections
 
@@ -73,8 +112,8 @@ Heldout keeps one record for each agent that worked on a task: its kind, prompt,
 ### Ratings
 
 - **Trigger:** you mark a sent note **Helpful** or **Not helpful**.
-- **Changes:** helpful notes rank higher. A poor rating hides the note in that workspace.
-- **Stored:** on your computer.
+- **Changes:** helpful notes rank higher. A poor rating hides the note.
+- **Stored:** in the file of the note.
 - **Default:** nothing is rated until you rate it.
 - **See it:** on the note under **Personalization**.
 - **Undo it:** **Clear rating**, or edit the note.

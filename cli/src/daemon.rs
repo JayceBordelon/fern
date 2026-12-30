@@ -49,6 +49,7 @@ mod relay;
 pub(crate) use relay::Connection;
 mod files;
 pub(crate) mod folders;
+pub(crate) mod notes;
 mod signals;
 mod task_list;
 use crate::{store::tasks::Task, tasks::LEAD};
@@ -690,7 +691,11 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             }
             let mut init = json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}});
             if agent.is_none() {
-                init["instructions"] = instructions().into();
+                let notes = match run {
+                    Some(run) if !desktop => app.standing_notes(run).await,
+                    _ => String::new(),
+                };
+                init["instructions"] = (instructions() + &notes).into();
             }
             init
         }
@@ -896,7 +901,13 @@ async fn call(
             .await
             .map(Value::String);
     }
+    if name == "note_search" {
+        return app.note_call(run, name, args).await;
+    }
     ensure!(agent.is_none(), "Only the Orchestrator can use {name}.");
+    if matches!(name, "note_save" | "note_delete") {
+        return app.note_call(run, name, args).await;
+    }
     if name == "rubric_guide" {
         let tallies = app.tally(run, false).await;
         return crate::rubric::guide(args, &tallies).map(Value::String);
@@ -1090,7 +1101,13 @@ fn leave_start() -> Result<()> {
         }
     }
     // Relative folders were meant from there.
-    for name in ["FERN_HOME", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+    for name in [
+        "FERN_HOME",
+        "FERN_MEMORY",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+    ] {
         if let Some(dir) = std::env::var_os(name).filter(|dir| !dir.is_empty()) {
             // SAFETY: as above.
             unsafe { std::env::set_var(name, std::path::absolute(dir)?) };
@@ -1113,7 +1130,7 @@ pub async fn run() -> Result<()> {
         crate::transport::clear_stopped();
         let api = crate::local::listen_api(&home)?;
         let local = crate::local::listen(&home)?;
-        let opened = Store::open_or_replace(&home.join("fern.db")).await?;
+        let opened = Store::open_or_replace(&home.join("fern.db"), crate::memory_dir()).await?;
         anyhow::Ok((lock, api, local, opened))
     };
     let (windows, files) = tokio::join!(windows, files);
@@ -1133,6 +1150,11 @@ pub async fn run() -> Result<()> {
     let result = async {
         let restore = async {
             let _restoring = restoring;
+            if let Err(error) = app.store.move_notes().await {
+                eprintln!(
+                    "fern: some notes are not files yet, the next start tries again: {error:#}"
+                );
+            }
             app.initialize_workers().await
         };
         let browser = Router::new()
@@ -1469,6 +1491,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_orchestrator_saves_notes_and_an_agent_only_finds_them() {
+        let app = fixture().await;
+        let project = tempfile::tempdir().unwrap();
+        let _lead = app.connect_lead("r", false, 1).unwrap();
+        app.watch_lead("r", project.path().to_str().unwrap(), false)
+            .await;
+        let ask = async |agent, name, args| {
+            let reply = call(&app, Some("r"), agent, name, &args).await;
+            reply.map_err(|error| error.to_string())
+        };
+        let text = "The tests need Node 24.";
+        let note = json!({"text":text});
+        let refused = ask(Some("w1"), "note_save", note.clone()).await;
+        assert_eq!(
+            refused,
+            Err("Only the Orchestrator can use note_save.".into())
+        );
+        let query = json!({"query":"Which node runs the tests?"});
+        let found = ask(Some("w1"), "note_search", query.clone()).await.unwrap();
+        assert_eq!(found, json!({"notes":[]}));
+
+        let saved = ask(None, "note_save", note).await.unwrap();
+        // Nobody but the model can tell the user in a terminal.
+        assert!(saved["next"].is_string());
+        let row = &saved["saved"];
+        assert_eq!(
+            (&row["text"], &row["author"]),
+            (&json!(text), &json!("Orchestrator"))
+        );
+        let found = ask(Some("w1"), "note_search", query.clone()).await.unwrap();
+        assert_eq!(found, json!({"notes":[row]}));
+        let id = json!({"id":row["id"]});
+        assert!(ask(Some("w1"), "note_delete", id.clone()).await.is_err());
+        ask(None, "note_delete", id).await.unwrap();
+        let found = ask(None, "note_search", query).await.unwrap();
+        assert_eq!(found, json!({"notes":[]}));
+
+        // A client in a terminal gets the notes for every message with its instructions.
+        assert_eq!(app.standing_notes("r").await, "");
+        let always = json!({"op":"save","text":"Reply in Spanish.","always":true});
+        app.notes("r", always).await.unwrap();
+        assert!(
+            app.standing_notes("r")
+                .await
+                .contains("\n- Reply in Spanish.\n</fern>")
+        );
+    }
+
+    #[tokio::test]
     async fn replay_boundary_and_worker_scoping() {
         let app = fixture().await;
         let rows: Vec<Value> = include_str!("../tests/fixtures/run.jsonl")
@@ -1494,6 +1565,8 @@ mod tests {
             "report_failure",
             "routing_guide",
             "task_list",
+            "note_save",
+            "note_delete",
         ] {
             assert!(
                 call(&app, Some("rfixture"), Some("w1"), tool, &json!({}))

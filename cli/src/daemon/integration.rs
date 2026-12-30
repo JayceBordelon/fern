@@ -584,6 +584,7 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                 [
                     "commit",
                     "milestones",
+                    "note_search",
                     "roles_list",
                     "routing_guide",
                     "say",
@@ -627,6 +628,9 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
             );
             let mut expected = vec![
                 "milestones",
+                "note_delete",
+                "note_save",
+                "note_search",
                 "report_failure",
                 "roles_list",
                 "routing_guide",

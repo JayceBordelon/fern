@@ -676,6 +676,8 @@ export class Session {
     const body: Outgoing = { op: "send", id: crypto.randomUUID(), text }
     if (pictures.length) body.images = pictures
     if (picked?.selected.length) body.wire = text + picked.wire.slice(draft.length)
+    // The user has seen the notes that fit, so the daemon adds none.
+    if (picked) body.offered = true
     // Sent again as it was, a message without an answer keeps its id.
     const same = ({ op, text, wire, images }: Partial<Extract<Outgoing, { op: "send" }>>) => JSON.stringify([op, text, wire, images])
     if (this.doubt?.body.op === "send" && same(this.doubt.body) === same(body)) body.id = this.doubt.body.id

@@ -105,6 +105,7 @@ Only the Orchestrator:
 | `worker_wait` | Collect messages without push delivery |
 | `queue_extend` | Allow 60 more agent starts today, after you agree |
 | `refer_to_user` | Mark an agent's question as waiting on you |
+| `note_save`, `note_delete` | Save a [note](learning.md#notes-the-orchestrator-saves) for later chats with any model, or delete one that an Orchestrator saved |
 | `report_failure` | Record a [failure](learning.md#when-a-task-goes-wrong) with `worker`, `kind`, `explanation` and `blame` |
 | `handoff`, `show` | [Desktop only](messages.md#desktop-integration): propose a connector operation, open something in the viewer |
 
@@ -117,7 +118,7 @@ Only agents:
 | `worker_state` | Report `waiting` with a reason, then `working` |
 | `commit` | Commit changes in its own worktree |
 
-Every agent, the Orchestrator included, has `milestones` (report progress and set the task's title), `roles_list` and `task_done`.
+Every agent, the Orchestrator included, has `milestones` (report progress and set the task's title), `roles_list`, `note_search` (find [saved notes](learning.md#saved-notes)) and `task_done`.
 
 ## Roles
 

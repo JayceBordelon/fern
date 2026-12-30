@@ -84,6 +84,9 @@ pub(crate) struct Waiting {
     /// The message was handed over, and nothing has confirmed it.
     pub sent: bool,
     pub paused: Option<Pause>,
+    /// The window offered notes for this message, so only those that the user checked go along.
+    #[serde(default)]
+    pub offered: bool,
     /// The row of the command, if this is not a message of the user but the result of one.
     #[serde(default)]
     pub command: Option<i64>,
@@ -460,6 +463,7 @@ mod tests {
             images: vec!["data:image/png;base64,AA==".into()],
             sent: false,
             paused: (position == 0).then_some(Pause::Stopped),
+            offered: false,
             command: None,
             replies: Vec::new(),
             results: Vec::new(),

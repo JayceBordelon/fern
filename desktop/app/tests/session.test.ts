@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import sends from "../../../cli/src/session/offered.json"
 import { Command, ToolGroup } from "../src/state/conversation"
 import { fault, openPage, type Page } from "./page"
 
@@ -430,6 +431,21 @@ test("A first message asks for a folder, and none means nothing is sent", async 
   void session.submit()
   await wait()
   expect([daemon.workspace, state().workspace, sent("send").length]).toEqual(["/project", "/project", 1])
+})
+
+// The daemon's test takes the same messages.
+test.each(["checked", "unchecked"] as const)("A message says that its notes were on offer: %s", async (how) => {
+  const { session, type, wait, sent } = await openPage("finished", { before: (_, bridge) => {
+    bridge.answers.local_data = ({ area, body }) => area === "memory" && body.op === "recall" ?
+      { recall: true, tokens: 20, heading: "My saved notes:", items: [{ id: "1", text: sends.note, tokens: 12, why: ["parser"] }] } : {}
+  } })
+  type(sends[how].text)
+  await wait(220)
+  session.recall.check("1", how === "checked")
+  void session.submit()
+  await wait()
+  const { id, ...body } = sent("send")[0]!
+  expect(body).toEqual(sends[how])
 })
 
 test("Saved notes and images leave with the message they were added to", async () => {

@@ -15,7 +15,7 @@ config folder
 └── session.lock            locked while the sign-in changes
 state folder
 ├── fern.db                 conversation, tasks and their results,
-│                           messages, Event log, notes
+│                           messages, Event log, corrections
 ├── fern.db.broken-<n>      a damaged database, moved aside
 ├── daemon.lock             locked by the running daemon
 ├── daemon.log              daemon log
@@ -26,6 +26,10 @@ state folder
 │                           in the chat
 ├── awake                   renewed while a closed Mac is kept awake
 └── ipc/                    private sockets and telemetry key
+notes folder
+├── README.md               what this folder is
+├── global/<note>.md        notes for every project
+└── projects/<project>/     notes of one project, a file each
 workspace
 ├── repos/<owner>/<repo>    checkouts Heldout never prunes
 └── runs/<run>/
@@ -42,7 +46,8 @@ workspace
 
 - `XDG_CONFIG_HOME` moves config to its `fern` subfolder. On Linux, `XDG_STATE_HOME` does the same for state.
 - `FERN_HOME` puts both in one folder. Keep it on a local disk.
-- A damaged `fern.db` moves to `fern.db.broken-<n>`, and Heldout starts a new one. The old file holds your conversation, tasks, notes, failure records and Event log, and Heldout deletes it after 30 days.
+- The [notes folder](learning.md#notes-are-files) is `~/.heldout/memory` on both systems, or `memory` in `FERN_HOME` if that is set. `FERN_MEMORY` moves it alone. Only you can read it.
+- A damaged `fern.db` moves to `fern.db.broken-<n>`, and Heldout starts a new one. The old file holds your conversation, tasks, corrections, failure records and Event log, and Heldout deletes it after 30 days.
 - A locked database, or one with a newer schema version, stays where it is, and the daemon doesn't start.
 - [Keeping a closed Mac awake](app.md#keep-awake) adds a system service in `/Library/PrivilegedHelperTools/com.fern-agent.awake` and `/Library/LaunchDaemons/com.fern-agent.awake.plist`.
 
@@ -92,7 +97,7 @@ The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` i
 | `fern tasks --run <run>` | List a run's tasks as JSON lines |
 | `fern files --run <run>` | List file changes. Filter with `--agent w2`, continue with `--after <seq>` |
 | `fern history search` or `export` | Read this folder's Event log. `--after <seq>` starts later |
-| `fern memory list`, `recall` or `impact` | Read saved notes, or four weeks of note totals (`impact all` for every workspace) |
+| `fern memory list`, `recall` or `impact` | Read saved notes and which files are not used, or four weeks of note totals (`impact all` for every workspace) |
 | `fern status` | Account, daemon, runs, agents, plan limits and provider sign-ins |
 | `fern failures` | Recent agent failures by model, and bad briefs by Orchestrator model |
 | `fern login`, `fern logout`, `fern stop` | Sign in or out, or stop every run and command, and the daemon |

@@ -1,5 +1,5 @@
-// Settings > Personalization. Notes and quotes stay with the local daemon, which owns every rule about
-// them. This panel shows all it keeps, asks before a conflict or a deletion, and adds nothing to a
+// Settings > Personalization. The local daemon owns every rule about notes, which are files, and quotes.
+// This panel shows all it keeps, asks before a conflict or a deletion, and adds nothing to a
 // message on its own. The replies are described in cli/src/memory.rs.
 const places={workspace:"This workspace",everywhere:"All workspaces"};
 const day=at=>new Date(at).toLocaleDateString([],{dateStyle:"medium"});
@@ -7,6 +7,10 @@ const count=(n,word)=>n+" "+word+(n===1?"":"s");
 const quoted=notes=>notes.map(text=>"“"+text+"”").join(", ");
 const joined=parts=>parts.filter(Boolean).join(" · ");
 const problem=reason=>String(reason?.message||reason);
+// What a reset could not delete, because nobody knows what is in it.
+const left=(files=[])=>!files.length?"":" "+(files.length===1?"1 file stays":files.length+" files stay")+", because Fern can’t use "+
+  (files.length===1?"it":"them")+": "+files.slice(0,3).map(({file,reason})=>file+" ("+reason+")").join(", ")+
+  (files.length>3?" and "+(files.length-3)+" more, listed below":"");
 
 const el=(tag,text="",cls="")=>{
   const node=document.createElement(tag);
@@ -26,7 +30,7 @@ const check=(label,hint)=>{
   node.append(input,copy);
   return {node,input};
 };
-const origin=({kind,at})=>(kind==="learned"?"From your corrections, confirmed ":"Saved by you ")+day(at);
+const origin=({kind,author,at})=>(kind==="learned"?"From your corrections, confirmed ":"Saved by "+(author||"you")+" ")+day(at);
 const only=stage=>stage!=="any"&&"Only in "+stage.replaceAll("_"," ");
 function evidence(node,{for:said=[],against=[]}){
   if(!said.length&&!against.length)return;
@@ -42,11 +46,12 @@ function evidence(node,{for:said=[],against=[]}){
   node.append(box);
 }
 
-export function initMemory(root,request){
+export function initMemory(root,request,folder){
   let view=null, editing=null, busy=false, serial=0;
   const status=el("p","","memory-status"), question=el("div","","memory-question");
   const panel=el("div"), lists=el("div");
-  const recall=check("Recall notes as I write","Fern shows the ones that fit. Only notes you check are sent.");
+  const recall=check("Recall notes","Fern shows the ones that fit as you write, and you check which to send. If it had none to show yet, the first message of a chat takes notes that fit along. Models can search them.");
+  const saves=check("Let the Orchestrator save notes","It saves what later chats need. Each new note is named in the chat and listed here.");
   const learning=check("Learn from my corrections","Keeps up to 200 correction sentences per workspace. What you say on two days can become a suggestion. Turning this off stops collection. Use Reset to erase past corrections.");
   const form=el("form"), title=el("label"), name=el("span"), draft=el("textarea");
   const reach=el("label","Use it in"), scope=el("select"), always=check("Offer it even when no words match","Fern still picks at most three notes for a message.");
@@ -55,7 +60,7 @@ export function initMemory(root,request){
   status.setAttribute("role","status");status.tabIndex=-1;
   question.setAttribute("role","group");question.setAttribute("aria-label","Your decision");
   question.tabIndex=-1;question.hidden=true;
-  for(const [setting,{input}] of Object.entries({recall,learning}))input.onchange=async()=>{
+  for(const [setting,{input}] of Object.entries({recall,saves,learning}))input.onchange=async()=>{
     if(!await act({op:"settings",[setting]:input.checked}))render();
   };
   draft.rows=2;draft.maxLength=900;draft.required=true;draft.placeholder="Use pnpm instead of npm.";
@@ -68,9 +73,9 @@ export function initMemory(root,request){
   form.onsubmit=event=>{
     event.preventDefault();
     const body={op:"save",text:draft.value,scope:scope.value,always:always.input.checked};
-    void settle(editing?{...body,id:editing}:body,fill);
+    void settle({...body,...editing},fill);
   };
-  panel.append(recall.node,learning.node,form,lists);
+  panel.append(recall.node,saves.node,learning.node,form,lists);
   root.classList.add("memory");root.replaceChildren(status,question,panel);
   fill();render();
 
@@ -97,7 +102,7 @@ export function initMemory(root,request){
     try{
       const reply=await request(body)??{};
       if(reply.refused){say(reply.refused.message,true);return null;}
-      if(!reply.conflicts && await load())say(done);
+      if(!reply.conflicts && await load())say(reply.changed?"":done+left(reply.kept));
       return reply;
     }catch(reason){say(problem(reason),true);return null;}
     finally{busy=false;}
@@ -106,6 +111,15 @@ export function initMemory(root,request){
   async function settle(body,done=()=>{}){
     const reply=await act(body,"Saved.");
     if(!reply)return;
+    // Somebody changed the note since the edit began, in another window or in its file.
+    if(reply.changed){
+      const now=reply.changed;
+      ask("This note has changed since you opened it. It now says "+quoted([now.text])+".",[
+        ["Save mine",()=>settle({...body,version:now.version},done),"danger"],
+        ["Edit the new text",()=>{fill(now);draft.focus();}]
+      ]);
+      return;
+    }
     if(!reply.conflicts){done();return;}
     const rivals=reply.conflicts.map(note=>quoted([note.text])+" ("+places[note.scope]+")").join(", ");
     ask("You already have a note on this: "+rivals+". If you keep both, the narrower one wins, then the newer one.",[
@@ -115,7 +129,7 @@ export function initMemory(root,request){
   }
   // Puts a note in the form, or empties it for a new one.
   function fill(note){
-    editing=note?.id??null;
+    editing=note?{id:note.id,version:note.version}:null;
     name.textContent=note?"Edit note":"Add a note";
     save.textContent=note?"Save changes":"Save note";
     cancel.hidden=!note;
@@ -148,7 +162,7 @@ export function initMemory(root,request){
       [enabled?"Pause":"Resume",()=>settle({op:"save",id,enabled:!enabled})],
       ...helpful===null?[]:[["Clear rating",()=>act({op:"feedback",id,kind:"none"})]],
       ["Delete",()=>ask("Delete "+quoted([note.text])+" and the quotes behind it?",[
-        ["Delete",async()=>{if(await act({op:"forget",id},"Deleted.")&&editing===id)fill();},"danger"]])]
+        ["Delete",async()=>{if(await act({op:"forget",id},"Deleted.")&&editing?.id===id)fill();},"danger"]])]
     ]);
     node.dataset.paused=!enabled;
     return node;
@@ -168,22 +182,29 @@ export function initMemory(root,request){
   function render(){
     panel.hidden=!view;
     if(!view)return;
-    const {items=[],suggestions=[]}=view;
-    recall.input.checked=!!view.recall;learning.input.checked=!!view.learning;
+    const {items=[],suggestions=[],unreadable=[]}=view;
+    recall.input.checked=!!view.recall;saves.input.checked=!!view.saves;learning.input.checked=!!view.learning;
     const ready=suggestions.filter(item=>item.ready), heard=suggestions.filter(item=>!item.ready);
     const parts=[];
     if(ready.length)parts.push(el("h3","Suggestions"),listed(ready.map(suggestionRow)));
     parts.push(el("h3","Notes"),items.length?listed(items.map(noteRow)):el("p","No notes yet."));
+    if(unreadable.length)parts.push(el("h3","Files that are not used"),listed(unreadable.map(({file,reason})=>{
+      const node=el("li");
+      node.append(el("p",file),el("small",reason));
+      return node;
+    })));
     if(heard.length){
       const box=el("details");
       box.append(el("summary","Heard, but not suggested ("+heard.length+")"),listed(heard.map(suggestionRow)));
       parts.push(box);
     }
-    parts.push(button("Reset…",()=>ask("Clear correction history across workspaces and keep saved notes, or delete personalization for this workspace or everywhere?",[
+    const bar=el("div","","memory-actions");
+    bar.append(button("Open the folder",()=>folder().catch(reason=>say(problem(reason),true))),button("Reset…",()=>ask("Clear correction history across workspaces and keep saved notes, or delete personalization for this workspace or everywhere?",[
       ["Corrections only",()=>act({op:"reset",scope:"corrections"},"Cleared correction history. Notes kept."),"danger"],
       ["This workspace",()=>act({op:"reset",scope:"workspace"},"Deleted for this workspace."),"danger"],
       ["Everything",()=>act({op:"reset",scope:"all"},"Deleted everything."),"danger"]
-    ]),"memory-reset"));
+    ])));
+    parts.push(el("p","Each note is a file that you can also edit yourself."),bar);
     lists.replaceChildren(...parts);
   }
   async function load(){

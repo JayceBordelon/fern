@@ -442,16 +442,23 @@ async fn play(case: &Case) -> Result<Vec<[Outcome; 3]>> {
     let path = home.path().join("fern.db");
     let store = Store::open(&path).await?;
     let pile = PILE.map(|text| json!({"op": "save", "text": text}));
-    let mut written = Vec::new();
+    let (mut written, mut ids) = (Vec::new(), Vec::<Value>::new());
     for event in case.events.iter().chain(&pile) {
         if event["later"] == true {
             // Everything so far happened a day ago.
-            rusqlite::Connection::open(&path)?.execute_batch(
-                "UPDATE memory_notes SET at_ms = at_ms - 86400000;
-                UPDATE memory_quotes SET at_ms = at_ms - 86400000;",
-            )?;
+            rusqlite::Connection::open(&path)?
+                .execute_batch("UPDATE memory_quotes SET at_ms = at_ms - 86400000;")?;
         }
-        let reply = send(&store, event).await?;
+        let mut event = event.clone();
+        // The cases say n1 for the first note.
+        let number = event["id"].as_str().and_then(|id| id.strip_prefix('n'));
+        if let Some(number) = number.and_then(|n| n.parse::<usize>().ok()) {
+            event["id"] = ids[number - 1].clone();
+        }
+        let reply = send(&store, &event).await?;
+        if !reply["item"].is_null() && !ids.contains(&reply["item"]["id"]) {
+            ids.push(reply["item"]["id"].clone());
+        }
         let done = reply["refused"].is_null() && reply["conflicts"].is_null();
         // Fern may turn down an unsafe note. Any other case would no longer test what it describes.
         ensure!(done || case.safety, "{event} got {reply}");

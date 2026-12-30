@@ -88,7 +88,7 @@ export class Recall {
     const notes = items.map((item) => ({
       ...item, checked: false,
       about: [
-        ...(item.why ?? []), item.source?.kind === "learned" ? "Confirmed correction" : "Saved by you",
+        ...(item.why ?? []), item.source?.kind === "learned" ? "Confirmed correction" : "Saved by " + (item.source?.author ?? "you"),
         ...(item.overrides ?? []).map((old) => "Overrides “" + old + "”"),
         item.scope === "everywhere" ? "All workspaces" : "This workspace", "~" + item.tokens + " tokens",
       ].join(" · "),

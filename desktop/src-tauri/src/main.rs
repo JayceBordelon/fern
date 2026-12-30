@@ -78,11 +78,13 @@ fn only_the_app_and_its_own_previews_can_load() {
 
 fn configure() -> Result<(), String> {
     fern::configure_ports().map_err(|e| e.to_string())?;
-    if let Some(home) = std::env::var_os("FERN_HOME") {
-        // The engine and its children can have different working directories.
-        if !std::path::Path::new(&home).is_absolute() {
-            return Err("Set FERN_HOME to an absolute folder path.".into());
+    // The engine and its children can have different working directories.
+    for name in ["FERN_HOME", "FERN_MEMORY"] {
+        if std::env::var_os(name).is_some_and(|dir| !std::path::Path::new(&dir).is_absolute()) {
+            return Err(format!("Set {name} to an absolute folder path."));
         }
+    }
+    if std::env::var_os("FERN_HOME").is_some() {
         // sockaddr_un needs a trailing NUL. Count the encoded bytes, including the socket name.
         let limit = std::mem::size_of::<libc::sockaddr_un>()
             - std::mem::offset_of!(libc::sockaddr_un, sun_path)
@@ -144,6 +146,7 @@ fn main() {
             code::code_files,
             code::code_preview,
             history::local_data,
+            history::open_notes,
             history::discover_connections,
             session::session,
             session::session_open,

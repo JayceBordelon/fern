@@ -765,7 +765,7 @@ fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
         "-c".to_owned(),
         format!("mcp_servers.fern.args={}", serde_json::to_string(args)?),
         "-c".to_owned(),
-        r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_OTLP_PORT","FERN_HOME","XDG_STATE_HOME"]"#.to_owned(),
+        r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_OTLP_PORT","FERN_HOME","FERN_MEMORY","XDG_STATE_HOME"]"#.to_owned(),
         "-c".to_owned(),
         "mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned(),
         // Keep Fern in the initial tool list without disabling search for other servers.

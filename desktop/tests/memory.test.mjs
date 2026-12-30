@@ -39,9 +39,9 @@ const inside=node=>[node,...(node.children||[]).flatMap(inside)];
 globalThis.document={createElement:element,getElementById:()=>null,dispatchEvent(){},body:element("body")};
 document.activeElement=document.body;
 
-function setup(answer){
+function setup(answer,folder=async()=>{}){
   const root=element("div"), sent=[];
-  const memory=initMemory(root,async request=>{sent.push(request);return answer(request);});
+  const memory=initMemory(root,async request=>{sent.push(request);return answer(request);},folder);
   const all=tag=>inside(root).filter(node=>node.tag===tag);
   const press=async(label,where=root)=>{
     const button=inside(where).find(node=>node.tag==="button"&&node.textContent===label);
@@ -49,18 +49,18 @@ function setup(answer){
     button.focus();button.onclick();await tick();
   };
   const [draft]=all("textarea"), [scope]=all("select"), [form]=all("form");
-  const [recall,learning,always]=all("input");
+  const [recall,saves,learning,always]=all("input");
   const submit=async text=>{draft.value=text;form.onsubmit({preventDefault(){}});await tick();};
   const toggle=async(input,on)=>{input.checked=on;input.onchange();await tick();};
   const [status,question]=root.children;
-  return {root,memory,sent,all,press,draft,scope,recall,learning,always,submit,toggle,status,question};
+  return {root,memory,sent,all,press,draft,scope,recall,saves,learning,always,submit,toggle,status,question};
 }
 
 test("The panel shows everything the daemon keeps, with its source and the other side",async()=>{
   let list=lists[0];
   const ui=setup(request=>request.op==="list"?list:reply(request));
   await ui.memory.refresh();
-  assert.ok(ui.recall.checked && !ui.learning.checked);
+  assert.ok(ui.recall.checked && ui.saves.checked && !ui.learning.checked);
   assert.match(ui.root.textContent,/No notes yet/);
   list=lists[1];
   await ui.toggle(ui.learning,true);
@@ -70,6 +70,18 @@ test("The panel shows everything the daemon keeps, with its source and the other
   assert.match(suggestion.textContent,/You saidNo, use pnpm instead of npm\./);
   assert.match(note.textContent,/^Use npm for packages\.Saved by you .+ · All workspaces/);
   assert.match(note.textContent,/2 quotesYou also said/);
+});
+
+test("Notes of a model name it, and files that are not used say why",async()=>{
+  const [note]=lists[1].items, source={kind:"model",author:"Codex, gpt-6.3-astra",at:note.source.at,edited:null};
+  const unreadable=[{file:"global/key.md",reason:"This looks like a password or a key. Keep those out of notes."}];
+  const ui=setup(()=>({...holding([{...note,source}]),unreadable}),async()=>{throw "Could not open the folder with the notes.";});
+  await ui.memory.refresh();
+  const [saved,file]=ui.all("li");
+  assert.match(saved.textContent,/Saved by Codex, gpt-6\.3-astra /);
+  assert.match(file.textContent,/^global\/key\.mdThis looks like a password/);
+  await ui.press("Open the folder");
+  assert.equal(ui.status.textContent,"Could not open the folder with the notes.");
 });
 
 test("Only the person settles a conflict, and the draft survives until they do",async()=>{
@@ -91,7 +103,8 @@ test("Only the person settles a conflict, and the draft survives until they do",
 });
 
 test("Every action sends a request the daemon knows, and deletions ask first",async()=>{
-  const helpful=contract.find(({request})=>request.kind==="helpful").reply.item;
+  const {changed}=contract.find(({reply})=>reply.changed).reply;
+  const helpful={...contract.find(({request})=>request.kind==="helpful").reply.item,version:changed.version};
   const said={...lists[1].suggestions[0],id:"s3",ready:false,days:1,conflicts:[]};
   let list=holding([helpful],[lists[1].suggestions[0],said]);
   const ui=setup(request=>request.op==="list"?list:reply(request));
@@ -119,9 +132,40 @@ test("Every action sends a request the daemon knows, and deletions ask first",as
   await ui.press("Reset…");
   list=lists[0];
   await ui.press("Everything",ui.question);
-  assert.deepEqual(changes().map(({op,id,scope})=>[op,id??scope]),[["confirm","s1"],["save","n3"],["save","n3"],
-    ["reject","s3"],["settings",undefined],["forget","n3"],["reset","corrections"],["reset","all"]]);
+  assert.deepEqual(changes().map(({op,id,scope})=>[op,id??scope]),[["confirm","s1"],["save",helpful.id],["save",helpful.id],
+    ["reject","s3"],["settings",undefined],["forget",helpful.id],["reset","corrections"],["reset","all"]]);
   assert.match(ui.root.textContent,/Deleted everything\..*No notes yet/);
+});
+
+test("An edit never replaces a change that nobody saw, and the person decides",async()=>{
+  const {changed}=contract.find(({reply})=>reply.changed).reply;
+  const opened={...changed,version:"0".repeat(16)}, now={...changed,text:"Use yarn 4."};
+  const ui=setup(request=>request.op==="list"?holding([opened]):request.version===opened.version?{...reply(request),changed:now}:reply(request));
+  const edit=async()=>{
+    await ui.press("Edit");
+    ui.always.checked=true;
+    await ui.submit(ui.draft.value);
+  };
+  await ui.memory.refresh();
+  await edit();
+  assert.match(ui.question.textContent,/It now says “Use yarn 4\.”/);
+  assert.equal(ui.status.textContent,"");
+  assert.equal(ui.draft.value,opened.text);
+  await ui.press("Edit the new text",ui.question);
+  assert.equal(ui.draft.value,"Use yarn 4.");
+  await edit();
+  await ui.press("Save mine",ui.question);
+  assert.equal(ui.sent.at(-2).version,changed.version);
+  assert.equal(ui.status.textContent,"Saved.");
+});
+
+test("A reset says how many files stay and why",async()=>{
+  const kept=[{file:"global/key.md",reason:"This file is over 16 KB."}];
+  const ui=setup(request=>request.op==="list"?lists[0]:{...reply(request),kept});
+  await ui.memory.refresh();
+  await ui.press("Reset…");
+  await ui.press("Everything",ui.question);
+  assert.equal(ui.status.textContent,"Deleted everything. 1 file stays, because Fern can’t use it: global/key.md (This file is over 16 KB.)");
 });
 
 test("A refusal or a lost daemon keeps the draft and puts a switch back",async()=>{

@@ -542,7 +542,7 @@ async function start(){
       void recall.summary();
     }
     return result;
-  });
+  },()=>invoke("open_notes"));
   $("settings").addEventListener("click",()=>{
     if($("learning-panel").open){void memory.refresh();void recall.summary();}
   });
@@ -691,6 +691,8 @@ async function start(){
     const answer=quoted(draft), body={op:"send",id:crypto.randomUUID(),text:answer.text};
     if(images.length)body.images=images;
     if(picked?.selected.length)body.wire=answer.text+picked.wire.slice(draft.length);
+    // The user has seen the notes that fit, so the daemon adds none.
+    if(picked)body.offered=true;
     // Sent again as it was, a message without an answer keeps its id.
     const same=({op,text,wire,images})=>JSON.stringify([op,text,wire,images]);
     if(doubt&&same(doubt.body)===same(body))body.id=doubt.body.id;

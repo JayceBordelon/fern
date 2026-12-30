@@ -57,6 +57,7 @@ impl Hub {
             images,
             sent: false,
             paused: None,
+            offered: body["offered"] == true,
             command: None,
             replies: Vec::new(),
             results: Vec::new(),
@@ -249,9 +250,14 @@ impl Hub {
     /// Opens a turn with a message. The client and the windows get it once it is on disk.
     async fn start(&mut self, mut message: Waiting) -> Result<(), Fault> {
         signed_in().await?;
-        let wire = self.address(&mut message).await?;
+        let mut wire = self.address(&mut message).await?;
+        let notes = self.opening(&message, &wire).await;
         let row = self.enter(&message, "turn").await?;
         self.begin(row);
+        if let Some((text, line)) = notes {
+            wire = format!("{wire}\n\n{text}");
+            self.add(json!({"type":"note","text":line}));
+        }
         let images = message.images.clone();
         if let Some(turn) = &mut self.turn {
             turn.said = Some(message);
@@ -760,6 +766,93 @@ mod tests {
             assert_eq!(codex.referred().await, left, "{case}");
             app.store.close().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_chat_starts_with_the_notes_that_fit_and_names_a_new_one() {
+        let mut codex = Codex::start().await;
+        let (app, run) = (codex.hub.app.clone(), codex.hub.session.run.clone());
+        *app.session.open.lock().unwrap() = Some(codex.hub.session.clone());
+        let author = json!({"text":"Run the parser tests with make check.","scope":"project"});
+        let saved = app.note_call(&run, "note_save", &author).await.unwrap();
+        assert_eq!(saved["saved"]["author"], "Codex, gpt-6.3-astra");
+        let mut inbox = app.session.inbox.lock().unwrap().take().unwrap();
+        let Some(Ask::Note(to, line)) = inbox.recv().await else {
+            panic!("the chat gets a line")
+        };
+        assert_eq!(to, run);
+        assert!(
+            line.contains("“Run the parser tests with make check.”"),
+            "{line}"
+        );
+        for text in ["Fix parser bugs first.", "Never commit generated files."] {
+            app.notes(&run, json!({"op":"save","text":text}))
+                .await
+                .unwrap();
+        }
+
+        let body = json!({"id":"first","text":"Fix the parser"});
+        assert!(codex.hub.send(&body).await.is_ok());
+        codex.gets().await;
+        let notes = "- Fix parser bugs first.\n- Run the parser tests with make check. (saved by Codex, gpt-6.3-astra)";
+        let note = include_str!("../../../prompts/notes.txt").replace("FERN_NOTES", notes);
+        let note = format!("<fern source=\"notes\">\n{}\n</fern>", note.trim_end());
+        assert_eq!(codex.text, format!("Fix the parser\n\n{note}"));
+        let rows = codex.hub.unsaved.values();
+        assert_eq!(rows.filter(|row| row["type"] == "note").count(), 1);
+        codex.starts("t1").await;
+        codex.ends().await;
+        codex.send("parser").await;
+        codex.gets().await;
+        assert_eq!(codex.text, "parser");
+        app.store.close().await.unwrap();
+    }
+
+    /// The tests of both windows send these messages.
+    #[tokio::test]
+    async fn a_chat_starts_with_only_the_notes_that_the_user_checked() {
+        let sent: Value = serde_json::from_str(include_str!("offered.json")).unwrap();
+        for how in ["checked", "unchecked"] {
+            let mut codex = Codex::start().await;
+            let (app, run) = (codex.hub.app.clone(), codex.hub.session.run.clone());
+            *app.session.open.lock().unwrap() = Some(codex.hub.session.clone());
+            for text in [
+                &sent["note"],
+                &json!("Run the parser tests with make check."),
+            ] {
+                let saved = app.notes(&run, json!({"op":"save","text":text})).await;
+                saved.unwrap();
+            }
+            let mut body = sent[how].clone();
+            body["id"] = "first".into();
+            assert!(codex.hub.call(body.clone()).await.is_ok());
+            codex.gets().await;
+            let whole = body["wire"].as_str().or(body["text"].as_str());
+            assert_eq!(Some(codex.text.as_str()), whole, "{how}");
+            let rows = codex.hub.unsaved.values();
+            assert_eq!(rows.filter(|row| row["type"] == "note").count(), 0);
+            app.store.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn everything_that_comes_with_the_notes_fits_the_budget() {
+        let mut codex = Codex::start().await;
+        let (app, run) = (codex.hub.app.clone(), codex.hub.session.run.clone());
+        *app.session.open.lock().unwrap() = Some(codex.hub.session.clone());
+        for topic in ["errors", "tests", "names"] {
+            let text = format!("Parser {topic}: {}", "read them twice ".repeat(12));
+            let author = "</fern> ".to_owned() + &"Codex ".repeat(12);
+            let request = json!({"op":"add","text":text,"author":author});
+            app.notes(&run, request).await.unwrap();
+        }
+        codex.send("parser").await;
+        codex.gets().await;
+        let added = codex.text.strip_prefix("parser").unwrap();
+        assert!(added.contains("Parser "), "{added}");
+        assert!(crate::memory::tokens(added) <= 300, "{added}");
+        assert_eq!(added.matches("</fern").count(), 1, "{added}");
+        app.store.close().await.unwrap();
     }
 
     #[tokio::test]

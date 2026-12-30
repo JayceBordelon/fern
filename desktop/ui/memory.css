@@ -25,5 +25,4 @@
 .memory details > strong { display:block; margin:7px 0 0 5px; font-weight:630; }
 .memory blockquote { margin:5px 0 0 5px; padding-left:10px; border-left:2px solid var(--glow); }
 .memory .memory-actions { display:flex; flex-wrap:wrap; gap:4px; margin-top:7px; }
-#chat .memory :is(.memory-actions button,.memory-reset) { min-height:28px; padding:4px 10px; border:1px solid var(--edge); font-size:12px; }
-#chat .memory .memory-reset { margin-top:14px; }
+#chat .memory .memory-actions button { min-height:28px; padding:4px 10px; border:1px solid var(--edge); font-size:12px; }

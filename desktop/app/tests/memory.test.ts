@@ -14,7 +14,7 @@ const reply = (request: MemoryBody) => {
   return structuredClone(step.reply)
 }
 const lists: MemoryList[] = contract.filter(({ request }) => request.op === "list").map(({ reply }) => reply)
-const holding = (items: Note[], suggestions: MemoryList["suggestions"] = []): MemoryList => ({ recall: true, learning: true, items, suggestions })
+const holding = (items: Note[], suggestions: MemoryList["suggestions"] = []): MemoryList => ({ recall: true, learning: true, saves: true, items, suggestions })
 
 function setup(answer: (request: MemoryBody) => unknown) {
   const sent: any[] = [], memory = new Memory(async (body) => {
@@ -36,6 +36,8 @@ test("A note says where it came from and what stands against it", async () => {
   expect(aboutSuggestion(suggestions![0]!)).toBe("Said on 2 days · This workspace · Only in chat")
   expect(clashes(suggestions![0]!)).toBe("Goes against “Use npm for packages.”")
   expect(aboutNote(items![0]!)).toMatch(/^Saved by you .+ · All workspaces/)
+  const source = { kind: "model", author: "Codex, gpt-6.3-astra", at: 0 }
+  expect(aboutNote({ ...items![0]!, source })).toMatch(/^Saved by Codex, gpt-6\.3-astra /)
 })
 
 test("Only the person settles a conflict, and the draft survives until they do", async () => {
@@ -53,7 +55,8 @@ test("Only the person settles a conflict, and the draft survives until they do",
 })
 
 test("Every action sends a request the daemon knows, and deletions ask first", async () => {
-  const helpful: Note = contract.find(({ request }) => request.op === "feedback" && request.kind === "helpful")!.reply.item
+  const { version } = contract.find(({ reply }) => reply.changed)!.reply.changed
+  const helpful: Note = { ...contract.find(({ request }) => request.op === "feedback" && request.kind === "helpful")!.reply.item, version }
   const [first] = lists[1]!.suggestions!, said = { ...first!, id: "s3", ready: false, days: 1, conflicts: [] }
   let list = holding([helpful], [first!, said])
   const { memory, state, changes, choose } = setup((request) => (request.op === "list" ? list : reply(request)))
@@ -78,8 +81,38 @@ test("Every action sends a request the daemon knows, and deletions ask first", a
   memory.reset()
   list = lists[0]!
   await choose("Everything")
-  expect(changes().map(({ op, id, scope }) => [op, id ?? scope])).toEqual([["confirm", "s1"], ["save", "n3"], ["save", "n3"], ["reject", "s3"], ["settings", undefined], ["forget", "n3"], ["reset", "corrections"], ["reset", "all"]])
+  expect(changes().map(({ op, id, scope }) => [op, id ?? scope])).toEqual([["confirm", "s1"], ["save", helpful.id], ["save", helpful.id], ["reject", "s3"], ["settings", undefined], ["forget", helpful.id], ["reset", "corrections"], ["reset", "all"]])
   expect(state().status.text).toBe("Deleted everything.")
+})
+
+test("An edit never replaces a change that nobody saw, and the person decides", async () => {
+  const changed: Note = contract.find(({ reply }) => reply.changed)!.reply.changed
+  const opened = { ...changed, version: "0".repeat(16) }, now = { ...changed, text: "Use yarn 4." }
+  const { memory, state, sent, choose } = setup((request) =>
+    request.op === "list" ? holding([opened]) : request.op === "save" && request.version === opened.version ? { ...reply(request), changed: now } : reply(request))
+  const edit = async () => {
+    memory.edit(opened)
+    memory.write({ always: true })
+    await memory.save()
+  }
+  await memory.refresh()
+  await edit()
+  expect([state().question!.text, state().status.text, state().draft.text]).toEqual([
+    "This note has changed since you opened it. It now says “Use yarn 4.”.", "", opened.text])
+  await choose("Edit the new text")
+  expect([state().question, state().draft.text]).toEqual([null, "Use yarn 4."])
+  await edit()
+  await choose("Save mine")
+  expect([sent.at(-2).version, state().status.text]).toEqual([changed.version, "Saved."])
+})
+
+test("A reset says how many files stay and why", async () => {
+  const kept = [{ file: "global/key.md", reason: "This file is over 16 KB." }]
+  const { memory, state, choose } = setup((request) => (request.op === "list" ? lists[0] : { ...reply(request), kept }))
+  await memory.refresh()
+  memory.reset()
+  await choose("Everything")
+  expect(state().status.text).toBe("Deleted everything. 1 file stays, because Fern can’t use it: global/key.md (This file is over 16 KB.)")
 })
 
 test("A refusal or a lost daemon keeps the draft and says why", async () => {
