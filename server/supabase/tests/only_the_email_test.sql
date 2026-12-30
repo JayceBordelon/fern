@@ -1,11 +1,11 @@
 begin;
-select plan(9);
+select plan(10);
 
 select hasnt_schema('fern', 'nothing of the hosted store is left');
 select is_empty($$select jobname from cron.job where jobname like 'fern%'$$, 'its daily job is gone');
 
--- As Auth writes them, with its own role.
-set local role supabase_auth_admin;
+-- Auth writes with its own role, which this test may not take. The function runs as its owner, so the role does not matter.
+select is_definer('email_only', 'keep', array[]::name[], 'the function runs as its owner');
 insert into auth.users (id, email, raw_user_meta_data) values ('00000000-0000-4000-8000-00000000000a', 'a@example.com',
   '{"iss":"https://accounts.google.com","sub":"1","email":"a@example.com","email_verified":true,"phone_verified":false,"provider_id":"1","name":"Ada","full_name":"Ada","picture":"https://example.com/a","avatar_url":"https://example.com/a","custom_claims":{"hd":"example.com"}}');
 insert into auth.identities (provider_id, user_id, provider, identity_data) values ('1', '00000000-0000-4000-8000-00000000000a', 'google',
@@ -17,7 +17,6 @@ insert into auth.users (id, email, raw_user_meta_data) values ('00000000-0000-40
 update auth.users set raw_user_meta_data = raw_user_meta_data || '{"name":"Cid","avatar_url":"https://example.com/c"}', last_sign_in_at = now()
   where email = 'c@example.com';
 insert into auth.users (id, email, raw_user_meta_data) values ('00000000-0000-4000-8000-00000000000d', 'd@example.com', null);
-reset role;
 
 select is(raw_user_meta_data, '{"iss":"https://accounts.google.com","sub":"1","email":"a@example.com","email_verified":true,"phone_verified":false,"provider_id":"1"}',
   'a new user keeps no name and no picture') from auth.users where email = 'a@example.com';

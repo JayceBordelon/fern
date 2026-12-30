@@ -47,8 +47,12 @@ async fn queue(app: &App, prompt: &str) -> Result<Value> {
 }
 
 async fn state(app: &App, id: &str, wanted: &str) {
+    state_in(app, "r", id, wanted).await;
+}
+
+async fn state_in(app: &App, run: &str, id: &str, wanted: &str) {
     for _ in 0..1000 {
-        let tasks = app.store.tasks(Some("r".into())).await.unwrap();
+        let tasks = app.store.tasks(Some(run.into())).await.unwrap();
         if tasks
             .iter()
             .any(|t| t.id == id && t.state.as_str() == wanted)
@@ -235,8 +239,8 @@ isolated_test!(
         app.save_tasks(vec![broken]).await.unwrap();
         queue(&app, "fine").await.unwrap();
         state(&app, "t1", "done").await;
+        state_in(&app, "a", "t1", "failed").await;
         let tasks = app.store.tasks(Some("a".into())).await.unwrap();
-        assert_eq!(tasks[0].state.as_str(), "failed");
         let why = tasks[0].result.as_deref().unwrap();
         assert!(why.contains("workspace"), "{why}");
     }
