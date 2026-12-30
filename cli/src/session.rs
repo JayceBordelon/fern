@@ -878,8 +878,7 @@ impl Hub {
             return Err(invalid("The saved chat is not valid."));
         };
         let root = body["workspace"].as_str().and_then(folder);
-        let root =
-            root.ok_or_else(|| invalid("The project of the saved chat does not exist."))?;
+        let root = root.ok_or_else(|| invalid("The project of the saved chat does not exist."))?;
         let read = serde_json::from_value(body["read"].clone())
             .map_err(|_| invalid("The read marks of the saved chat are not valid."))?;
         let efforts = route["efforts"].as_array();
