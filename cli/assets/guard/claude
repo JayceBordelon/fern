@@ -1,0 +1,4 @@
+# Fern sets CLAUDE_ENV_FILE for its agents. Claude Code runs this before each command, after it
+# has set PATH to what it saved at its start.
+[ ! -r "${FERN_CLAUDE_ENV_FILE:-}" ] || . "$FERN_CLAUDE_ENV_FILE"
+PATH=$ZDOTDIR/bin:$PATH

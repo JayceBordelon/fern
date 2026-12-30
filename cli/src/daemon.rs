@@ -1113,6 +1113,8 @@ fn leave_start() -> Result<()> {
             unsafe { std::env::set_var(name, std::path::absolute(dir)?) };
         }
     }
+    // SAFETY: the same.
+    unsafe { crate::harness::leave_guard()? };
     Ok(std::env::set_current_dir("/")?)
 }
 

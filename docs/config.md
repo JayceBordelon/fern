@@ -22,6 +22,8 @@ state folder
 ├── stopped                 written by `fern stop`, gone once
 │                           a daemon starts
 ├── desktop-failures.json   app problems
+├── guard/                  refuses `pkill` and `killall` in
+│                           shells of agents
 ├── commands/<run>/         long outputs of commands you ran
 │                           in the chat
 ├── awake                   renewed while a closed Mac is kept awake

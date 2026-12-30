@@ -4,6 +4,7 @@ Do your task yourself, even when it is a lot of work: steps that build on each o
 Legwork can go to a small, fast model: much reading, a search through many files or pages, a long test run. Put all questions of the moment into one child task of kind explore, research or quick. It works in your folder and sees what you have not committed. Ask for files and lines, sources or the failing output. You keep the decisions, the edits and the final check.
 After queuing, end your turn. Fern resumes you with the results. Verify them and report. Never queue your whole task again.
 When asked to commit, use the Fern MCP tool "commit" with a message. Check the diff first. It takes all changes.
+Stop only processes you started, by exact PID. Never use pkill, killall or kill with a pattern, because other agents and the user's programs run on the same machine.
 
 Progress milestones, unless the task is one lookup or one step:
 1. Before starting work, plan 3 to 7 short milestones and call the Fern MCP tool "milestones" with agent "FERN_AGENT_ID", done 0, total and the first milestone as label.

@@ -12,7 +12,9 @@ use tempfile::{Builder, TempDir};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
+mod guard;
 mod versions;
+pub(crate) use guard::leave as leave_guard;
 pub use versions::{DesktopHarness, desktop as desktop_harness, search_dirs};
 pub(crate) use versions::{command, installed, need};
 
@@ -128,7 +130,7 @@ pub async fn desktop_codex(
         };
         command.arg("-c").arg(codex_prompt(Some(&prior))?);
     }
-    set_harness_env(&mut command, "codex", run, None)?;
+    set_harness_env(&mut command, "codex", run, None, None)?;
     crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(command)
 }
@@ -228,7 +230,7 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .kill_on_drop(true);
-    set_harness_env(&mut cmd, harness, run, None)?;
+    set_harness_env(&mut cmd, harness, run, None, workspace.as_ref())?;
     crate::workspace::environment(&mut cmd, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd,
@@ -407,7 +409,7 @@ async fn prepare_driver(
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     }
 
-    set_harness_env(&mut command, harness, run, None)?;
+    set_harness_env(&mut command, harness, run, None, workspace.as_ref())?;
     crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd: command,
@@ -903,9 +905,11 @@ fn set_harness_env(
     harness: &str,
     run: &str,
     agent: Option<&str>,
+    workspace: Option<&TempDir>,
 ) -> Result<()> {
     let key = crate::local::telemetry_key()?;
     clean_env(command);
+    guard::apply(command, workspace.map(TempDir::path))?;
     command.env("FERN_RUN", run).env(
         "OTEL_RESOURCE_ATTRIBUTES",
         match agent {
@@ -1176,7 +1180,7 @@ fn worker_at(
         }
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     };
-    set_harness_env(&mut command, harness, run, Some(id))?;
+    set_harness_env(&mut command, harness, run, Some(id), workspace.as_ref())?;
     Ok(Prepared {
         cmd: command,
         workspace,
@@ -1323,7 +1327,7 @@ mod tests {
             Some("1")
         );
 
-        set_harness_env(&mut command, "claude", "r7", Some("w2")).unwrap();
+        set_harness_env(&mut command, "claude", "r7", Some("w2"), None).unwrap();
         assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
         assert_eq!(env_value(&command, "FERN_AGENT").as_deref(), Some("w2"));
         assert_eq!(
@@ -1721,6 +1725,9 @@ mod tests {
             assert!(note.contains("end your turn") && !note.contains("Stay available"));
         }
         assert!(note.starts_with("\n\nDo your task yourself, even when it is a lot of work:"));
+        for text in [note.as_str(), ORCHESTRATOR_PROMPT] {
+            assert!(text.contains("by exact PID. Never use pkill, killall or kill with a pattern"));
+        }
         assert!(note.contains("with agent \"w7\"") && !note.contains("FERN_AGENT_ID"));
         let signals: Vec<_> = note
             .lines()

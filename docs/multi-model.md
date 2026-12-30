@@ -192,6 +192,14 @@ Agents run with full access unless a task sets `full_access: false`.
 - **Sandboxed Claude has no general shell network.** WebFetch and WebSearch work. Bash commands reach up to 128 HTTP or HTTPS host and port pairs named as URLs in the launch or resume message.
 - List redirect targets too, and repeat the URLs on every resume. A message sent mid-turn can't widen the sandbox. See [Claude's domain rules](https://code.claude.com/docs/en/settings-reference#sandbox-network-alloweddomains).
 
+### Stopping processes
+
+Agents and the Orchestrator are told to stop only processes they started, by exact PID, because other agents and your programs run on the same computer. When their shell calls `pkill` or `killall` by name, Fern refuses with exit status 126 and says to use the PID instead. `kill <pid>` works as usual.
+
+- Fern sets `ZDOTDIR`, `BASH_ENV` and `CLAUDE_ENV_FILE` for what it starts, so an agent's zsh or bash puts the refusal first on `PATH` after your own shell files have run. Your terminal, shell files and client settings stay unchanged.
+- It prevents accidents and is no sandbox. An absolute path such as `/usr/bin/pkill` and `kill` with the output of `pgrep` still work.
+- It also misses a login `sh`, an interactive `bash`, other shells such as fish, programs started without a shell, and an Orchestrator on Codex whose `shell_environment_policy` drops these variables.
+
 ## Client details
 
 - Every Orchestrator session gets the [same prompt](../prompts/driver.txt): Claude Code as appended system prompt, Codex as developer instructions, Antigravity as a temporary `AGENTS.md`. The desktop app adds instructions for its viewer. Your project files and client settings stay unchanged.
