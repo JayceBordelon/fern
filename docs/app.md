@@ -141,10 +141,15 @@ Heldout shows the choices each client offers. A one-time decision ends with that
 
 ## Agents
 
-- While agents work, a panel on the left shows each one with its task, its model, its state, what it does right now and whom it waits for. The first line has the model of the Orchestrator. A queued task shows the model that was chosen for it, and one of Claude's own subagents shows a model only if the client reports it. The panel is there to be watched, and nothing in it opens. A window narrower than 832 px has one line for all of them instead.
+- A panel on the left shows the agents that work, wait or need you, the most urgent first. Each has its task and its state, and below that its model and what it does right now. A line on the right leads to an agent from those it waits for.
+- The first line has the model of the Orchestrator. A queued task shows the model that was chosen for it, and one of Claude's own subagents shows a model only if the client reports it.
+- The panel is there to be watched, and nothing in it opens. A window narrower than 832 px has one line for all of them instead.
 - Whoever started an agent stands above it. A message between agents shows on its way from the sender to the recipient.
-- Claude's own subagents appear once they report starting. One cut off when its agent ends shows as stopped.
-- When the last one is done, the panel leaves, and a line in the chat names them. A failed agent stays in the panel as long as others still work.
+- Claude's own subagents appear once they report starting, and one that never does stays out. One cut off when its agent ends shows as stopped.
+- Agents whose work waits for the check of the Orchestrator share one line, such as `3 to check`.
+- An agent that finished or was stopped leaves the panel at the end of the reply that took its result, and a line in the chat names it there. One that starts again comes back.
+- A failed agent stays in the panel until its task runs again or is cancelled, the agent that started it has ended, or you have written since and have a reply. Then the chat names it as failed.
+- Once nobody works and nothing waits for a check, the panel leaves.
 - Select the name of an agent in the chat for what is known about its task: model, effort, access, estimated cost, brief, result, messages and the rubric, which is each criterion with its basis, check, grade and evidence, and what changed or went back.
 - When the Orchestrator needs your decision on an agent's question, the question stands above the message box, and your next message answers it. **Write something else** sends a message of its own instead. Your answer goes to the Orchestrator, which passes it on. See [how questions travel](messages.md#questions-and-answers).
 

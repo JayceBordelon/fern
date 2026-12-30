@@ -342,12 +342,13 @@ export class Conversation {
     for (const entry of [...this.past.get(), ...this.live.get()]) if (entry.type === type) this.remove(entry.key)
   }
 
-  // When the turns on screen began and ended, the oldest one first.
+  // When the turns on screen began and ended, the oldest one first. A message of the user can also arrive while one runs.
   get turns() {
     const turns: Turn[] = []
     for (const entry of [...this.past.get(), ...this.live.get()]) {
       if (entry.type === "heading") turns.push({ own: entry.own, from: entry.at, until: null, ending: "" })
       const last = turns.at(-1)
+      if (entry.type === "message" && entry.role === "user" && last?.until === null) last.own = true
       if (entry.type === "ending" && last) Object.assign(last, { until: entry.at, ending: entry.key })
     }
     return turns

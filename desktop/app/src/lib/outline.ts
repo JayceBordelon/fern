@@ -181,6 +181,13 @@ export function outline({ lead, tasks, queue, workers, connection }: OutlineView
   return { nodes, agents, all: root.nested, paused }
 }
 
+// A place in the tree, for the way of a message.
+export interface Stop {
+  key: string
+  depth: number
+  parent?: Stop
+}
+
 export interface Route {
   // The keys of the rows at both ends. The sender is the first.
   ends: Set<string>
@@ -192,10 +199,9 @@ export interface Route {
 // treats a common ancestor as a recipient.
 export function route(
   message: { from: string; to: string | string[] },
-  agents: ReadonlyMap<string, Pick<Node, "key" | "parent" | "depth">>,
+  agents: ReadonlyMap<string, Stop>,
   visible: { has(key: string): boolean },
 ): Route | null {
-  type Stop = Pick<Node, "key" | "parent" | "depth">
   const locate = (id: string) => {
     let row: Stop | undefined = agents.get(id)
     while (row && !visible.has(row.key)) row = row.parent

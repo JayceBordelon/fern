@@ -3,7 +3,7 @@
 // its own look.
 import { pageTimers, type Timers } from "./clock"
 import type { Exchange } from "./crew"
-import { route, type Node, type Route } from "./outline"
+import { route, type Route, type Stop } from "./outline"
 
 export const travel = 640, rest = 1000, leave = 360
 // Each further level of the tree gets a broadcast this much later.
@@ -76,7 +76,7 @@ interface Active extends Flight {
   end?: () => void
 }
 
-type Roster = ReadonlyMap<string, Pick<Node, "key" | "parent" | "depth">>
+type Roster = ReadonlyMap<string, Stop>
 
 export class Flights {
   private active = new Set<Active>()

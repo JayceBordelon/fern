@@ -373,6 +373,8 @@ export interface Rubric {
   criteria: Criterion[]
   returns: { agent: string; failed: { id: string; follow_up?: string; evidence?: string }[] }[]
   changes: { id: string; action: string; old?: Criterion | null; by: string; reason: string }[]
+  // When the Orchestrator graded it last.
+  graded_ms?: number | null
 }
 
 export interface TaskRow {

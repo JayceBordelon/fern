@@ -2,6 +2,7 @@
 import type { CommandRow, ViewRequest } from "@app/bridge/data"
 import type { Printout } from "@app/state/screens"
 import { Store } from "@app/state/store"
+import { strays } from "../chats/release"
 import type { Session } from "../session"
 import type { Trouble } from "./clients"
 import { projects } from "./documents"
@@ -89,6 +90,8 @@ const now = ["Neon", "Stop this turn and switch now"]
 const agents: readonly Scene[] = [
   { state: "", label: "On different models", chat: "many" }, { state: "narrow", label: "In a narrow window", chat: "many", width: 860 },
   { state: "line", label: "Without room for the panel", chat: "many", width: 640 },
+  { state: "left", label: "Most of the work is over", chat: "release", play: ({ host }) => strays(host) },
+  { state: "checks", label: "Only checks are left", chat: "checking" },
 ]
 
 export const places: readonly { screen: string; label: string; scenes: readonly Scene[] }[] = [

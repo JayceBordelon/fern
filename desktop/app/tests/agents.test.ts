@@ -57,22 +57,127 @@ test("An event changes only the members it touches, once per frame", async () =>
   expect(member("t1")).toMatchObject({ now: "Run the tests", share: 0.75 })
 })
 
-test("Agents stay beside the chat until the Orchestrator has taken the last result, and then stand below that reply", async () => {
-  const { agents, live, rows, keys, frame } = await setup(), turn = (from: number, until: number | null, ending: string, own = false): Turn => ({ own, from, until, ending })
+const turn = (from: number, until: number | null, more: Partial<Turn> = {}): Turn => ({ own: false, from, until, ending: until === null ? "" : "e" + until, ...more })
+const accepted = (graded_ms: number, state = "accepted") => ({ state, passed: 1, total: 1, criteria: [], returns: [], changes: [], graded_ms })
+const log = (agents: Agents) => [...agents.settled.get()].map(([ending, members]) => ending + ": " + members.map(({ key, state }) => key + " " + state).join(", "))
+
+test("Whoever is done leaves once the chat says so, also while others work, and comes back with new work", async () => {
+  const { agents, live, rows, keys, frame } = await setup()
   live(task(1, { created_ms: 100 }), agent(1), task(2, { created_ms: 110 }), agent(2))
-  agents.setTurns([turn(50, 120, "e1", true)], true)
+  agents.setTurns([turn(50, 120)], true)
   rows(task(1, { created_ms: 100, state: "done", finished_ms: 200 }))
   frame()
-  expect([keys(), agents.announcement.get()]).toEqual([["t1", "t2"], "Task 1: Finished"])
-  rows(task(2, { created_ms: 110, state: "done", finished_ms: 300 }))
+  expect([keys(), log(agents), agents.announcement.get()]).toEqual([["t2", "t1"], [], "Task 1: Finished"])
+  agents.setTurns([turn(50, 120), turn(210, null)], true)
+  expect(keys()).toEqual(["t2", "t1"])
+  agents.setTurns([turn(50, 120), turn(210, 220)], true)
+  expect([keys(), log(agents)]).toEqual([["t2"], ["e220: t1 finished"]])
+  // That reply was no end of the work.
+  expect([...agents.took.get()]).toEqual([])
+  rows(task(1, { created_ms: 100 }))
   frame()
-  agents.setTurns([turn(50, 120, "e1", true), turn(210, 220, "e2"), turn(310, null, "")], true)
-  expect(keys()).toEqual(["t1", "t2"])
-  agents.setTurns([turn(50, 120, "e1", true), turn(210, 220, "e2"), turn(310, 330, "e3")], true)
+  expect([keys(), log(agents)]).toEqual([["t1", "t2"], []])
+  rows(task(1, { created_ms: 100, state: "done", finished_ms: 300 }), task(2, { created_ms: 110, state: "cancelled", finished_ms: 305 }))
+  frame()
+  // Nobody is at work any more, so the panel is gone before the chat says so.
   expect(keys()).toEqual([])
-  expect([...agents.settled.get()].map(([ending, members]) => [ending, members.map(({ key }) => key)])).toEqual([["e3", ["t1", "t2"]]])
-  // The replies on the way were no end of the work.
-  expect([...agents.took.get()]).toEqual([["e3", 280]])
+  agents.setTurns([turn(50, 120), turn(210, 220), turn(310, 330)], true)
+  expect([log(agents), [...agents.took.get()]]).toEqual([["e330: t1 finished, t2 stopped"], [["e330", 280]]])
+})
+
+test("A result is logged once, below the turn that accepted it, live and after a reload", async () => {
+  const { agents, live, rows, keys, member, frame } = await setup(), result = { created_ms: 100, finished_ms: 150, state: "done" }
+  live(task(1, { created_ms: 100 }), agent(1), task(2, { created_ms: 100 }), agent(2))
+  rows(task(1, { ...result, rubric: accepted(0, "open") }))
+  agents.setTurns([turn(50, 160)], true)
+  frame()
+  expect([member("t1").state, keys(), log(agents), agents.announcement.get()]).toEqual(["reported", ["t2", "t1"], [], "Task 1: To check"])
+  const turns = [turn(50, 160), turn(170, 190), turn(200, 220)], graded = task(1, { ...result, rubric: accepted(180) })
+  rows(graded)
+  frame()
+  agents.setTurns(turns, true)
+  expect([keys(), log(agents)]).toEqual([["t2"], ["e190: t1 finished"]])
+  const again = await setup()
+  again.agents.setTurns(turns, true)
+  again.live(graded, agent(1), task(2, { created_ms: 100 }), agent(2))
+  expect([again.keys(), log(again.agents)]).toEqual([["t2"], ["e190: t1 finished"]])
+  // Its turn is not on screen yet, so it does not stand below another one.
+  again.agents.setTurns(turns.slice(2), false)
+  expect([again.keys(), log(again.agents)]).toEqual([["t2"], []])
+})
+
+test("A failure stays first until the user has a reply, or until whoever queued it is done", async () => {
+  const failed = (n: number, more = {}) => task(n, { created_ms: 100, finished_ms: 200, state: "failed", ...more }), child = { created_by: "w1", parent_task_id: "t1" }
+  const { agents, live, rows, keys, frame } = await setup(), begun = turn(50, 120, { own: true })
+  live(task(1, { created_ms: 100 }), agent(1), failed(2), agent(2), failed(3, child), agent(3, { parent_id: "w1" }))
+  agents.setTurns([begun, turn(210, 220)], true)
+  expect([keys(), log(agents)]).toEqual([["t2", "t3", "t1"], []])
+  // The user has written, and there is no reply yet.
+  agents.setTurns([begun, turn(210, 220), turn(230, null, { own: true })], true)
+  expect(keys()).toEqual(["t2", "t3", "t1"])
+  agents.setTurns([begun, turn(210, 220), turn(230, 240, { own: true })], true)
+  expect([keys(), log(agents)]).toEqual([["t1"], ["e240: t3 failed, t2 failed"]])
+  // It runs again, and fails again.
+  rows(task(2, { created_ms: 100 }), failed(3, { ...child, finished_ms: 250 }))
+  frame()
+  expect([keys(), log(agents)]).toEqual([["t3", "t1", "t2"], []])
+  rows(task(1, { created_ms: 100, finished_ms: 260, state: "done", rubric: accepted(0, "open") }))
+  frame()
+  expect([keys(), log(agents)]).toEqual([["t2", "t1"], []])
+  agents.setTurns([begun, turn(210, 220), turn(230, 240, { own: true }), turn(265, 270)], true)
+  expect([keys(), log(agents)]).toEqual([["t2", "t1"], ["e270: t3 failed"]])
+  rows(task(2, { created_ms: 100, finished_ms: 280, state: "cancelled" }))
+  frame()
+  expect(keys()).toEqual(["t1"])
+})
+
+test("An agent of which only the end is known is nowhere, and one cut off ends with its worker", async () => {
+  const { agents, live, rows, keys, frame } = await setup(), end = (id: string, seq: number, ts_ms: number) => event(id, "agent_end", { ok: true, seq, ts_ms })
+  live(task(1, { created_ms: 100 }), agent(1), event("w1", "agent_start", { seq: 1, ts_ms: 100 }))
+  agents.setTurns([turn(50, 120)], true)
+  rows(end("a1", 2, 110), { agent: { run_id: run, agent_id: "a2", parent_id: "w1", model: "claude-haiku-5-5" } }, end("a2", 3, 115))
+  rows({ agent: { run_id: run, agent_id: "a3", parent_id: "w1", title: "Helper" } }, event("a3", "agent_start", { seq: 4, ts_ms: 118 }))
+  frame()
+  expect([keys(), log(agents), agents.announcement.get(), Object.keys(agents.names.get())]).toEqual([["t1", "a3"], [], "Helper: Working", ["lead", "w1", "a3"]])
+  rows(end("w1", 5, 150), task(1, { created_ms: 100, finished_ms: 150, state: "done" }))
+  agents.setTurns([turn(50, 120), turn(155, 160)], true)
+  frame()
+  expect([keys(), log(agents)]).toEqual([[], ["e160: t1 finished, a3 stopped"]])
+})
+
+test("The most urgent one stands first, and only another state moves anybody", async () => {
+  const { live, rows, keys, frame, say, member } = await setup(), sent = { state: "open", passed: 0, total: 1, criteria: [], returns: [{ agent: "w4", failed: [] }], changes: [] }
+  live(task(1, { state: "queued", claimed_by: null }), task(2), agent(2), task(3), agent(3), task(4), agent(4), task(5), agent(5), task(6, { state: "failed", finished_ms: 9 }), agent(6))
+  expect(keys()).toEqual(["t6", "t2", "t3", "t4", "t5", "t1"])
+  rows(task(4, { rubric: sent }), { speech: { run_id: run, agent_id: "w5", text: "Reading" } })
+  frame()
+  expect([keys(), member("t4").state]).toEqual([["t6", "t2", "t3", "t4", "t5", "t1"], "returned"])
+  say(mail(20, "w5", "lead", "question", "Which port?", { referred: true }))
+  frame()
+  expect(keys()).toEqual(["t5", "t6", "t2", "t3", "t4", "t1"])
+})
+
+test("Below an agent that has left, its agents stand below the nearest one that is there, and so do its messages", async () => {
+  const { agents, live, rows, member, say, frame } = await setup(), below = (n: number, more = {}) => task(n, { created_ms: 100, created_by: "w" + (n - 1), parent_task_id: "t" + (n - 1), ...more })
+  const paths = () => agents.flights.get().flatMap(({ route }) => route?.paths.map(({ keys }) => keys.join(" ")) ?? ["nowhere"])
+  live(task(1, { created_ms: 100 }), agent(1), below(2), agent(2), below(3), agent(3), task(4, { created_ms: 100 }), agent(4))
+  say(mail(3, "w2", "w4", "note", "Hello"))
+  frame()
+  expect([member("t3").parent, paths()]).toEqual(["t2", ["t2 t1 lead t4"]])
+  rows(below(2, { state: "done", finished_ms: 200 }))
+  frame()
+  agents.setTurns([turn(210, 220)], true)
+  expect([member("t3").parent, paths()]).toEqual(["t1", ["t1 lead t4"]])
+  // The line of the checks belongs to the Orchestrator.
+  rows(task(1, { created_ms: 100, state: "done", finished_ms: 230, rubric: accepted(0, "open") }))
+  frame()
+  expect([member("t3").parent, member("t1").parent, paths()]).toEqual(["lead", "lead", ["lead t4"]])
+})
+
+test.each([["Working"], ["working…"], ["In progress"], ["Waiting on 2 child tasks"]])("An activity that says nothing is not printed: %s", async (text) => {
+  const { live, member } = await setup(), waits = text.startsWith("Waiting")
+  live(task(1), agent(1), event("w1", "agent_start"), waits ? { worker_state: { run_id: run, agent_id: "w1", state: "waiting", reason: text } } : { speech: { run_id: run, agent_id: "w1", text } })
+  expect(member("t1")).toMatchObject({ state: "working", now: "" })
 })
 
 test("What was finished before the window looked is no news", async () => {

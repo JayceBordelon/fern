@@ -9,13 +9,13 @@ interface Member {
   state: AgentState
   // The keys of those who have to finish first.
   after: readonly string[]
+  // What stands in its second line: its model, and what it does right now.
+  model: string
+  now: string
 }
 
 // Everything stands on the grid of the monospace font. These are the pixels of one character and of one line.
 export const cell = 7.2, line = 18
-
-// Whether an agent is at work, so it prints what it does right now.
-export const prints = (state: AgentState) => state === "working" || state === "returned"
 
 // Whom an agent still waits for.
 export const awaited = <M extends Member>({ state, after }: M, members: readonly M[]) =>
@@ -38,13 +38,14 @@ export interface Branch<M> extends Spot {
   below: readonly Branch<M>[]
 }
 
-// `root` is the key of the Orchestrator, which is no member.
+// `root` is the key of the Orchestrator, which is no member. Those whose work waits for its check share the last line.
 export function grow<M extends Member>(root: string, members: readonly M[]) {
   const top: Spot = { key: root, depth: 0, above: -1, lines: 1 }, spots = new Map([[root, top]]), needed = new Set(members.flatMap((member) => awaited(member, members)))
   let above = 0
-  const place = (parent: Spot): Branch<M>[] => members.filter((member) => member.parent === parent.key).map((member) => {
-    // The second line is for what it prints. Between two others that wait, one connector arrives above and one leaves below.
-    const lines = prints(member.state) || (needed.has(member) && awaited(member, members).length) ? 2 : 1
+  const checks = members.filter(({ state }) => state === "reported")
+  const place = (parent: Spot): Branch<M>[] => members.filter((member) => member.parent === parent.key && !checks.includes(member)).map((member) => {
+    // The second line is for its model and what it does. Between two others that wait, one connector arrives above and one leaves below.
+    const lines = member.model || member.now || (needed.has(member) && awaited(member, members).length) ? 2 : 1
     const branch = { key: member.key, member, depth: parent.depth + 1, above, lines, parent, below: [] as Branch<M>[] }
     above += lines
     spots.set(member.key, branch)
@@ -52,7 +53,9 @@ export function grow<M extends Member>(root: string, members: readonly M[]) {
     return branch
   })
   const branches = place(top)
-  return { branches, spots: spots as ReadonlyMap<string, Spot>, lines: above }
+  for (const { key } of checks) spots.set(key, { key, depth: 1, above, lines: 1, parent: top })
+  if (checks.length) above++
+  return { branches, checks, spots: spots as ReadonlyMap<string, Spot>, lines: above }
 }
 
 type Point = readonly [x: number, y: number]
@@ -91,7 +94,7 @@ export function waits(members: readonly Member[], spots: ReadonlyMap<string, Spo
   const groups = new Map<string, Pick<Wait, "from" | "to">>(), found: Wait[] = []
   for (const member of members) {
     const { above = 0 } = spots.get(member.key) ?? {}, others = awaited(member, members), key = others.map((other) => other.key).join(" ")
-    const from = others.flatMap((other) => spots.get(other.key) ?? []).map((spot) => middle(spot.above + spot.lines - 1))
+    const from = [...new Set(others.flatMap((other) => spots.get(other.key) ?? []).map((spot) => middle(spot.above + spot.lines - 1)))]
     if (key) groups.set(key, { from, to: [...(groups.get(key)?.to ?? []), middle(above)] })
   }
   for (const [key, { from, to }] of groups) {
