@@ -20,7 +20,7 @@ export function TaskReport({ task }: { task: string }) {
   return (
     <section className="report" aria-label={"Report about " + title} ref={show}>
       <p>{[status, role, id, model, via && "via Antigravity"].filter(Boolean).join(" · ")}</p>
-      <p className="quiet">{[...choice, access && access + " access", cost != null && "about $" + cost.toFixed(2)].filter(Boolean).join(" · ")}</p>
+      <p className="quiet">{[...choice, access && access + " access", cost != null && "about $" + cost.toFixed(cost < 0.01 ? 4 : 2)].filter(Boolean).join(" · ")}</p>
       {brief && <Part title="Task">{brief}</Part>}
       {result && <Part title="Result">{result}</Part>}
       {reason && reason !== result && <Part title="Reason">{reason}</Part>}
