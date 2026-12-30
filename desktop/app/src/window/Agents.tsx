@@ -3,7 +3,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useRef } from "react"
 import type { Flight } from "../lib/flights"
 import type { Readable } from "../state/store"
 import { useStore } from "../state/use"
-import { awaited, cell, grow, line, prints, waits, way, type Branch, type Spot, type Wait } from "../lib/tree"
+import { awaited, cell, grow, line, waits, way, type Branch, type Spot, type Wait } from "../lib/tree"
 import { agentWords, count, stuck, tally } from "../lib/words"
 import { useLines, useValue } from "../parts/hooks"
 import { Printed, Sign } from "../parts/Sign"
@@ -11,12 +11,12 @@ import { lead, type Member } from "../state/agents"
 import { useApp } from "./app"
 import "./agents.css"
 
-// Everybody who works on the job, beside the chat, as a terminal prints it. They are there to be watched, so none of them
-// takes a click or the focus. Only the panel does, while there is more in it than it shows.
+// Whoever works on the job right now or needs the user, beside the chat, as a terminal prints it. They are there to be watched, so
+// none of them takes a click or the focus. Only the panel does, while there is more in it than it shows.
 export const Agents = memo(function Agents() {
   const app = useApp(), { agents } = app, members = useStore(agents.running), panel = useRef<HTMLElement>(null), [first, end] = useLines(panel, line)
   const model = useValue(agents.outline, (outline) => outline?.nodes.get(lead)?.runs ?? "")
-  const { branches, spots, lines } = grow(lead, members), waiting = waits(members, spots), room = Math.max(0, ...waiting.map(({ place }) => place + 1))
+  const { branches, checks, spots, lines } = grow(lead, members), waiting = waits(members, spots), room = Math.max(0, ...waiting.map(({ place }) => place + 1))
   // The Orchestrator has the first line, and after the last one there is an empty one.
   const scrolls = lines + 2 > end - first, at = ({ key }: Member) => (spots.get(key)?.above ?? 0) + 1
   // Whoever scrolls it with the keys goes on in the message field once there is no more to scroll, or no panel. Without a
@@ -33,7 +33,10 @@ export const Agents = memo(function Agents() {
       {first > 0 && <More side="above" members={members.filter((member) => at(member) <= first)} />}
       <div className="agents-tree" style={{ "--room": room }}>
         <p className="agents-lead"><span className="strong">Orchestrator</span>{model && <><span className="unseen">, </span><span className="quiet">{model}</span></>}</p>
-        <ul role="list" className="branches" aria-label="Agents">{branches.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}</ul>
+        <ul role="list" className="branches" aria-label="Agents">
+          {branches.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}
+          {checks.length > 0 && <li><span className="unseen">{checks.length} to check: {checks.map(({ title }) => title).join(", ")}</span><span className="quiet" aria-hidden>{checks.length} to check</span></li>}
+        </ul>
         <svg className="agents-waits" aria-hidden>{waiting.map((wait) => <Waits key={wait.key} wait={wait} room={room} />)}</svg>
         <Letters spots={spots} flights={agents.flights} />
       </div>
@@ -42,10 +45,11 @@ export const Agents = memo(function Agents() {
   )
 })
 
-// A screen reader gets one sentence for each agent, as a single text, and nothing of the drawing.
+// The title has the first line, because that is what the user looks for. A screen reader gets one sentence for each agent, as a
+// single text, and nothing of the drawing.
 function Twig({ branch: { member, lines, below }, members }: { branch: Branch<Member>; members: readonly Member[] }) {
   const { title, model, state, now, share } = member, node = useRef<HTMLDivElement>(null), after = awaited(member, members)
-  const does = prints(state) ? ", " + now : "", needs = after.length ? ", waits for " + after.map((other) => other.title).join(", ") : ""
+  const does = now && ", " + now, needs = after.length ? ", waits for " + after.map((other) => other.title).join(", ") : ""
   useEffect(() => {
     if (stuck(state)) node.current?.scrollIntoView({ block: "nearest" })
   }, [state])
@@ -53,8 +57,8 @@ function Twig({ branch: { member, lines, below }, members }: { branch: Branch<Me
     <li>
       <span className="unseen">{`${title}${model && ", " + model}: ${agentWords[state]}${does}${needs}`}</span>
       <div className="agent" data-state={state} style={{ "--lines": lines }} ref={node} aria-hidden>
-        <Sign state={state} share={share} /><span className="agent-name cut">{title}</span><span className="agent-model">{model}</span><span className="state" data-state={state}>{agentWords[state].toLowerCase()}</span>
-        {prints(state) && <Printed text={now} />}
+        <Sign state={state} share={share} /><span className="agent-name cut">{title}</span>{state !== "working" && <span className="state" data-state={state}>{agentWords[state].toLowerCase()}</span>}
+        {(model || now) && <span className="agent-does"><span className="agent-model">{model}{model && now && " · "}</span>{now && <Printed text={now} />}</span>}
       </div>
       {below.length > 0 && <ul role="list" className="branches" aria-label={"Agents of " + title}>{below.map((branch) => <Twig key={branch.key} branch={branch} members={members} />)}</ul>}
     </li>
@@ -68,9 +72,10 @@ function Waits({ wait: { from, to, place }, room }: { wait: Wait; room: number }
   return <><path className="gap" d={path} /><path d={path} />{to.map((y) => <CaretLeftIcon key={y} className="arrow" x={start - 8} y={y - 6} size={12} weight="fill" />)}</>
 }
 
-// The messages between the agents. Each one moves along the connectors from its sender to its receiver, rests there and leaves.
+// The messages between the agents. Each one moves along the connectors from its sender to its receiver, rests there and leaves. It
+// does not start anew if its sender leaves the panel meanwhile.
 function Letters({ spots, flights }: { spots: ReadonlyMap<string, Spot>; flights: Readable<readonly Flight[]> }) {
-  const ways = useStore(flights).flatMap(({ id, phase, still, route }) => (route?.paths ?? []).map(({ keys }) => ({ key: [id, ...keys].join(" "), phase, still, path: way(spots, keys) })))
+  const ways = useStore(flights).flatMap(({ id, phase, still, route }) => (route?.paths ?? []).map(({ keys }) => ({ key: id + " " + keys.at(-1), phase, still, path: way(spots, keys) })))
   return (
     <div className="letters" aria-hidden>
       {ways.map(({ key, phase, still, path }) => path && <span key={key} data-phase={phase} data-still={still || undefined} style={{ offsetPath: `path("${path}")` }} />)}

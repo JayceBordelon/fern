@@ -171,6 +171,13 @@ test("A partial reply survives a failure, and the same id on the next turn is an
   expect(texts(live())).toEqual(["test", "🧭", "test", "next"])
 })
 
+test("A turn belongs to the user if they started it or wrote in it", () => {
+  const { conversation, draw } = setup([turn("a", { from: "agents", at_ms: 10 }), done(), turn("b", { from: "agents", at_ms: 2000 })])
+  expect(conversation.turns.map(({ own, from, until }) => [own, from, until])).toEqual([[false, 10, 1010], [false, 2000, null]])
+  draw({ type: "said", id: "s", from: "user", text: "Go on", images: 0 })
+  expect(conversation.turns.map(({ own }) => own)).toEqual([false, true])
+})
+
 test("Stored turns arrive newest first and whole, and a late output finds a command that is not on screen yet", () => {
   const { conversation } = setup([])
   const rows: Row[] = ["a", "b", "c"].flatMap((id): Row[] => [turn(id, { text: id }), { type: "item", item: { id, role: "assistant", text: "re " + id } }, done()])

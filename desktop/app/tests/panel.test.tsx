@@ -11,7 +11,7 @@ interface More {
   model?: string
 }
 
-const states: Partial<Record<AgentState, string>> = { queued: "queued", failed: "failed", finished: "done" }
+const states: Partial<Record<AgentState, string>> = { queued: "queued", failed: "failed", reported: "done", finished: "done" }
 
 // A chat in which the test says what each agent does.
 async function open() {
@@ -24,6 +24,7 @@ async function open() {
     daemon.row("task", {
       task_id: key, title, state: states[state] ?? "in_progress", position: made.indexOf(key), claimed_by: id, after, created_by: by, parent_task_id: parent?.toLowerCase() ?? null, model,
       ...state === "returned" && { rubric: { state: "open", passed: 0, total: 1, criteria: [{ id: "c1", text: "It works", result: "fail" }], returns: [{ agent: id, failed: [{ id: "c1" }] }], changes: [] } },
+      ...state === "reported" && { rubric: { state: "open", passed: 0, total: 1, criteria: [], returns: [], changes: [] } },
     })
     if (!id) return
     daemon.row("agent", { agent_id: id, task_id: key, parent_id: by, role: "implementer", title, model })
@@ -41,7 +42,7 @@ test("Every agent has a row with its state in words, below whoever started it", 
   change("Beta", "queued", { after: ["alpha"] })
   change("Helper", "queued", { parent: "Alpha" })
   await settle()
-  expect(texts(".agent")).toEqual(["AlphaworkingWriting claim.ts", "Helperqueued", "Betaqueued"])
+  expect(texts(".agent")).toEqual(["AlphaWriting claim.ts", "Helperqueued", "Betaqueued"])
   // A screen reader hears all changes of a moment in one sentence each.
   expect(texts("main > [role=status]")).toEqual(["Alpha: Working. Helper, Beta: Queued"])
   expect(all(".agents .arrow")).toHaveLength(1)
@@ -55,8 +56,8 @@ test("Every agent has a row with its state in words, below whoever started it", 
   expect(all(".agents ul").map((list) => ["role", "aria-label"].map((name) => list.getAttribute(name)))).toEqual([["list", "Agents"], ["list", "Agents of Alpha"]])
 })
 
-test("Every row has the short name of its model, also in the sentence for a screen reader", async () => {
-  const { change, settle, texts, all, daemon } = await open()
+test("The title and the word have the first line, the model begins the second one, and a screen reader hears all of it", async () => {
+  const { change, settle, texts, daemon } = await open()
   change("Alpha", "working", { now: "Writing claim.ts", model: "gpt-6.3-astra" })
   change("Beta", "queued", { model: "agy:claude-opus-5-5", after: ["alpha"] })
   // A subagent of Claude Code has no task. One says which model it runs on, and the other does not.
@@ -66,15 +67,30 @@ test("Every row has the short name of its model, also in the sentence for a scre
   }
   await settle()
   expect(texts(".agents-lead")).toEqual(["Orchestrator, Opus 5.6"])
-  expect(texts(".agent-model")).toEqual(["Astra 6.3", "Haiku 5.5", "", "Opus 5.5"])
+  expect(texts(".agent")).toEqual(["AlphaAstra 6.3 · Writing claim.ts", "Helper a1Haiku 5.5", "Helper a2", "BetaqueuedOpus 5.5"])
   expect(texts(".agents li > .unseen")).toEqual([
-    "Alpha, Astra 6.3: Working, Writing claim.ts", "Helper a1, Haiku 5.5: Working, Working", "Helper a2: Working, Working", "Beta, Opus 5.5: Queued, waits for Alpha",
+    "Alpha, Astra 6.3: Working, Writing claim.ts", "Helper a1, Haiku 5.5: Working", "Helper a2: Working", "Beta, Opus 5.5: Queued, waits for Alpha",
   ])
-  // Only the name gives way in a narrow panel.
-  expect(all(".agent > .cut").map(({ className }) => className)).toEqual(Array(4).fill("agent-name cut"))
+  // In a narrow panel only the title and what an agent does give way.
+  expect(texts(".agent .cut")).toEqual(["Alpha", "Writing claim.ts", "Helper a1", "Helper a2", "Beta"])
   daemon.emit("session-event", { type: "route", model: "gpt-6-luna", effort: "high", driver: "codex", workspace: daemon.workspace })
   await settle()
   expect(texts(".agents-lead")).toEqual(["Orchestrator, Luna 6"])
+})
+
+test("All who wait for their check are one quiet line, which stays with the Orchestrator until nothing is left", async () => {
+  const { change, settle, texts, all } = await open()
+  change("Alpha", "working", { now: "Writing claim.ts" })
+  for (const title of ["Beta", "Gamma", "Delta"]) change(title, "reported")
+  await settle()
+  expect([texts(".agent"), texts(".branches > li:last-child > *")]).toEqual([["AlphaWriting claim.ts"], ["3 to check: Beta, Gamma, Delta", "3 to check"]])
+  expect(texts(".tally")).toEqual(["1 agent working, 3 to check"])
+  change("Alpha", "finished")
+  await settle()
+  expect([texts(".agents-lead").length, all(".agent, .agents .printed, .agents .sign"), texts(".branches > li > .unseen")]).toEqual([1, [], ["3 to check: Beta, Gamma, Delta"]])
+  for (const title of ["Beta", "Gamma", "Delta"]) change(title, "finished")
+  await settle()
+  expect(all(".agents, .tally")).toEqual([])
 })
 
 test("Agents are there to be watched: nothing in the panel takes a click or the focus", async () => {
@@ -89,7 +105,7 @@ test("Agents are there to be watched: nothing in the panel takes a click or the 
 test("A panel that is too low for all of them says who is out of sight, and only then the keys reach it", async () => {
   const { change, settle, texts, all, wait } = await open()
   change("First", "asks")
-  for (let n = 0; n < 10; n++) change("Agent " + n, "queued")
+  for (let n = 0; n < 10; n++) change("Agent " + n, "queued", { model: "gpt-6-luna" })
   change("Last", "failed")
   await settle()
   const [panel] = all(".agents"), look = async (lines: number, scrolled = 0) => {
@@ -99,11 +115,11 @@ test("A panel that is too low for all of them says who is out of sight, and only
     await wait(50)
   }
   await look(6)
-  expect([texts(".more"), panel!.tabIndex]).toEqual([["Lastfailed8 queued"], 0])
+  expect([texts(".more"), panel!.tabIndex]).toEqual([["9 queued"], 0])
   await look(6, 8)
-  expect(texts(".more")).toEqual(["Firstneeds you7 queued"])
+  expect(texts(".more")).toEqual(["Firstneeds youLastfailed3 queued", "5 queued"])
   panel!.focus()
-  await look(14)
+  await look(24)
   expect([texts(".more"), panel!.tabIndex, document.activeElement]).toEqual([[], -1, document.querySelector("textarea")])
 })
 

@@ -1,12 +1,12 @@
 // What the window says about an agent and about time. Every state has one name.
 import type { Step } from "../bridge/data"
 
-// The most urgent one first.
-export const agentStates = ["asks", "failed", "returned", "working", "queued", "stopped", "finished"] as const
+// The most urgent one first. The work of one that has reported waits for the check of the Orchestrator.
+export const agentStates = ["asks", "failed", "returned", "working", "queued", "reported", "stopped", "finished"] as const
 export type AgentState = (typeof agentStates)[number]
 
 export const agentWords: Record<AgentState, string> = {
-  asks: "Needs you", failed: "Failed", returned: "Sent back", working: "Working", queued: "Queued", stopped: "Stopped", finished: "Finished",
+  asks: "Needs you", failed: "Failed", returned: "Sent back", working: "Working", queued: "Queued", reported: "To check", stopped: "Stopped", finished: "Finished",
 }
 
 // How far a step of a plan is.

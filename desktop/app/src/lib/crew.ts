@@ -236,6 +236,8 @@ export class Crew {
       if (item.seq! <= this.after) return null
       this.after = item.seq!
     }
+    // Claude Code also reports the end of helpers that it never announced. Nobody has seen them work, so they are no agents.
+    if (item.kind === "agent_end" && !workerId.test(id) && this.workers.get(id)?.since == null) return null
     const agent = this.worker(id), seq = Number.isSafeInteger(item.seq) ? item.seq! : agent.seq
     if (item.kind === "usage") {
       const usd = item.estimated_usd
@@ -362,6 +364,7 @@ export class Crew {
     agent.orphan = false
     for (const helper of this.workers.values()) {
       if (helper.parent !== agent.id || helper.task || !helper.alias.startsWith("s") || !helper.state || finals.has(helper.state)) continue
+      helper.changed = Math.max(helper.changed, agent.changed)
       this.finish(helper, "stopped", seq, replay, initialRoster)
       helper.orphan = true
     }

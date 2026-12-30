@@ -203,7 +203,7 @@ export class Job {
   }
 
   private show(agent: Agent) {
-    const { host } = this, { key, title, state, id, after, criteria, sent } = agent, over = ["failed", "finished"].includes(state), known = host.tasks.get(key)
+    const { host } = this, { key, title, state, id, after, criteria, sent } = agent, over = ["reported", "failed", "finished"].includes(state), known = host.tasks.get(key)
     const task: Omit<TaskRow, "run_id"> = {
       ...known, task_id: key, title, state: states[state], position: this.agents.indexOf(agent), claimed_by: id || null, created_by: this.who(agent.parent)?.id ?? "lead",
       parent_task_id: agent.parent || null, after: [...after], role: "implementer", model: agent.model, effort: "high", workspace: "own", full_access: true,

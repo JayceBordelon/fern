@@ -16,18 +16,21 @@ One dark surface like a terminal, divided by space and thin square lines. No gra
 
 ## Agents
 
-Agents stand in a tree, and so do the tasks in the diagrams. Each has a line with its sign, its name, its model and the word for its state. In a narrow panel the name is cut first. The line below says what it runs right now.
+Agents stand in a tree, and so do the tasks in the diagrams. The first line of an agent has its sign, its name and the word for its state. The second one begins with its model and says what it runs right now, in quiet text. In a narrow panel what it runs is cut first, then the name. The model and the word stay whole.
+
+The panel shows only what goes on or needs the user. What is over moves into the chat as a line. In the panel, whoever needs the user stands first, then who failed, who works, who is queued and who is done.
 
 | State | Sign | Word |
 |---|---|---|
 | Queued | Empty circle | Quiet |
-| Working | Circle that fills up with the progress | Quiet |
+| Working | Circle that fills up with the progress | None in the panel, because the sign and the line below say it |
+| Waits for its check | None. All of them share one line, such as `3 to check` | Quiet |
 | Finished | Check mark in green | Quiet |
 | Sent back | Arrow to the left in yellow | Yellow |
 | Failed | Cross in red | Red and bold |
 | Needs you | Question mark in blue | Bold on a blue ground, the strongest of all |
 
-- The word always stands beside the sign, so nobody has to know the color.
+- Any other word always stands beside the sign, so nobody has to know the color.
 - A connector on the right leads from each agent to the one that waits for it.
 - A message is a small square that rides on the lines from the sender to the recipient.
 - With reduced motion nothing moves. Whatever plays by itself has a button to pause it.

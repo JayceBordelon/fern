@@ -7,9 +7,9 @@ import { pageTimers, type Timers } from "../lib/clock"
 import { Crew, type AskedQuestion, type Exchange } from "../lib/crew"
 import { Flights, type Flight } from "../lib/flights"
 import type { Family } from "../lib/models"
-import { closed, outline, type Lead, type Node, type Outline } from "../lib/outline"
+import { closed, outline, type Lead, type Node, type Outline, type Stop } from "../lib/outline"
 import { pageClock, type Clock } from "../lib/stream"
-import { agentWords, type AgentState } from "../lib/words"
+import { agentStates, agentWords, type AgentState } from "../lib/words"
 import { placeWork, type Turn } from "../lib/work"
 import type { Questions } from "./questions"
 import { Store } from "./store"
@@ -19,14 +19,14 @@ export const lead = "lead"
 
 export interface Member {
   key: string
-  // Whoever started it, and the keys of those who have to finish first.
+  // Whoever started it, or who stands above that one if it has left the panel. Then the keys of those who have to finish first.
   parent: string
   after: readonly string[]
   state: AgentState
   title: string
   // The short name of its model, or nothing if that is not known.
   model: string
-  // What it does right now.
+  // What it does right now, or nothing if nobody knows more than that it works.
   now: string
   // How much of its work is done, from 0 to 1. Nobody knows it before the agent has said so.
   share: number | undefined
@@ -34,27 +34,32 @@ export interface Member {
 
 function stateOf({ key, state, grade }: Node, asking: ReadonlySet<string>): AgentState {
   if (asking.has(key)) return "asks"
-  if (state === "failed" || state === "queued") return state
+  if (state === "failed" || state === "queued" || state === "reported") return state
   if (state === "done") return "finished"
   if (closed({ state })) return "stopped"
   return grade?.tone === "return" ? "returned" : "working"
 }
 
+// The sign already says that it works, and those it waits for stand below it.
+const said = /^(working|in progress|waiting on \d+ child tasks?)\W*$/i
+
 function doing({ state, status, asked, step, say }: Node) {
-  if (state === "reported") return "Waiting for its check"
   if (asked) return "Waiting for an answer"
   if (state === "offline") return "No connection"
-  if (state === "waiting") return status
-  return step || say || (state === "starting" ? "Starting" : "Working")
+  if (state === "waiting") return said.test(status) ? "" : status
+  return [step, say].find((text) => text && !said.test(text)) ?? (state === "starting" ? "Starting" : "")
 }
 
-function memberOf(node: Node, asking: ReadonlySet<string>): Member {
-  const [done = 0, total = 0] = node.progress?.split("/").map(Number) ?? []
+function memberOf(node: Node, asking: ReadonlySet<string>, parent = lead): Member {
+  const [done = 0, total = 0] = node.progress?.split("/").map(Number) ?? [], state = stateOf(node, asking)
   return {
-    key: node.key, parent: node.parent?.key ?? lead, after: node.task?.after ?? [], state: stateOf(node, asking), title: node.title, model: node.runs,
-    now: doing(node), share: node.state === "reported" ? 1 : total ? done / total : undefined,
+    key: node.key, parent, after: node.task?.after ?? [], state, title: node.title, model: node.runs,
+    now: state === "working" || state === "returned" ? doing(node) : "", share: total ? done / total : undefined,
   }
 }
+
+// The most urgent one first. Work that was sent back is work like any other, so going on with it moves nobody.
+const rank = ({ state }: Member) => agentStates.indexOf(state === "returned" ? "working" : state)
 
 // Keeps every member, and the list itself, that is the same as before.
 function share(previous: readonly Member[], next: Member[]) {
@@ -92,9 +97,9 @@ export interface AgentOptions {
 }
 
 export class Agents {
-  // Those who take part in the work right now, until all of it is done. They stand beside the chat.
+  // Those who stand beside the chat, as `placeWork` says, in the order of their lines.
   readonly running = new Store<readonly Member[]>([])
-  // Those who were done together, by the entry of the conversation after which that was.
+  // Those who were done, by the entry of the conversation after which the chat says so.
   readonly settled = new Store<ReadonlyMap<string, readonly Member[]>>(new Map())
   // How long the work took, by each ending after which nothing was left to do.
   readonly took = new Store<ReadonlyMap<string, number>>(new Map())
@@ -260,12 +265,25 @@ export class Agents {
   private arrange() {
     const data = this.outline.get(), { asking } = this
     const { running, settled, took } = placeWork(data?.all ?? [], this.turns, this.whole), before = this.settled.get()
-    const keys = new Set([lead, ...running.map(({ key }) => key)]), members = running.toSorted((a, b) => a.position - b.position).map((node) => memberOf(node, asking))
-    this.running.set(share(this.running.get(), members.map((member) => (keys.has(member.parent) ? member : { ...member, parent: lead }))))
+    // Those who wait for their check have no line of their own, so nobody stands below them.
+    const lines = new Set(running.filter(({ state }) => state !== "reported").map(({ key }) => key))
+    const above = (node?: Node): string => (!node ? lead : lines.has(node.key) ? node.key : above(node.parent))
+    const members = running.toSorted((a, b) => a.position - b.position).map((node) => memberOf(node, asking, lines.has(node.key) ? above(node.parent) : lead)).toSorted((a, b) => rank(a) - rank(b))
+    this.running.set(share(this.running.get(), members))
     const lists = new Map([...settled].map(([key, nodes]) => [key, share(before.get(key) ?? [], nodes.map((node) => memberOf(node, asking)))]))
     if (lists.size !== before.size || [...lists].some(([key, list]) => list !== before.get(key))) this.settled.set(lists)
     if (JSON.stringify([...took]) !== JSON.stringify([...this.took.get()])) this.took.set(took)
-    if (data && this.visible) this.schedule.place(data.agents, keys)
+    if (!data || !this.visible) return
+    // A message of an agent without a line starts or ends at whoever stands above it.
+    const parents = new Map(members.map(({ key, parent }) => [key, parent])), stops = new Map<string, Stop>([[lead, { key: lead, depth: 0 }]])
+    const stop = (key: string): Stop => {
+      const known = stops.get(key)
+      if (known) return known
+      const parent = stop(parents.get(key) ?? lead), made = { key, parent, depth: parent.depth + 1 }
+      stops.set(key, made)
+      return made
+    }
+    this.schedule.place(new Map([...data.agents].map(([id, node]) => [id, stop(parents.has(node.key) ? node.key : above(node.parent))])), new Set([lead, ...parents.keys()]))
   }
 
   // Tells a question for the user once, and otherwise who has another state now, in one sentence for each state.
