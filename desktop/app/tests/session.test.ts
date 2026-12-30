@@ -203,6 +203,14 @@ test("Stop pauses what waited, a held key stops only once, and Resume sends in o
   expect(sent("again")).toHaveLength(1)
 })
 
+test("The chat names the notes that went along and those a model saved, in their own words", async () => {
+  const { daemon, notes, wait } = await openPage("finished"), saved = "The Orchestrator saved a note: “Fern uses npm”. Edit, pause or delete it in Settings, Personalization."
+  const along = "Notes that went along with this message: “Fern uses npm”, “Reply in German”"
+  for (const text of [along, saved, "Fern was stopped."]) daemon.store({ type: "note", text })
+  await wait()
+  expect(notes().slice(-3)).toEqual([along, saved, "Heldout was stopped."])
+})
+
 test("Stop waits for a compaction, a second Stop does not, and a failed Stop returns to the turn", async () => {
   const { session, daemon, wait, sent, send, text, state, chat } = await openPage("compacting")
   const label = () => session.conversation.status.get().label
