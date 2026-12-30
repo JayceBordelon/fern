@@ -23,21 +23,11 @@ const MAX_WORD: usize = 128;
 /// The workspace of an event that was deleted from the log, although the open session still needs it.
 /// No workspace has this number, and unlike an event without one it is never filed again.
 const HIDDEN: i64 = 0;
-/// The source of Fern's own telemetry. No caller can claim it.
-const TELEMETRY: &str = "garden";
+/// The source of Heldout's own telemetry. No caller can claim it.
+const TELEMETRY: &str = "telemetry";
 
 /// What v10 adds. Every event stored before it was telemetry. Preserve its stored source name.
 pub(crate) const SCHEMA: &str = "
-ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'garden';
-ALTER TABLE events ADD COLUMN source_seq INTEGER;
-ALTER TABLE events ADD COLUMN event_id TEXT;
-ALTER TABLE events ADD COLUMN parent_id TEXT;
-ALTER TABLE events ADD COLUMN turn_id TEXT;
-ALTER TABLE events ADD COLUMN attempt_id TEXT;
-ALTER TABLE events ADD COLUMN model TEXT;
-ALTER TABLE events ADD COLUMN status TEXT;
-ALTER TABLE events ADD COLUMN scope INTEGER;
-UPDATE events SET event_id = dkey, status = CASE ok WHEN 1 THEN 'succeeded' WHEN 0 THEN 'failed' END;
 CREATE INDEX events_scope ON events (scope) WHERE scope IS NOT NULL;
 CREATE TABLE ledger_scopes (id INTEGER PRIMARY KEY, workspace_id TEXT NOT NULL, profile_id TEXT NOT NULL, UNIQUE (workspace_id, profile_id));
 CREATE TABLE ledger_agents (run_id TEXT NOT NULL, agent_id TEXT NOT NULL, scope INTEGER NOT NULL, PRIMARY KEY (run_id, agent_id)) WITHOUT ROWID;
@@ -66,7 +56,7 @@ const ENVELOPE: [&str; 3] = ["op", "workspace_id", "profile_id"];
 const INSERT: &str = "INSERT INTO events (source, kind, event_id, parent_id, run_id, session_id, turn_id, attempt_id, agent_id, model, harness, tool, status, source_seq, tok_in, tok_out, dkey, scope, ts_ms, recv_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20) ON CONFLICT (dkey) DO NOTHING RETURNING seq";
 /// Finds a repeated event by the first 17 values of `INSERT`. Only the times can differ.
 const REPEATED: &str = "SELECT seq FROM events WHERE source IS ?1 AND kind IS ?2 AND event_id IS ?3 AND parent_id IS ?4 AND run_id IS ?5 AND session_id IS ?6 AND turn_id IS ?7 AND attempt_id IS ?8 AND agent_id IS ?9 AND model IS ?10 AND harness IS ?11 AND tool IS ?12 AND status IS ?13 AND source_seq IS ?14 AND tok_in IS ?15 AND tok_out IS ?16 AND dkey = ?17";
-const ITEM: &str = "1 AS version, tok_in, tok_out, estimated_usd, seq, event_id, parent_id, source, CASE source WHEN 'garden' THEN seq ELSE source_seq END AS source_seq, run_id, NULLIF(session_id, '') AS session_id, turn_id, attempt_id, agent_id, model, harness, kind, tool, status, ts_ms, recv_ms";
+const ITEM: &str = "1 AS version, tok_in, tok_out, estimated_usd, seq, event_id, parent_id, source, CASE source WHEN 'telemetry' THEN seq ELSE source_seq END AS source_seq, run_id, NULLIF(session_id, '') AS session_id, turn_id, attempt_id, agent_id, model, harness, kind, tool, status, ts_ms, recv_ms";
 /// The names a query looks through. Ids have exact filters instead.
 const NAMES: &str = "lower(concat_ws(' ', kind, tool, status, source, harness, model, agent_id))";
 
@@ -94,7 +84,7 @@ pub(crate) fn append_in(tx: &Transaction<'_>, request: &Value) -> Result<Value> 
     word(request, "kind")?;
     ensure!(
         !matches!(word(request, "source")?, TELEMETRY | "message"),
-        "ledger: only Fern records telemetry and agent messages"
+        "ledger: only Heldout records telemetry and agent messages"
     );
     let mut row = Vec::with_capacity(FIELDS.len() + 5);
     for field in FIELDS {
@@ -500,7 +490,7 @@ mod tests {
         let found = search("a").await?;
         assert_eq!(ids(&found), ["early", "opened", "ended"]);
         let early = &found["items"][0];
-        assert_eq!(early["source"], "garden");
+        assert_eq!(early["source"], "telemetry");
         assert_eq!(early["source_seq"], early["seq"]);
         assert_eq!(early["model"], "gpt-6.3-astra");
         assert_eq!(early["session_id"], Value::Null);
@@ -534,7 +524,7 @@ mod tests {
         assert_eq!(store.replay_page(0, 99, None).await?.len(), 7);
         let run = store.replay_page(0, 99, Some("r1".to_owned())).await?;
         assert_eq!(run.len(), 6);
-        let forged = event("a", "forged", json!({"source": "garden"}));
+        let forged = event("a", "forged", json!({"source": "telemetry"}));
         assert!(store.ledger(forged).await.is_err());
         store.close().await
     }
@@ -615,9 +605,9 @@ mod tests {
     #[tokio::test]
     async fn deletion_is_final_and_leaves_no_trace_on_disk() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("fern.db")).await?;
+        let store = Store::open(&dir.path().join("heldout.db")).await?;
         let on_disk = |text: &str| {
-            ["fern.db", "fern.db-wal"].iter().any(|name| {
+            ["heldout.db", "heldout.db-wal"].iter().any(|name| {
                 let bytes = std::fs::read(dir.path().join(name)).unwrap();
                 bytes
                     .windows(text.len())
@@ -736,16 +726,16 @@ mod tests {
     #[tokio::test]
     async fn acknowledged_events_survive_a_crash() -> Result<()> {
         let (running, crashed) = (tempfile::tempdir()?, tempfile::tempdir()?);
-        let store = Store::open(&running.path().join("fern.db")).await?;
+        let store = Store::open(&running.path().join("heldout.db")).await?;
         let last = event("a", "e2", json!({"run_id": "r1"}));
         store.ledger(event("a", "e1", json!({}))).await?;
         let stored = store.ledger(last.clone()).await?;
         // What a killed daemon leaves behind: no close, and the newest writes only in the log.
-        for name in ["fern.db", "fern.db-wal"] {
+        for name in ["heldout.db", "heldout.db-wal"] {
             std::fs::copy(running.path().join(name), crashed.path().join(name))?;
         }
 
-        let recovered = Store::open(&crashed.path().join("fern.db")).await?;
+        let recovered = Store::open(&crashed.path().join("heldout.db")).await?;
         let found = recovered.ledger(request("a", "search", json!({}))).await?;
         assert_eq!(ids(&found), ["e1", "e2"]);
         let retried = recovered.ledger(last).await?;

@@ -1,14 +1,11 @@
 //! Requests run in order on an in-memory database and a temporary folder with a fixed clock. No daemon,
 //! home or network.
-use super::{
-    Folder, NOTES, Project, QUOTES, apply_at, claims, claims::Claim, init, moved, recall::Lexical,
-};
+use super::{Folder, NOTES, Project, QUOTES, apply_at, claims, claims::Claim, recall::Lexical};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
@@ -70,7 +67,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let conn = Connection::open_in_memory().unwrap();
-        init(&conn).unwrap();
+        conn.execute_batch(super::SCHEMA).unwrap();
         Self {
             conn,
             home: tempfile::tempdir().unwrap(),
@@ -192,17 +189,6 @@ fn the_shared_contract_holds() -> Result<()> {
         memory.now += later * DAY;
         assert_eq!(memory.raw(HERE, request.clone())?, reply, "{request}");
     }
-    Ok(())
-}
-
-#[test]
-fn creating_the_tables_again_keeps_every_note() -> Result<()> {
-    let mut memory = Fixture::new();
-    memory.save("Use tabs.");
-    let tx = memory.conn.transaction()?;
-    init(&tx)?;
-    tx.commit()?;
-    assert_eq!(texts(&memory.list()["items"]), ["Use tabs."]);
     Ok(())
 }
 
@@ -611,7 +597,7 @@ fn a_reset_clears_one_workspace_or_everything() -> Result<()> {
     memory.correct("a", "Use pnpm instead of npm.");
     memory.at(OTHER, json!({"op": "save", "text": "Use spaces."}))?;
     // The usage totals live in another module and must not outlast the notes they count.
-    crate::impact::init(&memory.conn)?;
+    memory.conn.execute_batch(crate::impact::SCHEMA)?;
     for workspace in [HERE, OTHER] {
         let skip = json!({"outcome": "skip"});
         crate::impact::record(&memory.conn, &skip, workspace, memory.now)?;
@@ -644,7 +630,7 @@ fn a_reset_clears_one_workspace_or_everything() -> Result<()> {
 }
 
 #[test]
-fn a_file_changed_by_hand_counts_at_once_and_keeps_what_fern_does_not_know() -> Result<()> {
+fn a_file_changed_by_hand_counts_at_once_and_keeps_what_heldout_does_not_know() -> Result<()> {
     let mut memory = Fixture::new();
     memory.save("Use tabs.");
     let [file] = &memory.files()[..] else {
@@ -803,7 +789,7 @@ fn an_edit_never_replaces_a_change_that_the_user_has_not_seen() -> Result<()> {
 }
 
 #[test]
-fn only_temporary_files_of_fern_are_cleaned_up() {
+fn only_temporary_files_of_heldout_are_cleaned_up() {
     let mut memory = Fixture::new();
     let left = format!("global/.heldout-{}", "0a".repeat(16));
     let own = [
@@ -867,7 +853,7 @@ fn two_writers_at_once_lose_no_note() {
             let root = &root;
             scope.spawn(move || {
                 let mut conn = Connection::open_in_memory().unwrap();
-                init(&conn).unwrap();
+                conn.execute_batch(super::SCHEMA).unwrap();
                 for i in 0..20 {
                     // The same words, so both want the same file name at the same time.
                     let text = format!("Name it {i}. {writer}");
@@ -888,99 +874,6 @@ fn two_writers_at_once_lose_no_note() {
         .map(|item| item["id"].to_string())
         .collect();
     assert_eq!((texts(&items).len(), ids.len()), (40, 40));
-}
-
-/// What 1.1.0 kept, with notes of an account and of working signed out.
-const OLD: &str = "
-CREATE TABLE memory_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id TEXT NOT NULL, workspace_id TEXT NOT NULL, stage TEXT NOT NULL, text TEXT NOT NULL, always INTEGER NOT NULL, enabled INTEGER NOT NULL, learned INTEGER NOT NULL, at_ms INTEGER NOT NULL, edited_ms INTEGER);
-CREATE TABLE memory_ratings (note_id INTEGER NOT NULL, workspace_id TEXT NOT NULL, helpful INTEGER NOT NULL, PRIMARY KEY (note_id, workspace_id));
-CREATE TABLE tasks (cwd TEXT);
-CREATE TABLE sessions (state TEXT);
-CREATE TABLE projects (id INTEGER, name TEXT);
-CREATE TABLE project_folders (workspace_id TEXT, project_id INTEGER);
-INSERT INTO projects VALUES (1, 'My Shop');
-INSERT INTO project_folders VALUES ('ws-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 1);
-INSERT INTO memory_notes VALUES
-    (1, 'local', '', 'any', 'Keep answers short.', 1, 1, 0, 1700000000000, NULL),
-    (2, 'account', 'ws-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'any', 'Use tabs.', 0, 0, 0, 1700000060000, 1700000120000),
-    (3, 'account', 'ws-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210', 'chat', 'Use pnpm, not npm.', 0, 1, 1, 1700000180000, NULL);
-INSERT INTO memory_ratings VALUES (1, 'a', 1), (1, 'b', 1), (3, 'a', 1), (3, 'b', 0);
-";
-
-#[test]
-fn old_notes_of_every_profile_become_files_once() -> Result<()> {
-    let mut memory = Fixture::new();
-    memory.conn.execute_batch(OLD)?;
-    let start = |memory: &Fixture| -> Result<bool> {
-        let Some(places) = moved::pending(&memory.conn)? else {
-            return Ok(false);
-        };
-        let projects: BTreeMap<_, _> = places
-            .into_iter()
-            .map(|place| {
-                let name = place.name.as_deref().unwrap_or("folder");
-                (place.id.clone(), Project::new(name, None, &[&place.id]))
-            })
-            .collect();
-        moved::apply(&memory.conn, &memory.root(), &projects)?;
-        Ok(true)
-    };
-    // It stops after the second file and before that one is recorded.
-    memory.conn.execute_batch(
-        "CREATE TRIGGER stop BEFORE INSERT ON memory_moved WHEN new.note_id = 2
-         BEGIN SELECT raise(ABORT, 'stopped'); END;",
-    )?;
-    assert!(start(&memory).is_err());
-    assert_eq!(memory.files().len(), 2);
-    memory.conn.execute_batch("DROP TRIGGER stop")?;
-    assert!(start(&memory)?);
-    let files = [
-        "global/keep-answers-short.md",
-        "projects/folder-fedcba98/use-pnpm-not-npm.md",
-        "projects/my-shop-01234567/use-tabs.md",
-    ];
-    assert_eq!(memory.files(), files);
-
-    let here = memory.raw(HERE, json!({"op": "list"}))?["items"].clone();
-    assert_eq!(texts(&here), ["Keep answers short.", "Use tabs."]);
-    assert_eq!(
-        (&here[0]["always"], &here[0]["helpful"]),
-        (&json!(true), &json!(true))
-    );
-    assert_eq!(here[1]["enabled"], false);
-    let source = json!({"kind": "user", "at": 1700000060000_i64, "edited": 1700000120000_i64});
-    assert_eq!(here[1]["source"], source);
-    let there = memory.raw(OTHER, json!({"op": "list"}))?["items"][1].clone();
-    assert_eq!(
-        (&there["stage"], &there["source"]["kind"]),
-        (&json!("chat"), &json!("learned"))
-    );
-    // Two workspaces rated it differently, so it has no rating now.
-    assert_eq!(there["helpful"], Value::Null);
-
-    // A note deleted by hand stays deleted, and its row stays as the backup.
-    fs::remove_file(memory.root().join(files[0]))?;
-    assert!(!start(&memory)?);
-    assert_eq!(memory.files(), files[1..]);
-    assert_eq!(memory.count("memory_notes"), 3);
-    Ok(())
-}
-
-#[test]
-fn old_notes_that_say_the_same_in_two_projects_both_stay() -> Result<()> {
-    let memory = Fixture::new();
-    memory.conn.execute_batch(OLD)?;
-    memory
-        .conn
-        .execute_batch("UPDATE memory_notes SET text = 'Use tabs.', at_ms = 1700000000000")?;
-    moved::apply(&memory.conn, &memory.root(), &BTreeMap::new())?;
-    let files = [
-        "global/use-tabs.md",
-        "projects/folder-01234567/use-tabs.md",
-        "projects/folder-fedcba98/use-tabs.md",
-    ];
-    assert_eq!(memory.files(), files);
-    Ok(())
 }
 
 #[test]

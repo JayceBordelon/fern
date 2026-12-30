@@ -9,7 +9,7 @@ pub(super) const CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 echo '{"type":"system","subtype":"init","session_id":"test-session"}'
 while IFS= read -r record; do
-  printf '%s\n' "$record" >> "$FERN_AGENT.input"
+  printf '%s\n' "$record" >> "$HELDOUT_AGENT.input"
   task=${record%%"Do your task yourself"*}
   case "$task" in *crossing*) echo '{"type":"result","result":"before"}' ;; esac
   printf '{"isReplay":true,%s\n' "${record#?}"
@@ -30,10 +30,10 @@ case "$1" in
     echo '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":20}}}}'
     exit ;;
 esac
-/bin/cat >> "$FERN_AGENT.input"
+/bin/cat >> "$HELDOUT_AGENT.input"
 echo '{"type":"thread.started","thread_id":"thread"}'
-while [ ! -f "$FERN_AGENT.go" ]; do /bin/sleep 0.02; done
-/bin/rm "$FERN_AGENT.go"
+while [ ! -f "$HELDOUT_AGENT.go" ]; do /bin/sleep 0.02; done
+/bin/rm "$HELDOUT_AGENT.go"
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"turn"}}'
 echo '{"type":"turn.completed"}'
 "#;
@@ -856,14 +856,14 @@ isolated_test!(what_an_agent_read_is_saved_when_it_is_cut_off, async {
 
 /// Lets the stub report a retry on its error output before it answers, then runs `last`.
 fn reconnects(last: &str) {
-    let go = "/bin/rm \"$FERN_AGENT.go\"\n";
+    let go = "/bin/rm \"$HELDOUT_AGENT.go\"\n";
     assert!(CODEX.contains(go));
     let codex = CODEX.replace(go, &format!("{go}echo Reconnecting... >&2\n"));
     fs::write("codex", format!("{codex}{last}\n")).unwrap();
 }
 
 isolated_test!(
-    an_answer_counts_although_its_error_output_waited_for_fern,
+    an_answer_counts_although_its_error_output_waited_for_heldout,
     async {
         reconnects("");
         let run = Run::open().await;
@@ -882,7 +882,7 @@ isolated_test!(
         let client = pid(&run.app, "w1").unwrap();
         fs::write("w1.go", "").unwrap();
         reaped(client).await;
-        // Longer than Fern waits for the output of a client that has ended.
+        // Longer than Heldout waits for the output of a client that has ended.
         for _ in 0..45 {
             tick().await;
         }

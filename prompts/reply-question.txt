@@ -1,1 +1,1 @@
- Respond with tell_worker to FERN_FROM, kind answer, re FERN_SEQ.
+ Respond with tell_worker to HELDOUT_FROM, kind answer, re HELDOUT_SEQ.

@@ -137,7 +137,7 @@ export class Crew {
 
   constructor(readonly run = "", private readonly onMessage?: (message: Exchange) => void) {}
 
-  // Fern workers keep their id. Other agents, such as Claude subagents, get s1, s2, ... as they join.
+  // Heldout workers keep their id. Other agents, such as Claude subagents, get s1, s2, ... as they join.
   worker(id: string) {
     const known = this.workers.get(id)
     if (known) return known
@@ -178,7 +178,7 @@ export class Crew {
       if (next.effort != null) agent.effort = line(next.effort, 64)
       if (next.title != null) agent.title = line(next.title, maxText)
       if (Object.hasOwn(next, "effort_source"))
-        agent.effortSource = ["default", "explicit", "climbed"].includes(next.effort_source!) ? next.effort_source! : ""
+        agent.effortSource = ["default", "explicit"].includes(next.effort_source!) ? next.effort_source! : ""
       if (Object.hasOwn(next, "access")) agent.full = next.access === "full"
       return { id }
     }

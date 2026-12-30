@@ -197,7 +197,7 @@ function remember() {
   const {flow, worker, by, step} = state;
   const place = flow === "overview" ? "" : flow === "ask" ? `${flow}/${worker}/${by}/${step + 1}` : `${flow}/${step + 1}`;
   try { history.replaceState(null, "", place ? "#" + place : location.pathname + location.search); } catch { /* The page works without it. */ }
-  if (embedded) parent.postMessage({type: "fern-diagram-place", place}, location.origin);
+  if (embedded) parent.postMessage({type: "heldout-diagram-place", place}, location.origin);
 }
 function recall() {
   const place = location.hash.slice(1).split("/");
@@ -280,15 +280,15 @@ if (embedded) {
   addEventListener("message", e => {
     const msg = e.data || {};
     if (e.source !== parent || e.origin !== location.origin) return;
-    if (msg.type === "fern-diagram-theme") root.dataset.appearance = msg.theme === "light" ? "light" : "dark";
-    if (msg.type === "fern-diagram-place" && msg.place !== location.hash.slice(1)) {
+    if (msg.type === "heldout-diagram-theme") root.dataset.appearance = msg.theme === "light" ? "light" : "dark";
+    if (msg.type === "heldout-diagram-place" && msg.place !== location.hash.slice(1)) {
       history.replaceState(history.state, "", msg.place ? "#" + msg.place : location.pathname + location.search);
       recall();
       render(true);
     }
   });
-  new ResizeObserver(() => parent.postMessage({type: "fern-diagram-height", height: Math.ceil(document.body.getBoundingClientRect().height)}, location.origin)).observe(document.body);
-  parent.postMessage({type: "fern-diagram-ready"}, location.origin);
+  new ResizeObserver(() => parent.postMessage({type: "heldout-diagram-height", height: Math.ceil(document.body.getBoundingClientRect().height)}, location.origin)).observe(document.body);
+  parent.postMessage({type: "heldout-diagram-ready"}, location.origin);
 }
 
 recall();

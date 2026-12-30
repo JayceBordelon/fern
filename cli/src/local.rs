@@ -55,7 +55,7 @@ fn check_owner(path: &Path, socket: bool) -> Result<()> {
             } else {
                 meta.is_dir()
             },
-        "Fern's local endpoint needs private owner-only permissions."
+        "Heldout's local endpoint needs private owner-only permissions."
     );
     Ok(())
 }
@@ -88,7 +88,7 @@ pub(crate) fn telemetry_key() -> Result<String> {
     // SAFETY: geteuid reads the effective user ID.
     ensure!(
         meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
-        "Fern's telemetry key must be private."
+        "Heldout's telemetry key must be private."
     );
     Ok(uuid::Uuid::parse_str(&fs::read_to_string(path)?)?
         .simple()
@@ -111,7 +111,7 @@ pub fn http() -> reqwest::Client {
         .redirect(reqwest::redirect::Policy::none())
         .unix_socket(state_dir().join("ipc/api.sock"))
         .build()
-        .expect("Fern local client")
+        .expect("Heldout local client")
 }
 
 fn bind(path: PathBuf) -> Result<UnixListener> {
@@ -186,9 +186,9 @@ enum Peer {
 /// nothing else may ask for one. Its place decides, because the builds have no signature of a
 /// developer: beside this daemon, or where a Mac keeps its apps.
 fn is_app(program: &Path) -> bool {
-    const APP: &str = "fern-desktop";
-    let own = std::env::current_exe().and_then(|fern| fern.canonicalize());
-    if own.is_ok_and(|fern| program == fern.with_file_name(APP)) {
+    const APP: &str = "heldout-desktop";
+    let own = std::env::current_exe().and_then(|heldout| heldout.canonicalize());
+    if own.is_ok_and(|heldout| program == heldout.with_file_name(APP)) {
         return true;
     }
     let home = std::env::home_dir().unwrap_or_default();
@@ -258,7 +258,7 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
         .await?;
         return Ok(Peer::Lead { _connection: lead });
     }
-    // An agent can ask whether Fern runs and which tasks there are, but not for their criteria.
+    // An agent can ask whether Heldout runs and which tasks there are, but not for their criteria.
     let open = area == "health" || area == "tasks" && request["agent"] == true;
     let agent = !open
         && peer_pid(io)
@@ -273,7 +273,7 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
         return Ok(Peer::Done);
     }
     let result = match area.as_str() {
-        Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
+        Some("health") => Ok(json!({"heldout": VERSION, "protocol":PROTOCOL})),
         Some("files") => app.store.files(request).await,
         Some("tasks") => match request["run"].as_str() {
             Some(run) => {
@@ -323,8 +323,8 @@ async fn serve_session(
         return write(&mut io, &reply, MAX_SESSION).await;
     }
     if starts_command(&body) && !from_window(pid) {
-        let message = "Only the window of Fern Desktop can run a command, and this daemon belongs to another \
-            copy of Fern. Choose Stop Heldout in Settings, then Try again.";
+        let message = "Only the window of the Heldout app can run a command, and this daemon belongs to another \
+            copy of Heldout. Choose Stop Heldout in Settings, then Try again.";
         let reply = json!({"ok":false,"error":{"code":"window","message":message}});
         return write(&mut io, &reply, MAX_SESSION).await;
     }
@@ -431,10 +431,13 @@ async fn exchange(path: &Path, value: &Value) -> Result<Value> {
             rows.push(task.take());
             reply = read(&mut io, MAX_REPLY).await?;
         }
-        ensure!(reply["ok"] == true, "Fern declined the task list.");
+        ensure!(reply["ok"] == true, "Heldout declined the task list.");
         return Ok(rows.into());
     }
-    ensure!(reply["ok"] == true, "Fern declined this local operation.");
+    ensure!(
+        reply["ok"] == true,
+        "Heldout declined this local operation."
+    );
     Ok(reply["data"].take())
 }
 pub async fn request(area: &str, mut body: Value) -> Result<Value> {
@@ -446,7 +449,7 @@ pub async fn request(area: &str, mut body: Value) -> Result<Value> {
 pub async fn ready() -> bool {
     request("health", json!({}))
         .await
-        .is_ok_and(|v| v["protocol"] == PROTOCOL && v["fern"] == VERSION)
+        .is_ok_and(|v| v["protocol"] == PROTOCOL && v["heldout"] == VERSION)
 }
 
 /// The app's end of the session.
@@ -540,7 +543,7 @@ mod tests {
         let store = Store::open(Path::new(":memory:")).await?;
         let task = tokio::spawn(serve(listener, fixture(store)));
         let ping = json!({"area":"health","v":PROTOCOL});
-        assert_eq!(exchange(&path, &ping).await?["fern"], VERSION);
+        assert_eq!(exchange(&path, &ping).await?["heldout"], VERSION);
         assert!(exchange(&path_for(other.path()), &ping).await.is_err());
         assert!(
             exchange(&path, &json!({"area":"health","v":0}))
@@ -591,7 +594,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let other = tempfile::tempdir()?;
         let path = path_for(home.path());
-        let db = home.path().join("fern.db");
+        let db = home.path().join("heldout.db");
         let here = workspace_id(home.path())?;
         let there = workspace_id(other.path())?;
         let add = json!({"area":"ledger","v":PROTOCOL,"op":"append","workspace_id":here,
@@ -622,7 +625,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let other = tempfile::tempdir()?;
         let path = path_for(home.path());
-        let db = home.path().join("fern.db");
+        let db = home.path().join("heldout.db");
         let here = workspace_id(home.path())?;
         let there = workspace_id(other.path())?;
         let scope = |op: &str, workspace: &str| {

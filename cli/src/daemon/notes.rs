@@ -83,7 +83,7 @@ impl Daemon {
         reply
     }
 
-    /// Notes that count in every message, for an Orchestrator in a terminal, whose messages Fern never sees.
+    /// Notes that count in every message, for an Orchestrator in a terminal, whose messages Heldout never sees.
     pub(super) async fn standing_notes(&self, run: &str) -> String {
         let request = json!({"op":"open","query":"","stage":"chat"});
         let found = self.notes(run, request).await.unwrap_or_default();
@@ -97,7 +97,7 @@ impl Daemon {
         let trees = self.worktrees(run);
         let folder = trees["lead"]["path"]
             .as_str()
-            .context("Fern does not know the project of this run.")?;
+            .context("Heldout does not know the project of this run.")?;
         request["workspace_id"] = crate::local::workspace_id(folder.as_ref())?.into();
         request["folder"] = folder.into();
         request["profile_id"] = "local".into();

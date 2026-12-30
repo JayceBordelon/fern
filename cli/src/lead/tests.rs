@@ -32,7 +32,7 @@ struct Client {
 
 impl Client {
     async fn start(driver: &str) -> Self {
-        let dir = Fixture(env::temp_dir().join(format!("fern-chat-{}", Uuid::new_v4())));
+        let dir = Fixture(env::temp_dir().join(format!("heldout-chat-{}", Uuid::new_v4())));
         fs::create_dir(&dir.0).unwrap();
         symlink(CURRENT, dir.0.join(driver)).unwrap();
         // With this pipe the fixture never sleeps. It waits for a word instead.
@@ -48,7 +48,7 @@ impl Client {
             codex: Some(exe.clone()),
             claude: Some(exe.clone()),
             agy: Some(exe),
-            fern: dir.0.join("fern"),
+            heldout: dir.0.join("heldout"),
             path: "/usr/bin:/bin".into(),
         };
         let model = match driver {
@@ -424,14 +424,14 @@ async fn follow(rows: &[(&str, &str, &str)]) {
 /// What the fixture says to a message it has no case for.
 macro_rules! answer {
     () => {
-        "sent | session 2 | progress writing | delta Claude | delta **fixture** | delta  🌿
+        "sent | session 2 | progress writing | delta Claude | delta **fixture** | delta  🧭
         | done completed"
     };
 }
 
 macro_rules! declined {
     () => {
-        "notice Fern declined a Claude permission request because it cannot show its full scope."
+        "notice Heldout declined a Claude permission request because it cannot show its full scope."
     };
 }
 
@@ -442,23 +442,23 @@ async fn every_client_streams_its_answer_turn_by_turn() {
         (
             "two turns, with a character split over two writes",
             "claude",
-            concat!("> send hello 🌿 | ", answer!(), " | > send again | ", answer!()),
+            concat!("> send hello 🧭 | ", answer!(), " | > send again | ", answer!()),
         ),
         (
             "two turns, with a character split over two writes",
             "agy",
-            "> send hello 🌿 | sent | session 3 | progress writing | delta Antigravity | delta **fixture**
-            | delta  🌿 | done completed
+            "> send hello 🧭 | sent | session 3 | progress writing | delta Antigravity | delta **fixture**
+            | delta  🧭 | done completed
             | > send again | sent | session 3 | progress writing | delta Antigravity | delta **fixture**
-            | delta  🌿 | done completed",
+            | delta  🧭 | done completed",
         ),
         (
             "a permission and a refusal, where a second answer or a late chunk changes nothing",
             "codex",
-            "> send approve | sent | progress writing | delta Checking 🌿 | approval computer-use
-            | > allow | > allow | item **Fixture accept** 🌿 | done completed accepted
-            | > send approve | sent | progress writing | delta Checking 🌿 | approval computer-use
-            | > deny | > deny | item **Fixture decline** 🌿 | done completed accepted",
+            "> send approve | sent | progress writing | delta Checking 🧭 | approval computer-use
+            | > allow | > allow | item **Fixture accept** 🧭 | done completed accepted
+            | > send approve | sent | progress writing | delta Checking 🧭 | approval computer-use
+            | > deny | > deny | item **Fixture decline** 🧭 | done completed accepted",
         ),
     ])
     .await;
@@ -471,7 +471,7 @@ async fn stop_ends_the_turn_and_its_tools_and_keeps_the_session() {
             "stop",
             "claude",
             "> send hold | sent | session 2 | progress writing | delta pids | > stop | done interrupted
-            | > gone | > send hello 🌿 | sent | session 2",
+            | > gone | > send hello 🧭 | sent | session 2",
         ),
         (
             "stop",
@@ -482,7 +482,7 @@ async fn stop_ends_the_turn_and_its_tools_and_keeps_the_session() {
         (
             "stop",
             "codex",
-            "> send hold | sent | progress writing | delta Checking 🌿 | > interrupt
+            "> send hold | sent | progress writing | delta Checking 🧭 | > interrupt
             | done interrupted accepted | > send approve | sent | progress writing",
         ),
         (
@@ -513,7 +513,7 @@ async fn a_follow_up_joins_only_the_running_turn_of_a_client_that_can_take_it() 
         (
             "a turn that runs",
             "codex",
-            "> send hold | sent | progress writing | delta Checking 🌿 | > steer hold | steered true | included
+            "> send hold | sent | progress writing | delta Checking 🧭 | > steer hold | steered true | included
             | > stop | done interrupted accepted | > steer hold | steered false",
         ),
         (
@@ -615,7 +615,7 @@ async fn claude_works_between_turns_until_the_chat_closes() {
             "a background turn takes tools, permissions and a follow-up",
             "claude",
             "> send notify | sent | session 2 | item Scheduled | done completed | background | session 2
-            | item mcp__fern__roles_list inProgress | item mcp__fern__roles_list completed
+            | item mcp__heldout__roles_list inProgress | item mcp__heldout__roles_list completed
             | approval python3 -m unittest tests.test_slug | > deny | > steer more | steered true
             | item Background answer | done completed",
         ),
@@ -630,11 +630,11 @@ async fn claude_works_between_turns_until_the_chat_closes() {
             "the client and its tools stay until the end",
             "claude",
             "> send background | sent | session 2 | item pids | done completed
-            | > send <fern source=\"workers\">\nQuestion\n</fern>
+            | > send <heldout source=\"workers\">\nQuestion\n</heldout>
             | sent | session 2 | item the same pids | done completed | > close | > gone",
         ),
         (
-            "Fern's own tools need no approval",
+            "Heldout's own tools need no approval",
             "claude",
             "> send worker-tools | sent | session 2 | item Sent | done completed",
         ),
@@ -755,7 +755,7 @@ async fn closing_a_chat_ends_its_compaction_and_the_next_one_shows() {
         .await
         .unwrap();
     let mut chat = chat.reopen().await;
-    // The second compaction is the one that Fern starts between turns.
+    // The second compaction is the one that Heldout starts between turns.
     chat.follow(
         "> send packed chat | sent | session 2 | progress compacting | > tell finish
         | ... item Answered packed chat | ... done completed | compactions started started finished
@@ -781,8 +781,8 @@ async fn a_long_claude_turn_shows_text_and_calls_before_it_ends() {
         "everything before the wait shows before it ends",
         "claude",
         "> send long | sent | session 2 | progress thinking | progress writing | delta Starting a worker.
-        | item mcp__fern__worker_start inProgress | item mcp__fern__worker_start inProgress | progress
-        | item mcp__fern__worker_start completed
+        | item mcp__heldout__worker_start inProgress | item mcp__heldout__worker_start inProgress | progress
+        | item mcp__heldout__worker_start completed
         | > tell finish | progress writing | delta The worker finished. | done completed",
     )])
     .await;
@@ -924,7 +924,7 @@ async fn a_client_that_is_not_installed_names_its_page_and_a_broken_codex_does_n
             codex,
             claude: None,
             agy: None,
-            fern: dir.path().join("fern"),
+            heldout: dir.path().join("heldout"),
             path: "".into(),
         };
         let options = Open {
@@ -1152,7 +1152,7 @@ async fn a_full_turn_of_each_client_shows_text_tools_plan_and_usage() {
         assert_eq!(states, ["completed", "completed"], "{driver}");
         assert_eq!(text.len(), 2, "{driver} {text:?}");
         let whole =
-            |s: &&String| s.contains("Slug tests passed 🌿") && s.ends_with("No files changed.");
+            |s: &&String| s.contains("Slug tests passed 🧭") && s.ends_with("No files changed.");
         assert_eq!(text.values().filter(whole).count(), 1, "{driver}");
         assert_eq!(
             json!([seen.0, seen.1]),
@@ -1363,7 +1363,7 @@ async fn an_old_explicit_claude_reports_the_requirement_before_launch() {
     client.send("start").await;
     let error = client.event("error").await;
     let message = error["message"].as_str().unwrap();
-    assert!(!message.starts_with("fern:"), "{message}");
+    assert!(!message.starts_with("heldout:"), "{message}");
     assert!(message.contains("needs Claude Code 2.1.354 or later"));
     assert!(message.contains("2.1.353"), "{message}");
     assert!(!client.dir.0.join("launched").exists());
@@ -1702,7 +1702,7 @@ async fn a_command_in_the_folder_of_this_run_waits_for_the_user() {
 }
 
 #[tokio::test]
-async fn a_question_fern_cannot_show_is_answered_and_explained() {
+async fn a_question_heldout_cannot_show_is_answered_and_explained() {
     let mut wire = Wire::open().await;
     wire.turn("one").await;
     for questions in [
@@ -1803,14 +1803,14 @@ fn server_pages_join_until_the_list_ends_repeats_or_runs_too_long() {
     let failed = json!({"error":{"code":-32600,"message":"PRIVATE"}});
     for (pages, names, computer, complete) in [
         (
-            vec![page("fern", json!("a")), page("cua_repl", Value::Null)],
-            json!(["fern", "cua_repl"]),
+            vec![page("heldout", json!("a")), page("cua_repl", Value::Null)],
+            json!(["heldout", "cua_repl"]),
             true,
             true,
         ),
         (
-            vec![page("fern", json!("a")), page("files", json!("a"))],
-            json!(["fern", "files"]),
+            vec![page("heldout", json!("a")), page("files", json!("a"))],
+            json!(["heldout", "files"]),
             false,
             false,
         ),
@@ -2036,7 +2036,7 @@ async fn an_image_can_go_alone_and_never_comes_back() {
     client.submit("look", vec![png]).await;
     let refused = client.event("error").await.to_string();
     assert!(refused.contains("cannot receive images") && !refused.contains("iVBOR"));
-    client.send("hello 🌿").await;
+    client.send("hello 🧭").await;
     client.event("sent").await;
 }
 
@@ -2150,8 +2150,8 @@ async fn each_driver_can_propose_a_handoff_but_never_grant_one() {
 fn worker_envelopes_never_enter_resumed_prompts() {
     let user = |id: &str, text: &str| json!({"id":id,"type":"userMessage","content":[{"type":"text","text":text}]});
     let items = transcript(&json!({"turns":[{"id":"t","items":[
-        user("a", "<fern source=\"workers\">\nQuestion #1\n</fern>"),
-        user("b", "Explain <fern source=\"workers\">"),
+        user("a", "<heldout source=\"workers\">\nQuestion #1\n</heldout>"),
+        user("b", "Explain <heldout source=\"workers\">"),
         {"id":"c","type":"agentMessage","text":"The answer"}
     ]}]}));
     assert_eq!(items.len(), 2);
@@ -2161,12 +2161,12 @@ fn worker_envelopes_never_enter_resumed_prompts() {
 
 #[test]
 fn a_full_question_fits_without_raising_the_user_draft_limit() {
-    let text = "🌿".repeat(50000);
-    let relay = format!("<fern source=\"workers\">\n{text}\n</fern>");
+    let text = "🧭".repeat(50000);
+    let relay = format!("<heldout source=\"workers\">\n{text}\n</heldout>");
     assert!(input_fits(&relay, &[]));
     assert!(!input_fits(&text, &[]));
     assert!(!input_fits(&relay, &["picture".into()]));
-    // Fern can still add a note below the longest message.
+    // Heldout can still add a note below the longest message.
     let (longest, note) = ("x".repeat(LIMIT), "x".repeat(NOTE));
     assert!(check_input("claude", &longest, &[]).is_ok());
     assert!(check_input("claude", &(longest.clone() + "x"), &[]).is_err());
@@ -2201,7 +2201,7 @@ async fn all_drivers_show_a_valid_request_once() {
 
 #[test]
 fn replay_and_subagents_cannot_show_a_file() {
-    let item = json!({"id":"old","type":"mcpToolCall","status":"completed","server":"fern","tool":"show","arguments":{"path":"old.md"}});
+    let item = json!({"id":"old","type":"mcpToolCall","status":"completed","server":"heldout","tool":"show","arguments":{"path":"old.md"}});
     let history = transcript(&json!({"turns":[{"id":"t","items":[item]}]}));
     assert!(history.iter().all(|row| row["type"] != "view_request"));
     let mut calls = show::Calls::default();
@@ -2213,10 +2213,10 @@ fn replay_and_subagents_cannot_show_a_file() {
     row["parent_tool_use_id"] = "agent".into();
     calls.observe("claude", None, &row, &unexpected);
     let step = json!({"event":"step_update","step_update":{"conversation_id":"subagent","step_index":1,
-        "state":"DONE","step_type":"tool","tool_info":{"name":"mcp_fern_show","parameters":{"path":"old.md"}}}});
+        "state":"DONE","step_type":"tool","tool_info":{"name":"mcp_heldout_show","parameters":{"path":"old.md"}}}});
     calls.observe("agy", Some("main"), &step, &unexpected);
     show::completed(
-        &json!({"type":"mcpToolCall","status":"failed","server":"fern","tool":"show","arguments":{"path":"old.md"}}),
+        &json!({"type":"mcpToolCall","status":"failed","server":"heldout","tool":"show","arguments":{"path":"old.md"}}),
         &unexpected,
     );
 }

@@ -1,13 +1,13 @@
 //! One tool call, made once by another signed-in client because the driver cannot reach the tool.
 //!
-//! The driver only asks. The user approves the exact call in Fern Desktop. A new session of the other
-//! client then has to report the tool itself. Fern answers that session's own prompt for this one call
+//! The driver only asks. The user approves the exact call in the Heldout app. A new session of the other
+//! client then has to report the tool itself. Heldout answers that session's own prompt for this one call
 //! and ends the session if it starts anything else. Rules the client already has stay in charge.
 //!
 //! Workers are never used. Codex and standard Claude Code workers cannot reach the user's servers. The
 //! others skip prompts or do not report their tools. See `connections::worker_reaches`.
 //!
-//! Requests live in the desktop process, where no model can answer one. Fern puts no argument or reply
+//! Requests live in the desktop process, where no model can answer one. Heldout puts no argument or reply
 //! on disk, in a log or on a command line. The types that hold them have no `Debug` for that reason.
 use crate::{lead::unseen, router};
 use anyhow::{Context, Result, ensure};
@@ -20,11 +20,11 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-/// The Fern tool as Claude Code names it. It only shows the user a card, so the
+/// The Heldout tool as Claude Code names it. It only shows the user a card, so the
 /// desktop can answer yes when Claude Code asks about it.
-pub const TOOL: &str = "mcp__fern__handoff";
+pub const TOOL: &str = "mcp__heldout__handoff";
 
-/// Clients that report their tools to Fern and ask it before a call. Antigravity does neither.
+/// Clients that report their tools to Heldout and ask it before a call. Antigravity does neither.
 const CLIENTS: [&str; 2] = ["codex", "claude"];
 const FIELDS: [&str; 5] = ["server", "operation", "resource", "recipient", "arguments"];
 /// Argument names that say who receives something.
@@ -64,7 +64,7 @@ pub fn routes() -> Value {
     Value::Object(ROUTES.map(label).into_iter().collect())
 }
 
-/// The `tools/list` entry. Offer it only to a driver that runs in Fern Desktop, because nobody can
+/// The `tools/list` entry. Offer it only to a driver that runs in the Heldout app, because nobody can
 /// answer it anywhere else.
 pub fn tool() -> Value {
     serde_json::from_str(include_str!("../../prompts/handoff-tool.json")).unwrap()
@@ -179,9 +179,9 @@ impl Ask {
         crate::prompts::fill(
             include_str!("../../prompts/handoff-brief.txt"),
             &[
-                ("FERN_SERVER", &self.server),
-                ("FERN_TOOL", &self.operation),
-                ("FERN_ARGUMENTS", &self.shown()),
+                ("HELDOUT_SERVER", &self.server),
+                ("HELDOUT_TOOL", &self.operation),
+                ("HELDOUT_ARGUMENTS", &self.shown()),
             ],
         )
     }
@@ -265,7 +265,7 @@ fn asked(driver: &str, row: &Value) -> Vec<Value> {
             let made = row["method"] == "item/completed"
                 && item["type"] == "mcpToolCall"
                 && item["status"] == "completed"
-                && item["server"] == "fern"
+                && item["server"] == "heldout"
                 && item["tool"] == "handoff";
             made.then(|| item["arguments"].clone())
                 .into_iter()

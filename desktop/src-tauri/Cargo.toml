@@ -1,6 +1,6 @@
 [package]
-name = "fern-desktop"
-version = "1.1.0"
+name = "heldout-desktop"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.90"
 publish = false
@@ -18,16 +18,14 @@ tauri-build = "2"
 # scripts/dev.sh builds without it, and Tauri then opens the server of Vite.
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-preview-ledger = ["dep:rusqlite"]
 
 [dependencies]
 base64 = "0.22"
 flate2 = "1"
 libc = "0.2"
-fern = { path = "../../cli" }
+heldout = { path = "../../cli" }
 rfd = "0.15"
 rustix = { version = "1", features = ["fs"] }
-rusqlite = { version = "0.37", optional = true, features = ["bundled"] }
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
 serde = { version = "1", features = ["derive"] }

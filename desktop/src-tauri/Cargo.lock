@@ -1154,8 +1154,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "fern"
-version = "1.1.0"
+name = "heldout"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1188,11 +1188,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "fern-desktop"
-version = "1.1.0"
+name = "heldout-desktop"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
- "fern",
+ "heldout",
  "flate2",
  "futures-util",
  "libc",
@@ -1201,7 +1201,6 @@ dependencies = [
  "objc2-foundation",
  "reqwest 0.12.28",
  "rfd",
- "rusqlite",
  "rustix",
  "serde",
  "serde_json",

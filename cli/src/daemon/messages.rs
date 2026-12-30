@@ -260,7 +260,7 @@ mod tests {
     async fn restart_keeps_delivery_and_replay_independent_and_deletion_removes_message_text()
     -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = Store::open(&path).await?;
         let workspace = format!("ws-{}", "1".repeat(64));
         let query = json!({"op":"search","profile_id":"local","workspace_id":workspace,

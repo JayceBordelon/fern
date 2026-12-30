@@ -15,8 +15,8 @@ uv run brand/build.py
 | `mark-on-dark.svg`, `mark-on-light.svg` | The mark |
 | `name-on-dark.svg`, `name-on-light.svg` | The mark with the name, sharp when it is 18, 27 or 36 px high |
 | `one-color-on-dark.svg`, `one-color-on-light.svg` | The mark in the color of the text |
-| `tab-icon.svg` | The icon of a browser tab, sharp at 16 and 32 px |
-| `app-icon.png` | The icon of the Mac app in Apple's shape, 1024 by 1024 px |
+| `tab-icon.svg` | The icon of a browser tab and of the app on Linux, sharp at 16 and 32 px |
+| `app-icon.png`, `app-icon-light.png` | The icon of the app in Apple's shape, 1024 by 1024 px |
 | `link-preview.png` | The picture of a shared link, 1200 by 630 px |
 
 `fonts` holds Geist, which the name is drawn from, with its license.

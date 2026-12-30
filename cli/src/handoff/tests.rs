@@ -129,7 +129,7 @@ fn the_tool_describes_the_fields_a_request_accepts() {
         assert!(acknowledge(&args).is_err(), "{key}");
     }
     assert_eq!(
-        format!("mcp__fern__{}", tool["name"].as_str().unwrap()),
+        format!("mcp__heldout__{}", tool["name"].as_str().unwrap()),
         TOOL
     );
 }
@@ -138,7 +138,7 @@ fn the_tool_describes_the_fields_a_request_accepts() {
 fn row(driver: &str, args: Value) -> Value {
     match driver {
         "codex" => json!({"method":"item/completed","params":{"threadId":"t","turnId":"1",
-            "item":{"type":"mcpToolCall","id":"c","server":"fern","tool":"handoff","arguments":args,"status":"completed"}}}),
+            "item":{"type":"mcpToolCall","id":"c","server":"heldout","tool":"handoff","arguments":args,"status":"completed"}}}),
         "claude" => {
             json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m","content":[
             {"type":"text","text":"Asking"},{"type":"tool_use","id":"c","name":TOOL,"input":args}]}})
@@ -146,13 +146,13 @@ fn row(driver: &str, args: Value) -> Value {
         _ => {
             json!({"event":"step_update","step_update":{"step_index":3,"step_type":"tool","state":"DONE",
             "tool_info":{"name":"call_mcp_tool","error":null,
-                "parameters":{"ServerName":"fern","ToolName":"handoff","Arguments":args}}}})
+                "parameters":{"ServerName":"heldout","ToolName":"handoff","Arguments":args}}}})
         }
     }
 }
 
 #[test]
-fn a_card_comes_only_from_the_main_agents_finished_fern_call() {
+fn a_card_comes_only_from_the_main_agents_finished_heldout_call() {
     for (driver, clients) in [
         ("codex", json!(["claude"])),
         ("claude", json!(["codex"])),
@@ -242,7 +242,7 @@ fn one_approval_covers_one_request_and_one_client() {
     let mut desk = Desk::new("claude");
     let ask = |desk: &mut Desk| desk.observe(&row("claude", send()))[0]["request"].as_u64();
     let first = ask(&mut desk).unwrap();
-    // Neither the driver, nor a client that never asks Fern, nor an unknown one.
+    // Neither the driver, nor a client that never asks Heldout, nor an unknown one.
     for client in ["claude", "agy", "other", ""] {
         assert!(desk.approve(first, client).is_err(), "{client}");
     }
@@ -425,7 +425,7 @@ fn pair() -> (Wire<DuplexStream, DuplexStream>, Peer) {
 }
 
 impl Peer {
-    /// The next record, or nothing once Fern has closed the session.
+    /// The next record, or nothing once Heldout has closed the session.
     async fn read(&mut self) -> Option<Value> {
         let line = self.input.next_line().await.unwrap()?;
         Some(serde_json::from_str(&line).unwrap())
@@ -867,16 +867,19 @@ async fn a_new_process_makes_the_call_and_stop_ends_it() {
 #[test]
 fn a_server_name_that_names_a_placeholder_stays_literal_in_the_brief() {
     let ask = super::Ask {
-        server: "FERN_TOOL".into(),
+        server: "HELDOUT_TOOL".into(),
         operation: "read".into(),
         resource: "a.txt".into(),
         recipient: None,
-        arguments: serde_json::json!({"path":"FERN_ARGUMENTS"}),
+        arguments: serde_json::json!({"path":"HELDOUT_ARGUMENTS"}),
     };
     let brief = ask.brief();
-    assert!(brief.contains("Server: FERN_TOOL\nTool: read\n"), "{brief}");
     assert!(
-        brief.contains("Arguments:\n{\n  \"path\": \"FERN_ARGUMENTS\"\n}\n\n"),
+        brief.contains("Server: HELDOUT_TOOL\nTool: read\n"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("Arguments:\n{\n  \"path\": \"HELDOUT_ARGUMENTS\"\n}\n\n"),
         "{brief}"
     );
 }

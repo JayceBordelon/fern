@@ -134,7 +134,7 @@ async fn select(
             .await
             .with_context(|| {
                 format!(
-                    "fern: unknown version for {}. The --version check timed out after {} seconds. Try again when the client is ready.",
+                    "heldout: unknown version for {}. The --version check timed out after {} seconds. Try again when the client is ready.",
                     exe.display(),
                     PROBE_TIMEOUT.as_secs()
                 )
@@ -156,7 +156,7 @@ async fn select(
             .map(|v| v.to_string())
             .unwrap_or_else(|| "an unknown version".to_string());
         bail!(
-            "fern: {model} needs Claude Code {min} or later. Found {found} at {}. Update Claude Code and try again.",
+            "heldout: {model} needs Claude Code {min} or later. Found {found} at {}. Update Claude Code and try again.",
             chosen.display()
         );
     }
@@ -195,7 +195,7 @@ pub async fn desktop(
     validate_harness(harness)?;
     let choices = if let Some(exe) = exe {
         if !is_executable(exe) {
-            bail!("fern: the configured {harness} executable is unavailable.");
+            bail!("heldout: the configured {harness} executable is unavailable.");
         }
         vec![exe.to_owned()]
     } else {

@@ -12,11 +12,11 @@ import model_choice  # noqa: E402
 class ModelChoice(unittest.TestCase):
     def test_the_played_lead_records_calls_and_refreshes_quota(self):
         trial = model_choice.Trial("claude", "quota")
-        with trial.fern():
+        with trial.heldout():
             calls = [["routing_guide", {}], ["task_list", {}]]
             (trial.home / "lead").write_text(json.dumps([calls]))
             subprocess.run([trial.home / "bin/claude", "--mcp-config"], cwd=trial.project,
-                           env={**trial.env, "FERN_RUN": "trial"}, input='{"type":"user"}\n',
+                           env={**trial.env, "HELDOUT_RUN": "trial"}, input='{"type":"user"}\n',
                            text=True, stdout=subprocess.DEVNULL, check=True, timeout=10)
             self.assertEqual([(c["name"], c["error"]) for c in trial.proxy.calls],
                              [(name, False) for name, _ in calls])

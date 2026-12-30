@@ -13,7 +13,7 @@ async fn only_the_open_session_has_a_workspace_to_read() {
     let chat = Chat::default();
     assert!(chat.workspace("run-a").await.is_err());
     for (workspace, folder) in [
-        (json!("/orchid"), Some("/orchid".into())),
+        (json!("/atlas"), Some("/atlas".into())),
         (json!(null), None),
     ] {
         let session = json!({"type":"session","run":"run-a","workspace":workspace});

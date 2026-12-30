@@ -11,11 +11,11 @@ const details = (call: Call, elapsed = "") =>
 
 test.each<[Partial<Item>, string, string, string]>([
   [{ kind: "mcpToolCall", text: "workspace · read_file" }, "Read file", "workspace", "read"],
-  [{ kind: "mcpToolCall", text: "fern · worker_start" }, "Heldout", "worker start", "fern"],
-  [{ kind: "mcpToolCall", text: "fern · worker_start", target: "CLI picker", worker: "w3" }, "Heldout", "worker start · CLI picker · w3", "fern"],
+  [{ kind: "mcpToolCall", text: "heldout · worker_start" }, "Heldout", "worker start", "heldout"],
+  [{ kind: "mcpToolCall", text: "heldout · worker_start", target: "CLI picker", worker: "w3" }, "Heldout", "worker start · CLI picker · w3", "heldout"],
   [{ kind: "dynamicToolCall", text: "Tool · check_links" }, "check links", "", "tool"],
   [{ kind: "collabAgentToolCall", text: "Agent · spawnAgent" }, "Agent", "spawnAgent", "collabAgentToolCall"],
-  [{ text: "mcp__fern__task_list" }, "Heldout", "task list", "fern"],
+  [{ text: "mcp__heldout__task_list" }, "Heldout", "task list", "heldout"],
   [{ text: "mcp__workspace__read_file" }, "Read file", "workspace", "read"],
   [{ text: "Read", target: "a.rs", model: "Opus 5.5" }, "Read file", "a.rs", "read"],
   [{ text: "view_file" }, "Read file", "", "read"],
@@ -96,7 +96,7 @@ test("Only valid JSON objects and arrays are formatted, and their tokens stay as
 })
 
 test.each([
-  ["\x1b[32mOK\x1b[0m 🌿 \x1b]8;;https://example.org\x07path\x1b]8;;\x1b\\", "OK 🌿 path"],
+  ["\x1b[32mOK\x1b[0m 🧭 \x1b]8;;https://example.org\x07path\x1b]8;;\x1b\\", "OK 🧭 path"],
   ["OK\x1b[32", "OK"], ["OK\x1b]8;;partial", "OK"], ["x[42]", "x[42]"],
 ])("Terminal escapes disappear without changing the text: %j", (text, seen) => expect(cleanTerminal(text)).toBe(seen))
 

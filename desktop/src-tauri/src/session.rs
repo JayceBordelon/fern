@@ -16,8 +16,8 @@ const EVENT: &str = "session-event";
 #[derive(Default)]
 pub struct Bridge(Mutex<Option<JoinHandle<()>>>);
 
-fn daemon() -> fern::local::Session {
-    fern::local::Session::new(&fern::state_dir())
+fn daemon() -> heldout::local::Session {
+    heldout::local::Session::new(&heldout::state_dir())
 }
 
 #[tauri::command]
@@ -28,7 +28,7 @@ pub async fn session_open(
     window: WebviewWindow,
 ) -> Result<(), ()> {
     // The page asks for this when the user opens the app, tries again or sends a message.
-    fern::transport::clear_stopped();
+    heldout::transport::clear_stopped();
     let (chat, code) = (chat.shown.clone(), code.inner().clone());
     let mut task = bridge.0.lock().await;
     if let Some(old) = task.take() {
@@ -107,18 +107,7 @@ fn failure(frame: &Value) -> Option<(&'static str, &'static str)> {
 }
 
 #[tauri::command]
-pub async fn session(window: WebviewWindow, body: Value) -> Result<Value, Value> {
-    // The old chat goes to the daemon before the window opens the session, so this can come first.
-    if body["op"] == "adopt" {
-        fern::transport::clear_stopped();
-        let waits = || {
-            let _ = window.emit(EVENT, json!({"type":"engine_wait"}));
-        };
-        let ready = async { wait_for_service(&find()?, &waits).await };
-        ready
-            .await
-            .map_err(|message| json!({"code":"offline","message":message}))?;
-    }
+pub async fn session(body: Value) -> Result<Value, Value> {
     daemon().call(&body).await
 }
 

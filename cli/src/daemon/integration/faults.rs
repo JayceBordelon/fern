@@ -120,7 +120,7 @@ isolated_test!(a_stop_never_waits_for_the_check_of_an_old_worktree, async {
         .unwrap();
     script(
         "git",
-        "#!/bin/sh\n: > \"$FERN_HOME/checking\"\nexec /bin/sleep 25\n",
+        "#!/bin/sh\n: > \"$HELDOUT_HOME/checking\"\nexec /bin/sleep 25\n",
     );
     let run = served(open("sweep.db").await, async { Ok(()) }).await;
     while !Path::new("checking").exists() {
@@ -154,7 +154,7 @@ isolated_test!(health_answers_while_agents_are_being_restored, async {
     let health = async {
         // Enough answers for the status to come in between, if it did not wait.
         for _ in 0..20 {
-            assert_eq!(run.get("health").await["fern"], crate::VERSION);
+            assert_eq!(run.get("health").await["heldout"], crate::VERSION);
         }
         go.send(()).unwrap();
     };
@@ -185,7 +185,7 @@ isolated_test!(a_panic_ends_one_pass_and_not_the_queue, async {
         title: "later".into(),
         brief: "later".into(),
         kind: "explore".into(),
-        model: Some("claude-sonnet-5-5".into()),
+        model: "claude-sonnet-5-5".into(),
         full: true,
         cwd: Some(env::current_dir().unwrap().to_string_lossy().into()),
         position: 1,
@@ -304,11 +304,11 @@ fn claude(case: &str) {
         &format!(
             r#"#!/bin/sh
 if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit 0; fi
-echo $$ >> "$FERN_AGENT.pids"
-echo '{{"type":"system","subtype":"init","session_id":"s-'"$FERN_AGENT"'"}}'
+echo $$ >> "$HELDOUT_AGENT.pids"
+echo '{{"type":"system","subtype":"init","session_id":"s-'"$HELDOUT_AGENT"'"}}'
 IFS= read -r record || exit 2
-printf '%s\n' "$record" >> "$FERN_AGENT.input"
-echo x >> "$FERN_AGENT.starts"
+printf '%s\n' "$record" >> "$HELDOUT_AGENT.input"
+echo x >> "$HELDOUT_AGENT.starts"
 printf '{{"isReplay":true,%s\n' "${{record#?}}"
 {case}
 echo '{{"type":"result","result":"answered"}}'
@@ -317,7 +317,7 @@ echo '{{"type":"result","result":"answered"}}'
     );
 }
 
-const WAIT: &str = r#"while [ ! -f "$FERN_AGENT.go" ]; do /bin/sleep 0.02; done"#;
+const WAIT: &str = r#"while [ ! -f "$HELDOUT_AGENT.go" ]; do /bin/sleep 0.02; done"#;
 
 isolated_test!(
     mail_that_a_finished_claude_never_read_reaches_a_resume,
@@ -374,7 +374,7 @@ isolated_test!(mail_for_a_launch_that_came_to_nothing_is_reported, async {
         r#"#!/bin/sh
 if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 IFS= read -r record || exit 2
-if [ "$FERN_AGENT" = w1 ]; then
+if [ "$HELDOUT_AGENT" = w1 ]; then
   : > reading
   while [ ! -f go ]; do /bin/sleep 0.02; done
   exit 1
@@ -427,7 +427,7 @@ isolated_test!(a_locked_database_neither_ends_nor_strands_an_agent, async {
 });
 
 isolated_test!(
-    an_agent_that_ended_while_fern_was_busy_has_not_failed,
+    an_agent_that_ended_while_heldout_was_busy_has_not_failed,
     async {
         // The session is named, confirmed and answered while the ledger is locked, and the client ends.
         script(
@@ -449,7 +449,7 @@ echo '{"type":"result","result":"answered"}'
         let client = pid(&app, "w1").unwrap();
         fs::write("go", "").unwrap();
         reaped(client).await;
-        // Longer than Fern waits for the output of a client that has ended.
+        // Longer than Heldout waits for the output of a client that has ended.
         for _ in 0..45 {
             tick().await;
         }
@@ -488,7 +488,7 @@ isolated_test!(garbage_and_huge_lines_do_not_end_an_agent, async {
 });
 
 isolated_test!(a_bug_in_following_an_agent_fails_its_task, async {
-    claude("echo fern-test-panic\n/bin/sleep 30");
+    claude("echo heldout-test-panic\n/bin/sleep 30");
     let (app, _lead) = run(":memory:").await;
     queue(&app, "work").await.unwrap();
     state(&app, "t1", "failed").await;
@@ -588,7 +588,7 @@ isolated_test!(launches_that_fail_use_no_start, async {
     // Logged in, and gone by the time it should run.
     script(
         "claude",
-        "#!/bin/sh\necho '{\"loggedIn\":true}'\n/bin/rm \"$FERN_HOME/claude\"\n",
+        "#!/bin/sh\necho '{\"loggedIn\":true}'\n/bin/rm \"$HELDOUT_HOME/claude\"\n",
     );
     queue(&app, "work").await.unwrap();
     state(&app, "t1", "failed").await;

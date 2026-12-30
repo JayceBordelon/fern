@@ -1,4 +1,4 @@
-//! The one session of Fern Desktop. The daemon owns the Orchestrator's client and the conversation,
+//! The one session of the Heldout app. The daemon owns the Orchestrator's client and the conversation,
 //! and a window only shows them. One task handles every request and every event of the client in
 //! order, so nothing here needs a lock.
 pub(crate) mod base;
@@ -36,7 +36,7 @@ use tokio::{
 /// How far a window can fall behind before it has to open the session again.
 const BACKLOG: usize = 4096;
 /// The sender of events that come from no client. Clients count from 1.
-const FERN: u64 = 0;
+const HELDOUT: u64 = 0;
 const DRIVER: &str = "claude";
 const MODEL: &str = "claude-opus-5-6";
 const ENDED: &str = "The turn has ended.";
@@ -76,16 +76,16 @@ async fn signed_in() -> Result<(), Fault> {
 }
 
 fn unread(error: anyhow::Error) -> Fault {
-    eprintln!("fern: could not read the sessions: {error:#}");
-    fault("store", "Fern could not read its database.")
+    eprintln!("heldout: could not read the sessions: {error:#}");
+    fault("store", "Heldout could not read its database.")
 }
 
 /// The error names the reason in SQLite's words, which hold no text of the conversation.
 fn unsaved(error: anyhow::Error) -> Fault {
-    eprintln!("fern: could not save the session: {error:#}");
+    eprintln!("heldout: could not save the session: {error:#}");
     fault(
         "store",
-        "Fern could not write to its database, so the request had no effect.",
+        "Heldout could not write to its database, so the request had no effect.",
     )
 }
 
@@ -95,7 +95,7 @@ type Frame = Arc<Value>;
 pub(crate) enum Ask {
     Open(Value, oneshot::Sender<mpsc::Receiver<Frame>>),
     Call(Value, oneshot::Sender<Answer>),
-    /// A line of Fern for the chat of this run.
+    /// A line of Heldout for the chat of this run.
     Note(String, String),
 }
 
@@ -342,7 +342,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
                     && event["request"].as_u64().is_some_and(|n| hub.handoffs.contains_key(&n));
                 if handoff || hub.client.as_ref().is_some_and(|c| c.number == number) {
                     hub.hear(event).await;
-                } else if number == FERN && event["run"] == *hub.session.run {
+                } else if number == HELDOUT && event["run"] == *hub.session.run {
                     match event["type"].as_str() {
                         Some("note") => drop(hub.add(json!({"type":"note","text":event["text"]}))),
                         _ => hub.ran(event).await,
@@ -374,10 +374,10 @@ async fn unreadable(
     inbox: &mut mpsc::Receiver<Ask>,
     error: &anyhow::Error,
 ) -> Option<Opened> {
-    eprintln!("fern: could not read the session: {error:#}");
-    let trouble = "The daemon could not read the session stored in fern.db. It stays there, and a newer version \
-        of Fern may be able to read it. /restart opens an empty session. The old one then stays in \
-        fern.db for 30 more days.";
+    eprintln!("heldout: could not read the session: {error:#}");
+    let trouble = "The daemon could not read the session stored in heldout.db. It stays there, and a newer version \
+        of Heldout may be able to read it. /restart opens an empty session. The old one then stays in \
+        heldout.db for 30 more days.";
     let mut windows = Vec::new();
     let mut next = first();
     loop {
@@ -504,7 +504,7 @@ impl Hub {
             mail: Some(time::Instant::now()),
             asleep: true,
             client: None,
-            clients: FERN,
+            clients: HELDOUT,
             events,
             windows: Vec::new(),
             open: BTreeMap::new(),
@@ -529,8 +529,8 @@ impl Hub {
         let aside = self.app.session.aside.lock().unwrap().take();
         if let Some(aside) = aside {
             let text = format!(
-                "fern.db was damaged, so the daemon created a new one. The earlier conversation, tasks, \
-                 memories and Event log are in {}. Fern deletes that file after 30 days.",
+                "heldout.db was damaged, so the daemon created a new one. The earlier conversation, tasks, \
+                 memories and Event log are in {}. Heldout deletes that file after 30 days.",
                 aside.display()
             );
             self.add(json!({"type":"note","text":text}));
@@ -585,7 +585,7 @@ impl Hub {
         self.save().await;
         let page = self.app.store.session_page(&self.session.run, i64::MAX);
         let (rows, more) = page.await.unwrap_or_else(|error| {
-            eprintln!("fern: could not read the session: {error:#}");
+            eprintln!("heldout: could not read the session: {error:#}");
             Default::default()
         });
         // What the store could not take is newer than its copy.
@@ -668,7 +668,7 @@ impl Hub {
         if !self.unsaved.is_empty()
             && let Err(error) = self.write(Change::default()).await
         {
-            eprintln!("fern: could not save the conversation: {error:#}");
+            eprintln!("heldout: could not save the conversation: {error:#}");
         }
     }
 
@@ -711,7 +711,6 @@ impl Hub {
             "answer" => self.answer(&body).await,
             "handoff" => self.handoff(&body).await,
             "route" => self.route(&body).await,
-            "adopt" => self.adopt(&body).await,
             "viewing" => {
                 let agent = body["agent"].as_str();
                 self.app
@@ -858,65 +857,6 @@ impl Hub {
             "workspace":s.workspace}),
         );
         Ok(json!({}))
-    }
-
-    /// Goes on with a chat from before the update, as long as this session holds nothing.
-    async fn adopt(&mut self, body: &Value) -> Answer {
-        let run = text(&body["run"]);
-        if self.seq > 0 {
-            return Ok(json!({"adopted":run == self.session.run}));
-        }
-        let invalid = |message: &str| fault("invalid", message);
-        let thread = text(&body["thread"]).parse().ok();
-        let driver = text(&body["driver"]);
-        let models = lead::models();
-        let mut models = models.iter().filter(|m| m["harness"] == *driver);
-        let first = models.next();
-        let route = first.map(|first| models.find(|m| m["id"] == body["model"]).unwrap_or(first));
-        let (Some(thread), Some(route), true) = (thread, route, crate::workspace::valid_run(&run))
-        else {
-            return Err(invalid("The saved chat is not valid."));
-        };
-        let root = body["workspace"].as_str().and_then(folder);
-        let root = root.ok_or_else(|| invalid("The project of the saved chat does not exist."))?;
-        let read = serde_json::from_value(body["read"].clone())
-            .map_err(|_| invalid("The read marks of the saved chat are not valid."))?;
-        let efforts = route["efforts"].as_array();
-        let effort = efforts.and_then(|all| all.iter().find(|e| **e == body["effort"]));
-        let (base, untracked) = base::base(&root, &run).await;
-        let next = Session {
-            run,
-            workspace: Some(root),
-            driver: driver.clone(),
-            model: text(&route["id"]),
-            effort: text(effort.unwrap_or(&route["defaultEffort"])),
-            thread: Some(thread),
-            base,
-            untracked,
-            ..self.session.clone()
-        };
-        let resume = match &*driver {
-            "claude" => "claude --resume",
-            "codex" => "codex resume",
-            _ => "agy --conversation",
-        };
-        let note = format!(
-            "This session continues your last chat from before the update. Its earlier messages are \
-             stored by {}. Run {resume} {thread} in a terminal to read them.",
-            crate::commands::driver_name(&driver)
-        );
-        let note = json!({"type":"note","text":note});
-        let adopted = self.app.store.session_adopt(next.clone(), note, read);
-        let adopted = adopted.await.map_err(unsaved)?;
-        if adopted {
-            *self.app.session.open.lock().unwrap() = Some(next.clone());
-            (self.session, self.seq, self.empty) = (next, 1, false);
-            self.disconnect();
-            self.mail = Some(time::Instant::now());
-            // A window that is open already opens the session again.
-            self.windows.clear();
-        }
-        Ok(json!({"adopted":adopted}))
     }
 
     // ---- the client
@@ -1245,7 +1185,7 @@ impl Hub {
                 ..Default::default()
             };
             if let Err(error) = self.write(change).await {
-                eprintln!("fern: could not save the client's session ID: {error:#}");
+                eprintln!("heldout: could not save the client's session ID: {error:#}");
             }
         }
     }

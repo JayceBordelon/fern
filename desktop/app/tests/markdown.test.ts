@@ -35,7 +35,7 @@ test("HTML, unsafe URLs, images and unfinished markers stay text", () => {
   expect(tree(render("`" + code + "`\n~~~json\n" + code + "\n~~~"))).toEqual(["root", ["p", ["code", code]], ["codeblock", "json", code]])
 })
 
-const tools = "file:///workspace/fern/cli/assets/tools.json#L83-L97"
+const tools = "file:///workspace/heldout/cli/assets/tools.json#L83-L97"
 const references = "---\n- **Files**\n  3. **[tools.json](" + tools + ") and\n" +
   "     [`main.rs`](cli/src/main.rs#L9)**\n  4. More in [/tmp/a.js](/tmp/a.js:20:4)\n- Done"
 
@@ -52,7 +52,7 @@ test("Dividers and wrapped file references stay inside their nested list items",
 
 const web = "https://example.org/a_(b)?a=1&b=2#intro"
 test.each<[text: string, href: string, label: string, title?: string]>([
-    ["[tools.json](" + tools + ")", tools, "tools.json:83-97", "/workspace/fern/cli/assets/tools.json:83-97"],
+    ["[tools.json](" + tools + ")", tools, "tools.json:83-97", "/workspace/heldout/cli/assets/tools.json:83-97"],
     ["[`a.js`](/path%20one/a.js:5:2)", "/path%20one/a.js:5:2", "a.js:5:2", "/path one/a.js:5:2"],
     ["[a.js](</project folder/a.js>)", "/project folder/a.js", "a.js"],
     ["[src/lib.rs](./src/lib.rs#L12-18)", "./src/lib.rs#L12-18", "lib.rs:12-18", "./src/lib.rs:12-18"],

@@ -149,7 +149,7 @@ impl Daemon {
                                 again.then_some(MINUTE)
                             }
                             Err(error) => {
-                                eprintln!("fern: could not start queued tasks: {error}");
+                                eprintln!("heldout: could not start queued tasks: {error}");
                                 let now = pause;
                                 pause = (pause * 2).min(MINUTE);
                                 Some(now)
@@ -244,7 +244,7 @@ impl Daemon {
                 Err(error) if crate::store::unavailable(&error) => error,
                 result => return result,
             };
-            eprintln!("fern: the ledger is unavailable: {error}");
+            eprintln!("heldout: the ledger is unavailable: {error}");
             tokio::select! {
                 _ = self.stop.cancelled() => return Err(error),
                 _ = tokio::time::sleep(pause) => {}
@@ -335,7 +335,7 @@ impl Daemon {
         };
         let now = std::time::SystemTime::now();
         for retained in crate::workspace::prune(&root, now, active, self).await? {
-            eprintln!("fern: kept {retained}");
+            eprintln!("heldout: kept {retained}");
         }
         crate::session::command::sweep(self).await?;
         Ok(())
@@ -580,8 +580,8 @@ async fn otlp(
     Ok(reply(json!({})))
 }
 async fn hook(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value>) -> Reply {
-    let run = header(&headers, "x-fern-run");
-    let worker = header(&headers, "x-fern-agent");
+    let run = header(&headers, "x-heldout-run");
+    let worker = header(&headers, "x-heldout-agent");
     app.record(|i| i.hook_from(&body, run, worker, now_ms()))
         .await
         .map_err(bad)?;
@@ -649,10 +649,10 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         app.requests.fetch_add(1, SeqCst);
         Running(&app.requests)
     });
-    let run = header(&headers, "x-fern-run");
-    let agent = header(&headers, "x-fern-agent");
+    let run = header(&headers, "x-heldout-run");
+    let agent = header(&headers, "x-heldout-agent");
     let desktop =
-        run.is_some() && agent.is_none() && header(&headers, "x-fern-desktop") == Some("1");
+        run.is_some() && agent.is_none() && header(&headers, "x-heldout-desktop") == Some("1");
     let params = &msg["params"];
     let Some(id) = msg.get("id") else {
         if let Some(run) = run
@@ -664,7 +664,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         }
         return StatusCode::ACCEPTED.into_response();
     };
-    let push = desktop || params["_meta"]["fern/push"] == true;
+    let push = desktop || params["_meta"]["heldout/push"] == true;
     let instructions = || {
         let common = include_str!("../../prompts/driver.txt")
             .split_once("\n\n")
@@ -689,7 +689,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             {
                 return bad(e).into_response();
             }
-            let mut init = json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}});
+            let mut init = json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"heldout","version":VERSION}});
             if agent.is_none() {
                 let notes = match run {
                     Some(run) if !desktop => app.standing_notes(run).await,
@@ -700,7 +700,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             init
         }
         Some("ping") => json!({}),
-        Some("fern/ack") if agent.is_none() && !desktop => {
+        Some("heldout/ack") if agent.is_none() && !desktop => {
             let (Some(run), Some(seq)) = (run, params["through"].as_i64()) else {
                 return StatusCode::BAD_REQUEST.into_response();
             };
@@ -745,7 +745,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             let result = if waiting {
                 app.wait_for_lead(
                     run.unwrap_or_default(),
-                    header(&headers, "x-fern-token").unwrap_or_default(),
+                    header(&headers, "x-heldout-token").unwrap_or_default(),
                     id,
                     args,
                 )
@@ -807,7 +807,7 @@ async fn call(
             .collect();
         return Ok(json!({"roles":roles}));
     }
-    let run = run.context("No run. Launch the harness with fern.")?;
+    let run = run.context("No run. Launch the harness with heldout.")?;
     if name == "milestones" {
         let who = agent
             .or_else(|| args["agent"].as_str())
@@ -921,15 +921,14 @@ async fn call(
     app.worker_call(run, name, args).await
 }
 async fn stop(State(app): State<App>, headers: HeaderMap) -> StatusCode {
-    if header(&headers, "x-fern-stop") != Some("1") {
+    if header(&headers, "x-heldout-stop") != Some("1") {
         return StatusCode::NOT_FOUND;
     }
-    // Fern before 1.1.0 names no folder.
-    let home = headers.get("x-fern-home");
-    if home.is_some_and(|home| home.as_bytes() != crate::transport::home()) {
+    let home = headers.get("x-heldout-home").map(|home| home.as_bytes());
+    if home != Some(&crate::transport::home()) {
         return StatusCode::MISDIRECTED_REQUEST;
     }
-    let update = header(&headers, "x-fern-if-idle");
+    let update = header(&headers, "x-heldout-if-idle");
     if let Some(wanted) = update
         && (wanted != VERSION
             || app.requests.load(SeqCst) != 0
@@ -943,7 +942,7 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> StatusCode {
     {
         return StatusCode::CONFLICT;
     }
-    // A newer Fern starts its own daemon next. Anyone else wants none.
+    // A newer Heldout starts its own daemon next. Anyone else wants none.
     if update.is_none() {
         crate::transport::mark_stopped();
     }
@@ -955,7 +954,7 @@ async fn note_usage(State(app): State<App>, headers: HeaderMap, body: Bytes) -> 
     let Ok(value) = serde_json::from_slice(&body) else {
         return StatusCode::BAD_REQUEST;
     };
-    if header(&headers, "x-fern-claude") != Some("1") || !app.usage.note_claude(&value).await {
+    if header(&headers, "x-heldout-claude") != Some("1") || !app.usage.note_claude(&value).await {
         return StatusCode::BAD_REQUEST;
     }
     let _ = app
@@ -964,7 +963,7 @@ async fn note_usage(State(app): State<App>, headers: HeaderMap, body: Bytes) -> 
     StatusCode::NO_CONTENT
 }
 async fn refresh_usage(State(app): State<App>, headers: HeaderMap) -> Response {
-    if header(&headers, "x-fern-refresh") != Some("1") {
+    if header(&headers, "x-heldout-refresh") != Some("1") {
         return StatusCode::BAD_REQUEST.into_response();
     }
     match app.refresh().await {
@@ -977,7 +976,7 @@ async fn callback(State(app): State<App>, Query(q): Query<Params>) -> Response {
 }
 async fn health(State(app): State<App>) -> Response {
     reply(
-        json!({"fern":VERSION,"protocol":crate::local::PROTOCOL,"note":app.note,"viewers":app.publish.receiver_count()}),
+        json!({"heldout":VERSION,"protocol":crate::local::PROTOCOL,"note":app.note,"viewers":app.publish.receiver_count()}),
     )
 }
 pub(crate) fn routes(app: App) -> Router {
@@ -1075,9 +1074,9 @@ async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
     let lock = lock.with_context(|| format!("could not lock {}", path.display()))?;
     lock.with_context(|| {
         format!(
-            "another Fern daemon still uses {} and did not exit within {} seconds. End that process, \
-             then start Fern again.",
-            home.join("fern.db").display(),
+            "another Heldout daemon still uses {} and did not exit within {} seconds. End that process, \
+             then start Heldout again.",
+            home.join("heldout.db").display(),
             LIMIT.as_secs()
         )
     })
@@ -1087,23 +1086,23 @@ async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
 /// nothing that asks for the current folder works any more. An agent's shell can start it too, so this
 /// drops what it inherited from that run, before anything else in this process runs.
 fn leave_start() -> Result<()> {
-    if std::env::var_os("FERN_RUN").is_some() {
+    if std::env::var_os("HELDOUT_RUN").is_some() {
         for name in [
-            "FERN_RUN",
-            "FERN_AGENT",
-            "FERN_WORKER_TOKEN",
+            "HELDOUT_RUN",
+            "HELDOUT_AGENT",
+            "HELDOUT_WORKER_TOKEN",
             crate::process::OWNER,
             "TMPDIR",
             "CLAUDE_CODE_TMPDIR",
         ] {
-            // SAFETY: `fern daemon` has one thread until `run` goes on.
+            // SAFETY: `heldout daemon` has one thread until `run` goes on.
             unsafe { std::env::remove_var(name) };
         }
     }
     // Relative folders were meant from there.
     for name in [
-        "FERN_HOME",
-        "FERN_MEMORY",
+        "HELDOUT_HOME",
+        "HELDOUT_MEMORY",
         "HOME",
         "XDG_CONFIG_HOME",
         "XDG_STATE_HOME",
@@ -1113,6 +1112,8 @@ fn leave_start() -> Result<()> {
             unsafe { std::env::set_var(name, std::path::absolute(dir)?) };
         }
     }
+    // SAFETY: the same.
+    unsafe { crate::harness::leave_guard()? };
     Ok(std::env::set_current_dir("/")?)
 }
 
@@ -1130,7 +1131,7 @@ pub async fn run() -> Result<()> {
         crate::transport::clear_stopped();
         let api = crate::local::listen_api(&home)?;
         let local = crate::local::listen(&home)?;
-        let opened = Store::open_or_replace(&home.join("fern.db"), crate::memory_dir()).await?;
+        let opened = Store::open_or_replace(&home.join("heldout.db"), crate::memory_dir()).await?;
         anyhow::Ok((lock, api, local, opened))
     };
     let (windows, files) = tokio::join!(windows, files);
@@ -1150,11 +1151,6 @@ pub async fn run() -> Result<()> {
     let result = async {
         let restore = async {
             let _restoring = restoring;
-            if let Err(error) = app.store.move_notes().await {
-                eprintln!(
-                    "fern: some notes are not files yet, the next start tries again: {error:#}"
-                );
-            }
             app.initialize_workers().await
         };
         let browser = Router::new()
@@ -1223,14 +1219,14 @@ async fn serve(
         loop {
             tokio::select! {
                 _=s.stop.cancelled()=>break,
-                _=ticks.tick()=>if let Err(e)=account::renew_session().await{eprintln!("fern: could not renew the sign-in: {e}")},
+                _=ticks.tick()=>if let Err(e)=account::renew_session().await{eprintln!("heldout: could not renew the sign-in: {e}")},
             }
         }
     });
     let s = app.clone();
     let session = tokio::spawn(async move {
         if let Err(e) = crate::session::run(s).await {
-            eprintln!("fern: the session could not start: {e:#}")
+            eprintln!("heldout: the session could not start: {e:#}")
         }
     });
     let awake = tokio::spawn(crate::awake::run(app.clone()));
@@ -1243,10 +1239,10 @@ async fn serve(
             if n % 6 == 0
                 && let Err(e) = s.sweep().await
             {
-                eprintln!("fern: pruning failed: {e}")
+                eprintln!("heldout: pruning failed: {e}")
             }
             if let Err(e) = s.clean_finished(now_ms()).await {
-                eprintln!("fern: could not clean up agents' folders: {e}")
+                eprintln!("heldout: could not clean up agents' folders: {e}")
             }
         }
     });
@@ -1254,7 +1250,7 @@ async fn serve(
     loop {
         tokio::select! {
             _=app.stop.cancelled()=>break,
-            _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("fern: could not escalate a question: {e}")},
+            _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("heldout: could not escalate a question: {e}")},
         }
     }
     for task in [renewal, sweep, awake] {
@@ -1268,7 +1264,7 @@ async fn serve(
     let _ = tokio::time::timeout(Duration::from_millis(400), async {
         while let Some(server) = servers.join_next().await {
             if let Ok(Err(e)) = server {
-                eprintln!("fern: listener failed: {e}")
+                eprintln!("heldout: listener failed: {e}")
             }
         }
     })
@@ -1298,10 +1294,10 @@ mod tests {
     async fn a_daemon_gives_up_on_one_that_never_ends() -> Result<()> {
         let dir = tempfile::tempdir()?;
         // The first start of all creates the folder.
-        let home = &dir.path().join("fern");
+        let home = &dir.path().join("heldout");
         let first = sole(home).await?;
         let error = sole(home).await.unwrap_err().to_string();
-        let db = home.join("fern.db");
+        let db = home.join("heldout.db");
         assert!(error.contains(db.to_str().unwrap()), "{error}");
         drop(first);
         sole(home).await?;
@@ -1535,7 +1531,7 @@ mod tests {
         assert!(
             app.standing_notes("r")
                 .await
-                .contains("\n- Reply in Spanish.\n</fern>")
+                .contains("\n- Reply in Spanish.\n</heldout>")
         );
     }
 

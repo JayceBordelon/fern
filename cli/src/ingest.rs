@@ -13,11 +13,11 @@ const CLAUDE_MAPPING: &str = include_str!("../mappings/claude-code.json");
 const CODEX_MAPPING: &str = include_str!("../mappings/codex.json");
 const ANTIGRAVITY_MAPPING: &str = include_str!("../mappings/antigravity.json");
 const COMMON_KEYS: [&str; 6] = [
-    "fern.auth",
+    "heldout.auth",
     "service.name",
     "service.version",
-    "fern.run",
-    "fern.agent",
+    "heldout.run",
+    "heldout.agent",
     "error_code",
 ];
 const MAIN: &str = "main";
@@ -574,10 +574,9 @@ pub(crate) struct Decoded(Vec<Record>);
 impl Decoded {
     pub(crate) fn authorized(&self, key: &str) -> bool {
         !self.0.is_empty()
-            && self
-                .0
-                .iter()
-                .all(|record| record.resource.get("fern.auth").and_then(Value::as_str) == Some(key))
+            && self.0.iter().all(|record| {
+                record.resource.get("heldout.auth").and_then(Value::as_str) == Some(key)
+            })
     }
 }
 
@@ -745,7 +744,7 @@ impl Ingest {
             .agent
             .as_ref()
             .and_then(|key| text(record.attrs.get(key)));
-        let launch = text(record.resource.get("fern.run"));
+        let launch = text(record.resource.get("heldout.run"));
         let owner = self.sessions.get(session);
         let known = if launch.is_some_and(|launch| owner.is_none_or(|owner| launch != owner.run)) {
             None
@@ -757,7 +756,7 @@ impl Ingest {
             .or(launch)
             .unwrap_or(session)
             .to_owned();
-        let worker = text(record.resource.get("fern.agent"));
+        let worker = text(record.resource.get("heldout.agent"));
         let agent_id = subagent
             .or(worker)
             .or_else(|| known.map(|owner| owner.agent.as_str()))
@@ -958,7 +957,7 @@ impl Ingest {
         self.hook_from(body, run, None, recv)
     }
 
-    /// `worker` names the Fern agent whose Claude process ran the hook. The Orchestrator has none.
+    /// `worker` names the Heldout agent whose Claude process ran the hook. The Orchestrator has none.
     pub fn hook_from(
         &mut self,
         body: &Value,
@@ -1393,7 +1392,7 @@ mod tests {
             vec![
                 attr_string("service.name", "claude-code"),
                 attr_string("service.version", "2.1.352"),
-                attr_string("fern.run", "run-1"),
+                attr_string("heldout.run", "run-1"),
                 attr_string("user.email", "private@example.test"),
             ],
             vec![record],
@@ -1471,7 +1470,7 @@ mod tests {
         let payload = request(
             vec![
                 attr_string("service.name", "codex_exec"),
-                attr_string("fern.run", "run-2"),
+                attr_string("heldout.run", "run-2"),
             ],
             vec![record],
         );
@@ -1506,7 +1505,7 @@ mod tests {
         let payload = request(
             vec![
                 attr_string("service.name", "claude-code"),
-                attr_string("fern.run", "run-1"),
+                attr_string("heldout.run", "run-1"),
             ],
             vec![
                 log_record(None, side_attrs, None),
@@ -1537,7 +1536,7 @@ mod tests {
         let resource = vec![
             attr_string("service.name", "antigravity"),
             attr_string("service.version", "1.6.0"),
-            attr_string("fern.run", "run-3"),
+            attr_string("heldout.run", "run-3"),
         ];
         let mut ingest = Ingest::new(HashMap::new());
         let first = ingest
@@ -1648,7 +1647,7 @@ mod tests {
         request(
             vec![
                 attr_string("service.name", "claude-code"),
-                attr_string("fern.run", run),
+                attr_string("heldout.run", run),
             ],
             vec![record],
         )
@@ -1672,10 +1671,10 @@ mod tests {
         let mut resource = vec![
             attr_string("service.name", "antigravity"),
             attr_string("service.version", "1.6.0"),
-            attr_string("fern.run", run),
+            attr_string("heldout.run", run),
         ];
         if let Some(agent) = agent {
-            resource.push(attr_string("fern.agent", agent));
+            resource.push(attr_string("heldout.agent", agent));
         }
         resource
     }
@@ -1696,7 +1695,7 @@ mod tests {
             vec![
                 attr_string("service.name", "codex_exec"),
                 attr_string("service.version", version),
-                attr_string("fern.run", "run-5"),
+                attr_string("heldout.run", "run-5"),
             ],
             vec![record],
         );
@@ -1732,7 +1731,7 @@ mod tests {
         let payload = request(
             vec![
                 attr_string("service.name", "codex_exec"),
-                attr_string("fern.run", "run-4"),
+                attr_string("heldout.run", "run-4"),
             ],
             vec![record],
         );
@@ -1968,7 +1967,7 @@ mod tests {
         let side = request(
             vec![
                 attr_string("service.name", "claude-code"),
-                attr_string("fern.run", "r1"),
+                attr_string("heldout.run", "r1"),
             ],
             vec![side_record],
         );

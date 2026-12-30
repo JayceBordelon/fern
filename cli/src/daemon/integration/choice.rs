@@ -1,7 +1,7 @@
 //! Who picks the model of a task and what happens when that model cannot start, with stub clients
 //! that write down the arguments they were started with.
 use super::queue::{
-    connect, go, inbox, lead, limits, notes, open, queue, read_only, row, task, until, worker,
+    connect, go, lead, limits, notes, open, queue, read_only, row, task, until, worker,
 };
 use super::*;
 
@@ -10,7 +10,7 @@ const SOL: &str = "gpt-6.2-sol";
 
 /// The clients of these tests. Codex has used 20% of its quota.
 pub(super) fn clients(home: &std::path::Path) {
-    let claude = STUB.replacen("\necho", "\necho \"$*\" > \"$FERN_AGENT.args\"\necho", 1);
+    let claude = STUB.replacen("\necho", "\necho \"$*\" > \"$HELDOUT_AGENT.args\"\necho", 1);
     fs::write(home.join("claude"), claude).unwrap();
     let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex.sh");
     std::os::unix::fs::symlink(codex, home.join("codex")).unwrap();
@@ -84,7 +84,7 @@ isolated_test!(a_refusal_says_why_and_what_can_start_instead, async {
             "in",
             Some("gemini-4-argon"),
             None,
-            "gemini-4-argon: turned off in Fern".into(),
+            "gemini-4-argon: turned off in Heldout".into(),
             open_codex,
         ),
         (
@@ -441,91 +441,5 @@ isolated_test!(
         codex_now(&app, 5, None).await;
         let running = until(&app, "r", "t2", "state", "in_progress").await;
         assert_eq!(running["model"], SOL);
-    }
-);
-
-isolated_test!(
-    tasks_queued_by_1_0_2_ask_for_a_model_or_keep_the_one_they_ran_on,
-    async {
-        limits(json!({"running":1}));
-        let app = open("choice.db").await;
-        let connection = connect(&app, "r");
-        let mut failing = on(SONNET, "reject");
-        failing["effort"] = "high".into();
-        queue(&app, "r", vec![failing, on(SOL, "hold-for-go old")]).await;
-        until(&app, "r", "t1", "state", "failed").await;
-        app.shutdown_workers().await;
-        drop(connection);
-        app.store.close().await.unwrap();
-        // That version stored a size, no model unless the user named one, and raised efforts itself.
-        let old = rusqlite::Connection::open("choice.db").unwrap();
-        let version: i64 = old
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 18, "the schema of 1.0.2");
-        let changed = old
-        .execute(
-            "UPDATE tasks SET size = 'medium', model = NULL, effort = NULL,
-             extra = json_remove(json_set(extra, '$.route.effort_source',
-                CASE WHEN json_extract(extra, '$.route') IS NULL THEN NULL ELSE 'climbed' END), '$.blocked', '$.chosen_by')",
-            [],
-        )
-        .unwrap();
-        assert_eq!(changed, 2);
-        old.execute(
-            "UPDATE tasks SET state = 'queued', claimed_by = NULL WHERE task_id = 't2'",
-            [],
-        )
-        .unwrap();
-        drop(old);
-
-        let app = open("choice.db").await;
-        let _lead = connect(&app, "r");
-        app.dispatch().await.unwrap();
-        until(&app, "r", "t2", "reason", "No model chosen").await;
-        app.dispatch().await.unwrap();
-        let told = notes(&app, "r").await;
-        assert_eq!(
-            told.matches("t2 \"hold-for-go old\": No model chosen.")
-                .count(),
-            1,
-            "{told}"
-        );
-        let other = json!({"task":"t2","model":SONNET});
-        lead(&app, "r", "task_release", other).await.unwrap();
-        let running = until(&app, "r", "t2", "state", "in_progress").await;
-        assert_eq!(
-            (&running["model"], &running["effort"]),
-            (&json!(SONNET), &json!("medium"))
-        );
-        fs::write(format!("{}.go", running["worker"].as_str().unwrap()), "").unwrap();
-        until(&app, "r", "t2", "state", "done").await;
-
-        lead(
-            &app,
-            "r",
-            "task_retry",
-            json!({"task":"t1","prompt":"hold-for-go"}),
-        )
-        .await
-        .unwrap();
-        let again = until(&app, "r", "t1", "state", "in_progress").await;
-        assert_eq!(
-            (&again["model"], &again["effort"]),
-            (&json!(SONNET), &json!("high"))
-        );
-        let status = lead(
-            &app,
-            "r",
-            "worker_status",
-            json!({"worker":again["worker"]}),
-        );
-        assert_eq!(status.await.unwrap()["reason"], Value::Null);
-        assert!(
-            inbox(&app, "r")
-                .await
-                .iter()
-                .all(|m| m["kind"] != "question")
-        );
     }
 );

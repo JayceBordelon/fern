@@ -38,10 +38,10 @@ impl Hub {
         let guard = app.workers.changes.lock().await;
         let mut tasks = app.store.tasks(Some(old.run.clone())).await;
         let tasks = tasks.as_mut().map_err(|error| {
-            eprintln!("fern: could not read the tasks for /restart: {error:#}");
+            eprintln!("heldout: could not read the tasks for /restart: {error:#}");
             fault(
                 "store",
-                "Fern could not read the task queue from its database.",
+                "Heldout could not read the task queue from its database.",
             )
         })?;
         let agents = self.unfinished(tasks);
@@ -90,7 +90,7 @@ impl Hub {
                 base::forget(root, &old.run).await;
             }
             if let Some(text) = summary(&app.clean_folders(&old.run).await) {
-                let _ = events.send((FERN, json!({"type":"note","run":run,"text":text})));
+                let _ = events.send((HELDOUT, json!({"type":"note","run":run,"text":text})));
             }
         });
         Ok(json!({}))
@@ -119,7 +119,7 @@ impl Hub {
     }
 
     /// The agents and tasks that are not finished. A subagent of a client that never reported its end
-    /// is in no list of Fern's agents, so it counts as nothing here.
+    /// is in no list of Heldout's agents, so it counts as nothing here.
     fn unfinished(&self, tasks: &[Task]) -> Vec<Value> {
         let run = &*self.session.run;
         let mut agents = self.app.workers.list();

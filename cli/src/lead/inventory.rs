@@ -49,7 +49,7 @@ async fn list(mut out: impl AsyncWrite + Unpin, input: impl AsyncRead + Unpin) -
             expected,
             "initialize",
             json!({"capabilities":{"experimentalApi":true,"requiredHumanApproval":true},
-        "clientInfo":{"name":"fern_desktop","title":"Fern","version":crate::VERSION}}),
+        "clientInfo":{"name":"heldout_desktop","title":"Heldout","version":crate::VERSION}}),
         ),
     )
     .await?;

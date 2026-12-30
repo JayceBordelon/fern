@@ -589,7 +589,7 @@ async fn codex_protocol(
             "id": 1,
             "method": "initialize",
             "params": {
-                "clientInfo": {"name": "fern", "title": null, "version": "1"},
+                "clientInfo": {"name": "heldout", "title": null, "version": "1"},
                 "capabilities": null
             }
         }),

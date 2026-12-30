@@ -56,9 +56,9 @@ impl Code {
 }
 
 async fn registered(run: &str) -> Result<Value> {
-    fern::local::request("worktrees", json!({"run":run}))
+    heldout::local::request("worktrees", json!({"run":run}))
         .await
-        .map_err(|_| "Cannot reach Fern.")
+        .map_err(|_| "Cannot reach Heldout.")
 }
 
 /// An author, whether their worktree is gone, and what they changed.

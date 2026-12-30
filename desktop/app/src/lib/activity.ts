@@ -34,7 +34,7 @@ export interface Operation {
   target: string
   // The provider's own name for the tool.
   tool: string
-  // The kind of action, for whoever draws it: a key of `operations`, "browser", "computer", "fern" or "tool".
+  // The kind of action, for whoever draws it: a key of `operations`, "browser", "computer", "heldout" or "tool".
   icon: string
 }
 
@@ -56,8 +56,8 @@ export function operation({ kind, action: step, text = "", target = "", worker =
   const name = mcp?.[2] || (server || kind === "dynamicToolCall" ? suffix : prefix) || "Tool"
   const tool = kind === "dynamicToolCall" ? name : text
   const action = name.replaceAll("_", " ").trim() || "Tool"
-  if (server.toLowerCase() === "fern")
-    return { label: product, verb: product + " · " + action, detail: join(action, target, worker, model), command: "", target, tool, icon: "fern" }
+  if (server.toLowerCase() === "heldout")
+    return { label: product, verb: product + " · " + action, detail: join(action, target, worker, model), command: "", target, tool, icon: "heldout" }
   const place = places.exec((server + " " + name).replace(/[_-]+/g, " "))
   if (place) {
     const icon = place[1] ? "computer" : "browser", [label, verb] = operations[icon]!

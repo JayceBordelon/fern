@@ -112,7 +112,7 @@ fn children(parent: i32) -> Vec<i32> {
         .collect()
 }
 
-/// Fern runs Git in the folders of agents, for a moment and only to read.
+/// Heldout runs Git in the folders of agents, for a moment and only to read.
 fn own_git(pid: i32, name: &str) -> bool {
     name == "git" && info(pid).is_some_and(|(parent, _)| parent == std::process::id() as i32)
 }
@@ -182,7 +182,7 @@ pub(crate) fn working_in(dir: &std::path::Path) -> Option<String> {
 
 /// What names an agent in the environment of its client and of everything that starts. A program keeps
 /// it when its parent ends.
-pub(crate) const OWNER: &str = "FERN_OWNER";
+pub(crate) const OWNER: &str = "HELDOUT_OWNER";
 
 /// Whether a process was started with this owner in its environment.
 #[cfg(target_os = "macos")]
@@ -287,7 +287,7 @@ pub(crate) async fn end_leftover(identity: &serde_json::Value) {
     };
     let same = || still(identity).is_some();
     let tools = Descendants::of(pid);
-    // SAFETY: the start time shows that this is still the leader of the group Fern made for it.
+    // SAFETY: the start time shows that this is still the leader of the group Heldout made for it.
     let group = |signal| unsafe { libc::kill(-pid, signal) == 0 };
     tools.signal(libc::SIGTERM);
     group(libc::SIGTERM);
@@ -375,7 +375,7 @@ impl Descendants {
         tree
     }
 
-    /// The client of an agent, which leads a group that Fern made for it. What it starts comes with
+    /// The client of an agent, which leads a group that Heldout made for it. What it starts comes with
     /// [`grow`](Self::grow).
     pub(crate) fn led_by(client: i32) -> Self {
         Self(

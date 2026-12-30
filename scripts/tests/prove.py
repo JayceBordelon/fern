@@ -24,7 +24,7 @@ def rust(cov, crate, out, *only):
         open(path, "w").write(text.replace(old, new.replace("BROKEN", f"crate::broken({number})"), 1))
     root = "cli/src/lib.rs" if crate == "." else "desktop/src-tauri/src/main.rs"
     with open(root, "a") as file:
-        file.write('\npub(crate) fn broken(n: u32) -> bool {\n    std::env::var("FERN_BREAK").is_ok_and(|v| v == n.to_string())\n}\n')
+        file.write('\npub(crate) fn broken(n: u32) -> bool {\n    std::env::var("HELDOUT_BREAK").is_ok_and(|v| v == n.to_string())\n}\n')
     listing = json.loads(subprocess.run(["cargo", "nextest", "list", "--all-features", "--locked", "--message-format", "json"],
         cwd=crate, stdout=subprocess.PIPE, check=True).stdout)
     where = {}
@@ -37,7 +37,7 @@ def rust(cov, crate, out, *only):
         begun = time.time()
         try:
             code = subprocess.run([binary, "--exact", name], cwd=cwd, capture_output=True, timeout=75,
-                env={**os.environ, "FERN_HOME": home, "FERN_BREAK": str(number), "NEXTEST_EXECUTION_MODE": "process-per-test"}).returncode
+                env={**os.environ, "HELDOUT_HOME": home, "HELDOUT_BREAK": str(number), "NEXTEST_EXECUTION_MODE": "process-per-test"}).returncode
         except subprocess.TimeoutExpired: code = -1
         shutil.rmtree(home, ignore_errors=True)
         return test, code != 0, time.time() - begun

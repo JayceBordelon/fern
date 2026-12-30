@@ -24,9 +24,8 @@ work = Path(tempfile.mkdtemp(dir=dist, prefix=".chat-test-"))
 copy = work / "desktop"
 rust = copy / "src-tauri"
 src = rust / "src"
-for folder in ["cli", "assets", "prompts", "defaults"]:
+for folder in ["brand", "cli", "prompts", "defaults"]:
     (work / folder).symlink_to(desktop.parent / folder)
-shutil.copytree(desktop / "dock", copy / "dock")
 page = copy / "app" / "dist"
 subprocess.run(["npm","run","build"],cwd=desktop / "app",stdout=sys.stderr,check=True)
 shutil.copytree(desktop / "app" / "dist", page)
@@ -96,8 +95,8 @@ fn main() {""")
     else:
         swap(main, "            only.listen(", "            view.set_focus()?;\n            only.listen(")
 
-name = "Fern Chat Benchmark"
-identifier = "com.fern-agent.chatbenchmark"
+name = "Heldout Chat Benchmark"
+identifier = "app.heldout.chatbenchmark"
 if args.self_test:
     identifier += ".selftest"
 config = rust / "tauri.conf.json"
@@ -115,23 +114,23 @@ if args.release:
     command.append("--release")
 build = {**os.environ,"CARGO_TARGET_DIR":str(target)}
 subprocess.run(command,cwd=rust,env=build,check=True)
-subprocess.run(command+["--bin","fern"],cwd=desktop.parent,env=build,check=True)
+subprocess.run(command+["--bin","heldout"],cwd=desktop.parent,env=build,check=True)
 app = work / (name+".app")
 bin_dir = app / "Contents" / "MacOS" if mac else work / "bin"
 bin_dir.mkdir(parents=True)
-binary = bin_dir / "fern-desktop"
-shutil.copy2(target / profile / "fern-desktop", binary)
+binary = bin_dir / "heldout-desktop"
+shutil.copy2(target / profile / "heldout-desktop", binary)
 if str(clients).encode() not in binary.read_bytes():
     sys.exit("Could not verify isolation of the compiled chat fixture.")
-engine = bin_dir / "fern"
-shutil.copy2(target / profile / "fern", engine)
+engine = bin_dir / "heldout"
+shutil.copy2(target / profile / "heldout", engine)
 if not mac:
     print(binary)
     sys.exit(0)
 subprocess.run(["codesign","--force","--sign","-","--timestamp=none",str(engine)],check=True)
 (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
     "CFBundleIdentifier":identifier, "CFBundleName":name, "CFBundlePackageType":"APPL",
-    "CFBundleExecutable":"fern-desktop", "CFBundleVersion":"1", "NSHighResolutionCapable":True
+    "CFBundleExecutable":"heldout-desktop", "CFBundleVersion":"1", "NSHighResolutionCapable":True
 }))
 subprocess.run(["codesign","--force","--sign","-","--timestamp=none",str(app)],check=True)
 print(app)

@@ -4,10 +4,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-desktop="$tmp/Fern Desktop/desktop"
-mkdir -p "$tmp/bin" "$desktop/scripts" "$desktop/app" "$tmp/Fern Desktop/assets/png"
+desktop="$tmp/My Apps/desktop"
+mkdir -p "$tmp/bin" "$desktop/scripts" "$desktop/app" "$tmp/My Apps/brand/square"
 cp desktop/scripts/build-linux.sh "$desktop/scripts/"
-cp assets/png/fern-mark.png "$tmp/Fern Desktop/assets/png/"
+cp brand/square/tab-icon.svg "$tmp/My Apps/brand/square/"
 
 if [ "$(uname -s)" != Linux ]; then
   printf '#!/bin/sh\necho Linux\n' > "$tmp/bin/uname"
@@ -17,8 +17,8 @@ cat > "$tmp/bin/cargo" <<'CARGO'
 #!/bin/sh
 set -eu
 case "$*" in
-"build --locked --offline --release --manifest-path src-tauri/Cargo.toml --bin fern-desktop") bin=fern-desktop ;;
-"build --locked --offline --release --manifest-path ../Cargo.toml --bin fern") bin=fern ;;
+"build --locked --offline --release --manifest-path src-tauri/Cargo.toml --bin heldout-desktop") bin=heldout-desktop ;;
+"build --locked --offline --release --manifest-path ../Cargo.toml --bin heldout") bin=heldout ;;
 *) exit 1 ;;
 esac
 mkdir -p "$CARGO_TARGET_DIR/release"
@@ -32,13 +32,13 @@ grep -Fxq 'npm run --prefix app build' "$TEST_LOG"
 
 prefix="$tmp/moved prefix"
 mv "$desktop/dist/linux" "$prefix"
-test -x "$prefix/bin/fern-desktop"
-test -x "$prefix/bin/fern"
-cmp "$desktop/src-tauri/target/release/fern" "$prefix/bin/fern"
-cmp "$desktop/src-tauri/target/release/fern-desktop" "$prefix/bin/fern-desktop"
-cmp assets/png/fern-mark.png "$prefix/share/icons/hicolor/512x512/apps/fern-desktop.png"
-entry="$prefix/share/applications/fern-desktop.desktop"
-for line in '[Desktop Entry]' Type=Application 'Name=Fern Desktop' Exec=fern-desktop Icon=fern-desktop Terminal=false; do
+test -x "$prefix/bin/heldout-desktop"
+test -x "$prefix/bin/heldout"
+cmp "$desktop/src-tauri/target/release/heldout" "$prefix/bin/heldout"
+cmp "$desktop/src-tauri/target/release/heldout-desktop" "$prefix/bin/heldout-desktop"
+cmp brand/square/tab-icon.svg "$prefix/share/icons/hicolor/scalable/apps/heldout-desktop.svg"
+entry="$prefix/share/applications/heldout-desktop.desktop"
+for line in '[Desktop Entry]' Type=Application 'Name=Heldout' Exec=heldout-desktop Icon=heldout-desktop Terminal=false; do
   grep -Fxq "$line" "$entry"
 done
 if command -v desktop-file-validate >/dev/null; then

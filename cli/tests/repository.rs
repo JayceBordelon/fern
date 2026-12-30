@@ -22,13 +22,13 @@ fn desktop_metadata_matches_the_bundled_engine() {
 fn sign_in_pages_point_to_the_app_and_stay_self_contained() {
     let page = |name: &str| fs::read_to_string(root().join("cli/assets").join(name)).unwrap();
     let (done, error) = (page("signed-in.html"), page("error.html"));
-    let privacy = "https://fern-agent.com/privacy";
+    let privacy = "https://heldout.app/privacy";
     assert_eq!(done.matches(privacy).count(), 1);
     // The content security policy allows no files, images, fonts or scripts, so nothing may load.
     let outside =
         Regex::new(r"https?://|<link|<img|<script|<form|src=|url\(|@import|@font-face").unwrap();
     // People sign in from the app, so the pages never send them to a terminal.
-    let terminal = Regex::new(r"(?i)fern (?:login|logout)|terminal|command line").unwrap();
+    let terminal = Regex::new(r"(?i)heldout (?:login|logout)|terminal|command line").unwrap();
     for (name, html) in [("signed-in", &done), ("error", &error)] {
         assert!(
             !outside.is_match(&html.replace(privacy, "")),
@@ -36,7 +36,7 @@ fn sign_in_pages_point_to_the_app_and_stay_self_contained() {
         );
         assert!(!terminal.is_match(html), "{name} mentions a terminal");
     }
-    assert!(error.contains("Go back to Fern and try again."));
+    assert!(error.contains("Go back to Heldout and try again."));
     // The words stay few.
     let words = |html: &str, from: &str| {
         let start = html.find(from).unwrap();
@@ -50,12 +50,20 @@ fn sign_in_pages_point_to_the_app_and_stay_self_contained() {
     };
     assert!(words(&done, "<section") <= 15);
     assert!(words(&error, "<section") <= 15);
-    // Both pages carry one palette block and one light theme rule.
+    // Both pages carry the same colors, those of the app, and its logo.
     let tokens = |html: &str| {
         let start = html.find("/* tokens:").unwrap();
         html[start..html.find("/* end tokens */").unwrap()].to_owned()
     };
     assert_eq!(tokens(&done), tokens(&error));
+    let read = |path: &str| fs::read_to_string(root().join(path)).unwrap();
+    let theme = read("desktop/app/src/tokens.css");
+    for line in tokens(&done).lines().filter(|line| line.contains("  --")) {
+        assert!(theme.contains(line), "{line}");
+    }
+    let logo = read("brand/square/name-on-dark.svg");
+    let logo = &logo[logo.find("<path").unwrap()..logo.find("</svg>").unwrap()];
+    assert!(done.contains(logo) && error.contains(logo));
 }
 
 #[test]
@@ -96,7 +104,7 @@ fn source_and_release_are_self_contained() {
         .split_terminator('\0')
     {
         let path = root.join(file);
-        if !path.is_file() || file.starts_with("assets/png/") {
+        if !path.is_file() {
             continue;
         }
         if file.starts_with("cli/") || file.starts_with("scripts/") {

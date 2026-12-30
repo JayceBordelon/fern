@@ -54,7 +54,7 @@ struct Failure {
 }
 
 fn valid(harness: &str, stage: &str, code: &str) -> bool {
-    matches!(harness, "codex" | "claude" | "agy" | "fern")
+    matches!(harness, "codex" | "claude" | "agy" | "heldout")
         && STAGES.contains(&stage)
         && CODES.contains(&code)
 }
@@ -65,17 +65,17 @@ pub async fn record(harness: &str, stage: &str, code: &str) {
         return;
     }
     let failure = Failure {
-        at: fern::now_ms(),
+        at: heldout::now_ms(),
         harness: harness.into(),
         stage: stage.into(),
         code: code.into(),
         count: 1,
     };
-    let _ = spawn_blocking(move || save(&fern::state_dir(), failure)).await;
+    let _ = spawn_blocking(move || save(&heldout::state_dir(), failure)).await;
 }
 
 pub async fn recent() -> Value {
-    spawn_blocking(|| json!(load(&fern::state_dir()).unwrap_or_default()))
+    spawn_blocking(|| json!(load(&heldout::state_dir()).unwrap_or_default()))
         .await
         .unwrap_or_else(|_| json!([]))
 }
@@ -163,7 +163,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn fixture(test: impl FnOnce(&Path)) {
-        let dir = std::env::temp_dir().join(format!("fern-diagnostics-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("heldout-diagnostics-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         test(&dir);
         fs::remove_dir_all(dir).unwrap();
@@ -188,7 +189,7 @@ mod tests {
                     .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()))
             );
         }
-        assert!(valid("fern", "console", "nonzero_exit"));
+        assert!(valid("heldout", "console", "nonzero_exit"));
         assert!(valid("agy", "approval", "unsupported_prompt"));
         assert!(valid("claude", "launch", "timeout"));
         assert!(!valid("other", "launch", "timeout"));

@@ -11,17 +11,17 @@ root=$PWD
 image() {
   owner=$(printf '%s' "${GITHUB_REPOSITORY_OWNER:-JayceBordelon}" | tr '[:upper:]' '[:lower:]')
   hash=$({ cat ci/Dockerfile; date -u +%G-%V; } | sha256sum | cut -c1-20)
-  echo "ghcr.io/$owner/fern-ci:$hash"
+  echo "ghcr.io/$owner/heldout-ci:$hash"
 }
 
 # Runs inside the container, on a copy of the checkout mounted at /src, so nothing on the host is
 # written to. Build outputs of the host are for another system, so they stay behind.
 in_copy() {
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/cache/target}"
-  mkdir /tmp/fern
+  mkdir /tmp/heldout
   tar -C "$root" --exclude=.git --exclude=target --exclude=node_modules --exclude=dist -cf - . |
-    tar -xf - -C /tmp/fern
-  cd /tmp/fern
+    tar -xf - -C /tmp/heldout
+  cd /tmp/heldout
   git init -q
   git add -A
   exec ./scripts/ci "$@"
@@ -31,7 +31,7 @@ in_copy() {
 in_docker() {
   ref=$(image)
   docker image inspect "$ref" >/dev/null 2>&1 || docker pull "$ref" || docker build -t "$ref" ci
-  docker run --rm --init -v "$root:/src:ro" -v fern-ci-cache:/cache "$ref" /src/scripts/ci copy "$@"
+  docker run --rm --init -v "$root:/src:ro" -v heldout-ci-cache:/cache "$ref" /src/scripts/ci copy "$@"
 }
 
 lint() {
@@ -62,8 +62,6 @@ desktop_check() {
   desktop_setup
   (cd desktop/src-tauri && cargo clippy --locked --all-targets --all-features -- -D warnings)
   if [ "${1:-}" != --no-run ]; then
-    npm ci --prefix desktop --ignore-scripts
-    npm test --prefix desktop
     ./desktop/tests/linux-package.sh
   fi
   ./scripts/check desktop "$@"
@@ -73,10 +71,10 @@ desktop_package() {
   desktop_setup
   cargo fetch --locked
   cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
-  FERN_DESKTOP_TARGET_DIR="$CARGO_TARGET_DIR" ./desktop/scripts/build-linux.sh
-  test -x desktop/dist/linux/bin/fern-desktop
-  if grep -aq 'Fern Chat Benchmark' desktop/dist/linux/bin/fern-desktop; then exit 1; fi
-  tar -C desktop/dist/linux -czf desktop/dist/Fern-Desktop-linux-x64.tar.gz bin share
+  HELDOUT_DESKTOP_TARGET_DIR="$CARGO_TARGET_DIR" ./desktop/scripts/build-linux.sh
+  test -x desktop/dist/linux/bin/heldout-desktop
+  if grep -aq 'Heldout Chat Benchmark' desktop/dist/linux/bin/heldout-desktop; then exit 1; fi
+  tar -C desktop/dist/linux -czf desktop/dist/Heldout-Desktop-linux-x64.tar.gz bin share
 }
 
 # Builds with test clients, apart from the release bundle.

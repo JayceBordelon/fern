@@ -7,44 +7,21 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// `size` in `tasks` stays empty. 1.0.2 and earlier read it and take nothing for the default.
+/// `day` is the one that the start counts belong to.
 pub(super) const SCHEMA: &str = "
 CREATE TABLE run_counters (run_id TEXT PRIMARY KEY, agent INTEGER NOT NULL DEFAULT 0,
     task INTEGER NOT NULL DEFAULT 0, starts INTEGER NOT NULL DEFAULT 0,
-    extra INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0);
+    extra INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0,
+    day INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE tasks (
     run_id TEXT NOT NULL, task_id TEXT NOT NULL, parent_task_id TEXT, created_by TEXT NOT NULL,
-    title TEXT NOT NULL, brief TEXT NOT NULL, kind TEXT NOT NULL, size TEXT, role TEXT,
-    model TEXT, effort TEXT, full_access INTEGER NOT NULL, workspace TEXT, cwd TEXT,
+    title TEXT NOT NULL, brief TEXT NOT NULL, kind TEXT NOT NULL, role TEXT,
+    model TEXT NOT NULL, effort TEXT, full_access INTEGER NOT NULL, workspace TEXT, cwd TEXT,
     after TEXT NOT NULL, held INTEGER NOT NULL, position INTEGER NOT NULL, state TEXT NOT NULL,
     claimed_by TEXT, attempt INTEGER NOT NULL, reason TEXT, result TEXT,
     created_ms INTEGER NOT NULL, claimed_ms INTEGER, finished_ms INTEGER,
     updated_ms INTEGER NOT NULL, extra TEXT NOT NULL,
     PRIMARY KEY (run_id, task_id));
-ALTER TABLE agents ADD COLUMN parent_id TEXT;
-ALTER TABLE agents ADD COLUMN task_id TEXT;
-";
-
-/// The day the start counts belong to. An older Fern refuses a newer schema version but ignores a
-/// column it does not know, so this is added at every open that misses it.
-pub(super) fn prepare(conn: &mut Connection) -> Result<()> {
-    let tx = conn.transaction()?;
-    if !has_column(&tx, "run_counters", "day")? {
-        tx.execute_batch("ALTER TABLE run_counters ADD COLUMN day INTEGER NOT NULL DEFAULT 0")?;
-    }
-    Ok(tx.commit()?)
-}
-
-/// Continues each run after the highest worker number it has used. No row is renumbered.
-pub(super) const SEED: &str = "
-INSERT INTO run_counters (run_id, agent)
-SELECT run_id, max(CAST(substr(agent_id, 2) AS INTEGER)) FROM (
-    SELECT run_id, agent_id FROM agents UNION ALL SELECT run_id, agent_id FROM events
-    UNION ALL SELECT run_id, agent_id FROM worker_inbox
-    UNION ALL SELECT run_id, agent_id FROM worker_sessions
-    UNION ALL SELECT run_id, agent_id FROM ledger_agents)
-WHERE run_id IS NOT NULL AND agent_id GLOB 'w[0-9]*' AND substr(agent_id, 2) NOT GLOB '*[^0-9]*'
-GROUP BY run_id;
 ";
 
 #[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
@@ -83,8 +60,7 @@ impl State {
     }
 }
 
-/// Bookkeeping for the engine. Clients see only `chosen_by`, `folder` and `rubric`. 1.0.2 drops a field
-/// it does not know when it writes the row.
+/// Bookkeeping for the engine. Clients see only `chosen_by`, `folder` and `rubric`.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Extra {
@@ -112,12 +88,12 @@ pub(crate) struct Extra {
     pub verdict: Option<(String, bool)>,
     /// Why the folder of its finished agent stays, as a sentence for the user.
     pub folder: Option<String>,
-    /// `lead` or the worker that named its model. Missing when an earlier version chose it.
-    pub chosen_by: Option<String>,
+    /// `lead` or the worker that named its model.
+    pub chosen_by: String,
     /// Its model cannot start, and whoever queued it has been told or is about to be.
     pub blocked: bool,
-    /// What its work is graded on. Missing in tasks of agents, in those from before rubrics, and once
-    /// the Orchestrator does it itself. They count as accepted when they are done.
+    /// What its work is graded on. Missing in tasks of agents and once the
+    /// Orchestrator does it itself. They count as accepted when they are done.
     pub rubric: Option<Rubric>,
     /// The criteria of a task that the Orchestrator does itself. A retry puts them back, because then
     /// an agent does the work.
@@ -137,8 +113,7 @@ pub(crate) struct Task {
     pub brief: String,
     pub kind: String,
     pub role: Option<String>,
-    /// Missing only in tasks that 1.0.2 or earlier queued.
-    pub model: Option<String>,
+    pub model: String,
     pub effort: Option<String>,
     pub full: bool,
     pub workspace: Option<String>,
@@ -171,8 +146,7 @@ impl Task {
             false => "was cancelled",
         }
     }
-    /// Done, and every criterion passes. Only then may other work build on it. `state` stays `done`
-    /// either way, because 1.0.2 would start a task again whose state it does not know.
+    /// Done, and every criterion passes. Only then may other work build on it.
     pub fn accepted(&self) -> bool {
         self.state == State::Done && self.extra.rubric.as_ref().is_none_or(Rubric::accepted)
     }

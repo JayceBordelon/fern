@@ -53,7 +53,7 @@ pub(crate) struct Project {
 
 impl Project {
     /// The path of the main folder makes the key, so it outlives a restored backup, which changes every
-    /// `workspace_id`. Those find the notes from before anybody knew the path.
+    /// `workspace_id`.
     pub(crate) fn new(name: &str, path: Option<&Path>, workspaces: &[&str]) -> Self {
         let path = path.map(|path| {
             let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
@@ -69,17 +69,13 @@ impl Project {
         }
     }
 
-    pub(super) fn keys(&self) -> &[String] {
-        &self.keys
-    }
-
     pub(super) fn holds(&self, folder: &str) -> bool {
         let key = folder.rsplit_once('-').map_or("", |(_, key)| key);
         self.keys.iter().any(|own| own == key)
     }
 }
 
-/// Where a note is, with what the file holds besides the fields that Fern knows.
+/// Where a note is, with what the file holds besides the fields that Heldout knows.
 #[derive(Clone, Default)]
 pub(super) struct Place {
     /// The folder in `projects`. None for a note that counts everywhere.
@@ -145,12 +141,12 @@ impl Folder {
         Ok(folder)
     }
 
-    /// Keeps every other Fern from writing until this folder is dropped.
+    /// Keeps every other Heldout from writing until this folder is dropped.
     pub(super) fn lock(&self) -> Result<()> {
         let start = Instant::now();
         while let Err(error) = flock(&self.0, FlockOperation::NonBlockingLockExclusive) {
             ensure!(error == Errno::WOULDBLOCK, error);
-            ensure!(start.elapsed() < PATIENCE, "Another Fern writes notes.");
+            ensure!(start.elapsed() < PATIENCE, "Another Heldout writes notes.");
             std::thread::sleep(Duration::from_millis(20));
         }
         Ok(())
@@ -462,7 +458,7 @@ fn shift(from: &OwnedFd, old: &str, to: &OwnedFd, new: &str) -> Result<bool> {
     match renameat_with(from, old, to, new, RenameFlags::NOREPLACE) {
         Ok(()) => Ok(true),
         Err(Errno::EXIST) => Ok(false),
-        // A file system without this. The lock still keeps every other Fern away.
+        // A file system without this. The lock still keeps every other Heldout away.
         Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => {
             if statat(to, new, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
                 return Ok(false);
@@ -517,7 +513,7 @@ fn parse(text: &str, at: i64) -> Result<Note> {
                 .split_once(':')
                 .filter(|_| !line.starts_with([' ', '\t', '-', '#']));
             let Some((key, value)) = field else {
-                // More of a field that Fern does not know, a comment or an empty line.
+                // More of a field that Heldout does not know, a comment or an empty line.
                 let more = line.is_empty() || line.starts_with([' ', '\t', '-', '#']);
                 ensure!(more, "Line {number} is not a field with a value.");
                 note.place.rest.push(line.to_owned());
@@ -611,7 +607,7 @@ fn date(at: i64) -> String {
 }
 
 impl Note {
-    /// The file as Fern writes it. What it does not know stays as somebody wrote it.
+    /// The file as Heldout writes it. What it does not know stays as somebody wrote it.
     fn file(&self) -> String {
         let mut text = format!(
             "{FENCE}\nid: {}\ncreated: {}\nupdated: {}\nauthor: {}\nalways: {}\nenabled: {}\nhelpful: {}\n",

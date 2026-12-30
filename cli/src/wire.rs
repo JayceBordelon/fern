@@ -70,7 +70,7 @@ pub(crate) async fn single(source: impl AsyncRead + Unpin) -> std::io::Result<St
     if data.len() > LIMIT {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "Fern input exceeds 8 MiB",
+            "Heldout input exceeds 8 MiB",
         ));
     }
     String::from_utf8(data).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))

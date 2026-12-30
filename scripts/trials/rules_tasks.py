@@ -2,7 +2,7 @@
 
 `rule`: a rule that is new or says more should matter, and `why` names it. `cut`: a sentence is gone or
 shorter, and `why` names what could be missed. `solved`: both variants should pass. `check` is Python
-that fails for a wrong result. It reads the files and `facts`, which come from Fern's database and Git.
+that fails for a wrong result. It reads the files and `facts`, which come from Heldout's database and Git.
 The models see neither. `right` is what a played model does to pass.
 """
 import json

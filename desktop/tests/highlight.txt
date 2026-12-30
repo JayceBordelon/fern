@@ -107,11 +107,11 @@ running 2 tests
 test foo::bar ... ‹good ok›
 test foo::baz ... ‹error FAILED›
 test result: ‹error FAILED›. ‹good 1 passed›; ‹error 1 failed›; 0 ignored
-‹comment jay@fern ~ % ›‹name docker› run \
+‹comment jay@heldout ~ % ›‹name docker› run \
     ‹key -p› 80:80 nginx
-‹error error›: could not compile `fern`
+‹error error›: could not compile `heldout`
 === log
-‹comment 2026-12-21T09:05:01.123Z›  ‹key INFO› fern::daemon: started ‹key port›=4318 ‹key path›=‹string "/x y"›
+‹comment 2026-12-21T09:05:01.123Z›  ‹key INFO› heldout::daemon: started ‹key port›=4318 ‹key path›=‹string "/x y"›
 [‹comment 2026-12-21 09:05:02,5›] [‹error error›] Something broke
 ‹comment 09:05:03› ‹warn WARN› retrying in 5s
 ‹key level›=‹error error› ‹key msg›=‹string "bad thing"› ‹key code›=7

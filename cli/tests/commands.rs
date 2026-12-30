@@ -1,7 +1,7 @@
-//! The commands and local routes of the real `fern`: arguments, exit code and output. What the
+//! The commands and local routes of the real `heldout`: arguments, exit code and output. What the
 //! daemon or the store decides has its tests there. Each test has a folder and a daemon of its own.
 #![cfg(unix)]
-use fern::{local::workspace_id, store::Store};
+use heldout::{local::workspace_id, store::Store};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -36,7 +36,7 @@ fn check(home: &Home, rows: &[Row]) {
         // A pipe gets plain text, even when the terminal would show true color.
         if ended != Some(*code) || !complete || !other.is_empty() || said.contains('\x1b') {
             failed.push(format!(
-                "{name}: fern {}\n  expected exit code {code} and {wanted:?}\n  got {ended:?}, output {output:?}, errors {errors:?}",
+                "{name}: heldout {}\n  expected exit code {code} and {wanted:?}\n  got {ended:?}, output {output:?}, errors {errors:?}",
                 args.join(" ")
             ));
         }
@@ -58,7 +58,7 @@ fn check_unread(home: &Home, commands: &[&[&str]]) {
         let errors = String::from_utf8(ended.stderr).unwrap();
         if ended.status.signal() != Some(libc::SIGPIPE) || !errors.is_empty() {
             failed.push(format!(
-                "fern {}: expected SIGPIPE, got {}, errors {errors:?}",
+                "heldout {}: expected SIGPIPE, got {}, errors {errors:?}",
                 args.join(" "),
                 ended.status
             ));
@@ -164,7 +164,7 @@ fn runs(home: &Home) -> Vec<Value> {
 /// Every line of a successful command as JSON.
 fn lines(home: &Home, args: &[&str]) -> Vec<Value> {
     let (code, output, errors) = home.run(args, "");
-    assert_eq!((code, errors.as_str()), (Some(0), ""), "fern {args:?}");
+    assert_eq!((code, errors.as_str()), (Some(0), ""), "heldout {args:?}");
     let rows = output.lines().map(serde_json::from_str);
     rows.collect::<Result<_, _>>().unwrap()
 }
@@ -172,13 +172,13 @@ fn lines(home: &Home, args: &[&str]) -> Vec<Value> {
 /// The whole output of a successful command as JSON.
 fn page(home: &Home, args: &[&str]) -> Value {
     let (code, output, errors) = home.run(args, "");
-    assert_eq!((code, errors.as_str()), (Some(0), ""), "fern {args:?}");
+    assert_eq!((code, errors.as_str()), (Some(0), ""), "heldout {args:?}");
     serde_json::from_str(&output).unwrap()
 }
 
 /// Closed before the daemon opens it.
 async fn stored(home: &Home, give: impl AsyncFnOnce(&Store) -> anyhow::Result<()>) {
-    let store = Store::open(&home.path("fern.db")).await.unwrap();
+    let store = Store::open(&home.path("heldout.db")).await.unwrap();
     give(&store).await.unwrap();
     store.close().await.unwrap();
 }
@@ -199,20 +199,20 @@ const EVERY: [&str; 12] = [
 ];
 
 #[test]
-fn no_command_starts_with_the_folder_or_the_ports_of_an_installed_fern() {
+fn no_command_starts_with_the_folder_or_the_ports_of_an_installed_heldout() {
     let home = Home::new();
     assert_eq!(home.refusal(&home.command(&["stop"])), None);
     let outside = std::env::temp_dir();
     let outside = outside.to_str().unwrap();
     for (name, value) in [
-        ("FERN_HOME", None),
-        ("FERN_HOME", Some(outside)),
+        ("HELDOUT_HOME", None),
+        ("HELDOUT_HOME", Some(outside)),
         ("HOME", None),
         ("HOME", Some(outside)),
-        ("FERN_HTTP_PORT", None),
-        ("FERN_HTTP_PORT", Some("4319")),
-        ("FERN_OTLP_PORT", None),
-        ("FERN_OTLP_PORT", Some("4318")),
+        ("HELDOUT_HTTP_PORT", None),
+        ("HELDOUT_HTTP_PORT", Some("4319")),
+        ("HELDOUT_OTLP_PORT", None),
+        ("HELDOUT_OTLP_PORT", Some("4318")),
     ] {
         let mut command = home.command(&["stop"]);
         match value {
@@ -234,7 +234,7 @@ fn no_command_starts_with_the_folder_or_the_ports_of_an_installed_fern() {
 #[test]
 fn without_a_daemon_these_commands_answer_and_start_none() {
     let home = Home::new();
-    let folder = home.path("Fern/workspace");
+    let folder = home.path("Heldout/workspace");
     let model = r#"{"model":{"display_name":"Opus 5.6"}}"#;
     let hook = r#"{"session_id":"s","hook_event_name":"Stop"}"#;
     check(
@@ -294,26 +294,26 @@ fn without_a_daemon_these_commands_answer_and_start_none() {
                 &["login"],
                 "",
                 1,
-                &["Run fern login in an interactive terminal."],
+                &["Run heldout login in an interactive terminal."],
             ),
         ],
     );
     // Whoever starts a daemon opens its log first.
-    assert!(!home.path("daemon.log").exists() && !home.path("fern.db").exists());
+    assert!(!home.path("daemon.log").exists() && !home.path("heldout.db").exists());
 }
 
 #[test]
 fn arguments_a_command_cannot_use_are_refused_before_anything_happens() {
     let home = Home::new();
-    const AREA: &str = "Use fern history [search|export] or fern memory [list|recall].";
-    const CONFIG: &str = "Use fern config set workspace <path>";
+    const AREA: &str = "Use heldout history [search|export] or heldout memory [list|recall].";
+    const CONFIG: &str = "Use heldout config set workspace <path>";
     let mut rows: Vec<Row> = vec![
         (
             "no such part",
             &["daemon", "x"],
             "",
             1,
-            &["fern daemon [stop]"],
+            &["heldout daemon [stop]"],
         ),
         ("no setting", &["config"], "", 1, &[CONFIG]),
         ("another setting", &["config", "get", "x"], "", 1, &[CONFIG]),
@@ -324,7 +324,13 @@ fn arguments_a_command_cannot_use_are_refused_before_anything_happens() {
             1,
             &[CONFIG],
         ),
-        ("no run", &["files"], "", 1, &["Use fern files --run <run>"]),
+        (
+            "no run",
+            &["files"],
+            "",
+            1,
+            &["Use heldout files --run <run>"],
+        ),
         (
             "a sequence that is no number",
             &["files", "--run", "r", "--after", "x"],
@@ -339,33 +345,39 @@ fn arguments_a_command_cannot_use_are_refused_before_anything_happens() {
             1,
             &["--after needs a value"],
         ),
-        ("no run", &["tasks"], "", 1, &["Use fern tasks --run <run>"]),
+        (
+            "no run",
+            &["tasks"],
+            "",
+            1,
+            &["Use heldout tasks --run <run>"],
+        ),
         ("no such part", &["history", "delete"], "", 1, &[AREA]),
         ("no such part", &["memory", "reset"], "", 1, &[AREA]),
-        ("no run", &["hook"], "", 1, &["fern hook --run <run>"]),
-        ("a word", &["status", "x"], "", 1, &["Use fern status."]),
-        ("a word", &["stop", "x"], "", 1, &["Use fern stop."]),
-        ("a word", &["logout", "x"], "", 1, &["Use fern logout."]),
+        ("no run", &["hook"], "", 1, &["heldout hook --run <run>"]),
+        ("a word", &["status", "x"], "", 1, &["Use heldout status."]),
+        ("a word", &["stop", "x"], "", 1, &["Use heldout stop."]),
+        ("a word", &["logout", "x"], "", 1, &["Use heldout logout."]),
         (
             "an option of another command",
             &["stop", "--run", "r"],
             "",
             1,
-            &["Use fern stop."],
+            &["Use heldout stop."],
         ),
         (
             "a word behind the options",
             &["stop", "--", "x"],
             "",
             1,
-            &["Use fern stop."],
+            &["Use heldout stop."],
         ),
         (
             "input that is no JSON",
             &["statusline"],
             "x",
             1,
-            &["fern: "],
+            &["heldout: "],
         ),
         (
             "an option before another one",
@@ -407,7 +419,7 @@ fn a_chosen_workspace_is_the_one_used_from_then_on() {
 
 /// The server is asked about a sign-in once a day, so this one never reaches the network.
 const SIGNED_IN: &str =
-    r#"{"email":"fern@example.org","refresh_token":"r","checked_ms":4102444800000}"#;
+    r#"{"email":"heldout@example.org","refresh_token":"r","checked_ms":4102444800000}"#;
 fn sign_in(home: &Home) {
     fs::write(home.path("session.json"), SIGNED_IN).unwrap();
 }
@@ -488,9 +500,9 @@ fn every_command_that_people_type_starts_with_the_daemon_it_needs() {
             0,
             &["Not set", "Set it without a terminal"],
         ),
-        ("the help", &["help"], "", 0, &["fern status"]),
+        ("the help", &["help"], "", 0, &["heldout status"]),
         // The browser opens only from a terminal.
-        ("a sign-in", &["login"], "", 1, &["fern: sign in first."]),
+        ("a sign-in", &["login"], "", 1, &["heldout: sign in first."]),
         ("its end", &["logout"], "", 0, &["Not signed in."]),
         (
             "the end of the daemon",
@@ -517,7 +529,7 @@ fn a_command_whose_output_nobody_reads_ends_without_a_word() {
     let _daemon = Daemon(home.spawn(&["daemon"], quiet));
     until("the daemon", || answers(&home).then_some(()));
     let pipes = || [Stdio::piped(), closed(), Stdio::piped()];
-    let milestone = json!({"tool_name":"mcp__fern__milestones","agent_id":"a1","tool_input":{}});
+    let milestone = json!({"tool_name":"mcp__heldout__milestones","agent_id":"a1","tool_input":{}});
     let mut hook = home.spawn(&["hook", "--run", "r1"], pipes());
     writeln!(hook.stdin.take().unwrap(), "{milestone}").unwrap();
     let ended = hook.wait_with_output().unwrap();
@@ -530,7 +542,7 @@ fn a_command_whose_output_nobody_reads_ends_without_a_word() {
     let mut said = String::new();
     let errors = relay.0.stderr.take().unwrap();
     BufReader::new(errors).read_line(&mut said).unwrap();
-    assert!(said.starts_with("fern: Broken pipe"), "{said}");
+    assert!(said.starts_with("heldout: Broken pipe"), "{said}");
     drop(relay.0.stdin.take());
     assert_eq!(relay.0.wait().unwrap().code(), Some(1));
     check_unread(
@@ -573,7 +585,7 @@ async fn files_prints_every_page_of_the_run_and_agent_it_is_asked_for() {
     let home = Home::new();
     // A page holds 256 rows.
     let file = |run: &str, agent: &str, n: usize| {
-        json!({"file":{"run_id":run,"agent_id":agent,"kind":"modified","ts_ms":fern::now_ms(),
+        json!({"file":{"run_id":run,"agent_id":agent,"kind":"modified","ts_ms":heldout::now_ms(),
             "path":format!("src/{n}.rs")}})
     };
     let mut files: Vec<_> = (0..300).map(|n| file("r1", "w1", n)).collect();
@@ -601,7 +613,7 @@ async fn files_prints_every_page_of_the_run_and_agent_it_is_asked_for() {
     ];
     for (name, args, wanted) in rows {
         let found = paths(args);
-        assert_eq!(found, wanted, "commands.rs, fern files: {name}");
+        assert_eq!(found, wanted, "commands.rs, heldout files: {name}");
     }
     check_unread(&home, &[&["files", "--run", "r1"]]);
 }
@@ -611,12 +623,13 @@ async fn tasks_prints_the_queue_of_one_run() {
     let home = Home::new();
     stored(&home, async |_| Ok(())).await;
     // Written directly, because `task_queue` takes a task only for a client that is installed.
-    let file = rusqlite::Connection::open(home.path("fern.db")).unwrap();
-    let rows = "INSERT INTO tasks (run_id, task_id, created_by, title, brief, kind, full_access,
+    let file = rusqlite::Connection::open(home.path("heldout.db")).unwrap();
+    let rows =
+        "INSERT INTO tasks (run_id, task_id, created_by, title, brief, kind, model, full_access,
         after, held, position, state, attempt, created_ms, updated_ms, extra)
-        VALUES ('r1', 't1', 'lead', 'Read the parser', 'Read it.', 'explore', 1,
+        VALUES ('r1', 't1', 'lead', 'Read the parser', 'Read it.', 'explore', 'claude-haiku-5-5', 1,
             '[]', 1, 1, 'queued', 0, 1, 1, '{}'),
-        ('r2', 't1', 'lead', 'Another run', 'Read it.', 'explore', 1,
+        ('r2', 't1', 'lead', 'Another run', 'Read it.', 'explore', 'claude-haiku-5-5', 1,
             '[]', 1, 1, 'queued', 0, 1, 1, '{}')";
     file.execute_batch(rows).unwrap();
     drop(file);
@@ -844,8 +857,8 @@ fn telemetry(run: &str, key: &str) -> Vec<u8> {
     };
     let resource = [
         ("service.name", "claude-code"),
-        ("fern.run", run),
-        ("fern.auth", key),
+        ("heldout.run", run),
+        ("heldout.auth", key),
     ];
     let resource = resource.map(|(key, value)| field(1, &pair(key, value)));
     let record = [
@@ -879,7 +892,7 @@ fn loopback_refuses_private_routes_and_unsigned_telemetry() {
         (logs, "POST /v1/logs", body.as_slice()),
         (http, "POST /stop", &[]),
     ] {
-        let mut socket = send(None, port, start, &[("x-fern-stop", "1")], data).unwrap();
+        let mut socket = send(None, port, start, &[("x-heldout-stop", "1")], data).unwrap();
         let mut status = String::new();
         BufReader::new(&mut socket).read_line(&mut status).unwrap();
         if !status.starts_with("HTTP/1.1 4") {
@@ -910,7 +923,7 @@ fn the_local_routes_take_records_only_from_this_computer_and_within_a_limit() {
     gzip.write_all(&telemetry("zipped")).unwrap();
     let gzip = gzip.finish().unwrap();
     let json = ("content-type", "application/json");
-    let foreign = ("host", "fern.example:4319");
+    let foreign = ("host", "heldout.example:4319");
     let page = ("origin", "https://example.org");
     const MIB: usize = 1024 * 1024;
     // The name is the run of the record. Only a record that was taken makes it known.

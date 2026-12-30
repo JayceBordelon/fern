@@ -141,7 +141,7 @@ test("An answer quotes the question, and a faster answer says so", async () => {
   questions.reply()
   say(mail(9, "w1", "w2", "answer", "Any", { re: 8 }))
   expect(state().context!.late).toBe("w1 answered first")
-  questions.quote("Fern")!.accept()
+  questions.quote("Heldout")!.accept()
   expect(notes).toHaveLength(1)
 })
 

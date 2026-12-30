@@ -1,31 +1,26 @@
-//! The one session of Fern Desktop: its route, its conversation and the messages that wait. The text
+//! The one session of the Heldout app: its route, its conversation and the messages that wait. The text
 //! stays in this database. It is read only for the private socket, never for HTTP, a report or sync.
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// Older versions ignore these tables, so they are added at every open without a new schema version.
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS sessions (
+pub(super) const SCHEMA: &str = "
+CREATE TABLE sessions (
     run TEXT PRIMARY KEY, created_ms INTEGER NOT NULL, closed_ms INTEGER, state TEXT NOT NULL);
-CREATE UNIQUE INDEX IF NOT EXISTS sessions_open ON sessions ((1)) WHERE closed_ms IS NULL;
-CREATE TABLE IF NOT EXISTS session_log (
+CREATE UNIQUE INDEX sessions_open ON sessions ((1)) WHERE closed_ms IS NULL;
+CREATE TABLE session_log (
     run TEXT NOT NULL REFERENCES sessions (run) ON DELETE CASCADE, seq INTEGER NOT NULL,
     type TEXT NOT NULL, id TEXT, at_ms INTEGER NOT NULL, row TEXT NOT NULL,
     PRIMARY KEY (run, seq)) WITHOUT ROWID;
-CREATE UNIQUE INDEX IF NOT EXISTS session_messages ON session_log (run, id) WHERE id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS session_turns ON session_log (run, seq) WHERE type = 'turn';
-CREATE INDEX IF NOT EXISTS session_commands ON session_log (run, seq) WHERE type = 'command';
-CREATE TABLE IF NOT EXISTS session_waiting (
+CREATE UNIQUE INDEX session_messages ON session_log (run, id) WHERE id IS NOT NULL;
+CREATE INDEX session_turns ON session_log (run, seq) WHERE type = 'turn';
+CREATE INDEX session_commands ON session_log (run, seq) WHERE type = 'command';
+CREATE TABLE session_waiting (
     run TEXT NOT NULL REFERENCES sessions (run) ON DELETE CASCADE, id TEXT NOT NULL,
     position INTEGER NOT NULL, message TEXT NOT NULL, PRIMARY KEY (run, id));
 ";
 /// A page has at least this many rows, up to the start of the turn they reach into.
 const PAGE: i64 = 200;
-
-pub(super) fn prepare(conn: &Connection) -> Result<()> {
-    Ok(conn.execute_batch(SCHEMA)?)
-}
 
 /// Everything about the session that is not a row of its conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -126,16 +121,6 @@ pub(crate) struct Cut {
     pub ms: i64,
     /// The client had begun to answer.
     pub accepted: bool,
-}
-
-/// Which agents' messages a chat from before the update had read.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub(crate) struct Read {
-    /// Everything up to here, except the gaps.
-    seq: Option<i64>,
-    gaps: Vec<i64>,
-    answered: Vec<i64>,
 }
 
 impl Store {
@@ -359,47 +344,6 @@ impl Store {
         .await
     }
 
-    /// Lets a chat from before the update take the place of an open session without rows. Its
-    /// first row says so. Returns false if the open session has rows, or if the chat was here before.
-    pub(crate) async fn session_adopt(
-        &self,
-        chat: Session,
-        note: Value,
-        read: Read,
-    ) -> Result<bool> {
-        self.call(move |db| {
-            let tx = db.conn.transaction()?;
-            let taken: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM sessions WHERE run = ?1)
-                 OR EXISTS (SELECT 1 FROM session_log JOIN sessions USING (run) WHERE closed_ms IS NULL)",
-                [&chat.run],
-                |row| row.get(0),
-            )?;
-            if taken {
-                return Ok(false);
-            }
-            tx.execute("DELETE FROM sessions WHERE closed_ms IS NULL", [])?;
-            insert(&tx, &chat)?;
-            log(&tx, &chat.run, 1, &note)?;
-            tx.execute(
-                "UPDATE events SET delivered_ms = ?5 WHERE run_id = ?1 AND delivered_ms IS NULL
-                 AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'
-                 AND (seq <= ?2 AND seq NOT IN (SELECT value FROM json_each(?3))
-                   OR seq IN (SELECT value FROM json_each(?4)))",
-                params![
-                    chat.run,
-                    read.seq,
-                    json!(read.gaps).to_string(),
-                    json!(read.answered).to_string(),
-                    crate::now_ms()
-                ],
-            )?;
-            tx.commit()?;
-            Ok(true)
-        })
-        .await
-    }
-
     /// Closes the open session and starts `new` in the same step.
     pub(crate) async fn session_restart(&self, new: Session) -> Result<()> {
         self.call(move |db| {
@@ -506,11 +450,11 @@ mod tests {
     #[tokio::test]
     async fn a_session_outlives_its_store_and_a_restart_leaves_it_closed_and_whole() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = Store::open(&path).await?;
         assert_eq!(store.session(session("a")).await?, new(session("a")));
         let changed = Session {
-            workspace: Some("/orchid".into()),
+            workspace: Some("/atlas".into()),
             thread: Some(uuid::Uuid::from_u128(7)),
             draft: "half a sent".into(),
             ..session("a")
@@ -578,44 +522,6 @@ mod tests {
             let (rows, _) = store.session_page("b", i64::MAX).await?;
             assert_eq!(seqs(&rows), open, "{days} days");
         }
-        store.close().await
-    }
-
-    #[tokio::test]
-    async fn an_adopted_chat_knows_which_messages_it_had_read() -> Result<()> {
-        let store = Store::open(":memory:".as_ref()).await?;
-        store.session(session("empty")).await?;
-        let mail =
-            |run: &str, to: &str| crate::daemon::messages::message(run, "w1", to, "done", "x");
-        let mut rows: Vec<_> = (0..5).map(|_| mail("old", "lead")).collect();
-        rows.extend([mail("old", "w2"), mail("other", "lead")]);
-        let rows = store.write(rows).await?;
-        let seqs: Vec<_> = rows
-            .iter()
-            .map(|r| r["msg"]["seq"].as_i64().unwrap())
-            .collect();
-        let read = json!({"seq":seqs[2],"gaps":[seqs[1]],"answered":[seqs[3]]});
-        let adopt = |run: &str| {
-            let read = serde_json::from_value(read.clone()).unwrap();
-            store.session_adopt(session(run), json!({"type":"note"}), read)
-        };
-        assert!(adopt("old").await?);
-        for (run, left) in [
-            ("old", &[seqs[1], seqs[4]][..]),
-            ("other", &seqs[seqs.len() - 1..]),
-        ] {
-            let (unread, _) = store.pending_messages(run.into(), 0).await?;
-            assert_eq!(super::tests::seqs(&unread), *left, "{run}");
-        }
-        let open = store.session(session("empty")).await?;
-        assert_eq!(
-            (&*open.session.run, open.seq, open.begun),
-            ("old", 1, false)
-        );
-        assert!(!adopt("older").await?);
-        // Not even an empty session takes back a chat that a restart has closed.
-        store.session_restart(session("new")).await?;
-        assert!(!adopt("old").await?);
         store.close().await
     }
 

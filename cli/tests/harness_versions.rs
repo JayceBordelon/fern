@@ -1,6 +1,6 @@
 //! Exercise the public launch paths in a process that can only see our
 //! fixtures. Run the cold executable probes outside the worker soak test.
-use fern::harness;
+use heldout::harness;
 use std::{
     env, fs,
     os::unix::fs::PermissionsExt,
@@ -31,7 +31,7 @@ async fn desktop(root: &Path, model: &str, exe: Option<&Path>) -> anyhow::Result
     let prepared = harness::desktop_stream(harness::StreamTurn {
         exe,
         path: &path,
-        fern: &root.join("fern"),
+        heldout: &root.join("heldout"),
         cwd: root,
         harness: "claude",
         run: "r",
@@ -55,7 +55,7 @@ async fn desktop(root: &Path, model: &str, exe: Option<&Path>) -> anyhow::Result
 
 #[tokio::test]
 async fn newest_harness_and_model_minimum() {
-    if env::var_os("FERN_VERSION_FIXTURE").is_none() {
+    if env::var_os("HELDOUT_VERSION_FIXTURE").is_none() {
         let dir = tempfile::tempdir().unwrap();
         // Exercise the same path alias as /var and /private/var on macOS.
         let home = dir.path().join("actual");
@@ -67,9 +67,9 @@ async fn newest_harness_and_model_minimum() {
             .env_clear()
             .env("PATH", path)
             .env("HOME", &root)
-            .env("FERN_HOME", &root)
+            .env("HELDOUT_HOME", &root)
             .env("TMPDIR", &root)
-            .env("FERN_VERSION_FIXTURE", &root)
+            .env("HELDOUT_VERSION_FIXTURE", &root)
             .current_dir(&root)
             .arg("--exact")
             .arg("newest_harness_and_model_minimum")
@@ -78,9 +78,12 @@ async fn newest_harness_and_model_minimum() {
         assert!(status.success());
         return;
     }
-    let root = PathBuf::from(env::var_os("FERN_VERSION_FIXTURE").unwrap());
+    let root = PathBuf::from(env::var_os("HELDOUT_VERSION_FIXTURE").unwrap());
     assert_eq!(Some(root.as_os_str()), env::var_os("HOME").as_deref());
-    assert_eq!(Some(root.as_os_str()), env::var_os("FERN_HOME").as_deref());
+    assert_eq!(
+        Some(root.as_os_str()),
+        env::var_os("HELDOUT_HOME").as_deref()
+    );
     assert_eq!(env::current_dir().unwrap(), root.canonicalize().unwrap());
     for (name, model) in [("codex", "gpt-6-luna"), ("agy", "gemini-4-hydrogen")] {
         let first = stub(&root.join("a"), name, "codex-cli 0.9.81");

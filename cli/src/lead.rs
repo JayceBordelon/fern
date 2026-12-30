@@ -38,7 +38,7 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 pub const GONE: &str = "The client closed the connection.";
 pub(crate) const LIMIT: usize = 128 * 1024;
-/// Room for the note that Fern can add below a message of the user.
+/// Room for the note that Heldout can add below a message of the user.
 const NOTE: usize = 4096;
 /// The daemon bounds a whole JSON record, including its message.
 pub const MAX_ROW: usize = 8 * 1024 * 1024;
@@ -67,7 +67,7 @@ pub struct Tools {
     pub codex: Option<PathBuf>,
     pub claude: Option<PathBuf>,
     pub agy: Option<PathBuf>,
-    pub fern: PathBuf,
+    pub heldout: PathBuf,
     pub path: OsString,
 }
 
@@ -78,7 +78,7 @@ impl Tools {
             codex: None,
             claude: None,
             agy: None,
-            fern: std::env::current_exe().map_err(|_| "Cannot find the fern executable.")?,
+            heldout: std::env::current_exe().map_err(|_| "Cannot find the heldout executable.")?,
             path: std::env::var_os("PATH").unwrap_or_default(),
         })
     }
@@ -168,7 +168,7 @@ pub async fn drive(
     }
     let mut command = crate::harness::desktop_codex(
         tools.codex.as_deref(),
-        &tools.fern,
+        &tools.heldout,
         &options.workspace,
         run,
         &tools.path,
@@ -260,7 +260,7 @@ fn no_login(account: &Value) -> bool {
 /// An error of the harness code as a sentence for the chat.
 pub(crate) fn sentence(error: &anyhow::Error) -> String {
     let error = error.to_string();
-    let mut message = error.trim_start_matches("fern: ").to_owned();
+    let mut message = error.trim_start_matches("heldout: ").to_owned();
     if let Some(first) = message.get_mut(..1) {
         first.make_ascii_uppercase();
     }
@@ -376,7 +376,7 @@ fn display_item(item: &Value) -> Option<Value> {
 }
 
 fn worker_relay(text: &str) -> bool {
-    text.starts_with("<fern source=\"workers\">\n") && text.ends_with("\n</fern>")
+    text.starts_with("<heldout source=\"workers\">\n") && text.ends_with("\n</heldout>")
 }
 
 // A relay carries one full daemon record plus its sender and answering instructions.
@@ -604,7 +604,7 @@ fn ask(
                 return None;
             }
             emit(if full {
-                json!({"type":"notice","message":"Fern declined a request because too many others are waiting. Answer those first."})
+                json!({"type":"notice","message":"Heldout declined a request because too many others are waiting. Answer those first."})
             } else {
                 json!({"type":"notice","approval":true,"message":permissions::decline_reason(message, duplicate, run)})
             });
@@ -620,7 +620,7 @@ fn ask(
                     .any(|q| q["isSecret"] == true || !q["id"].is_string())
             {
                 emit(
-                    json!({"type":"notice","approval":true,"message":"Fern cannot show a question from Codex and returned no answer. Reply in the chat instead."}),
+                    json!({"type":"notice","approval":true,"message":"Heldout cannot show a question from Codex and returned no answer. Reply in the chat instead."}),
                 );
                 json!({"answers":{}})
             } else {
@@ -635,7 +635,7 @@ fn ask(
         }
         _ => {
             return Some(
-                json!({"id":id,"error":{"code":-32601,"message":"Request unsupported by Fern Desktop"}}),
+                json!({"id":id,"error":{"code":-32601,"message":"Request unsupported by the Heldout app"}}),
             );
         }
     };
@@ -716,7 +716,7 @@ async fn conversation(
     let mut compaction: Option<String> = None;
     let mut deferred = false;
     let mut deadline = time::Instant::now() + Duration::from_secs(45);
-    write(&mut out,request(1,"initialize",json!({"capabilities":{"requiredHumanApproval":true,"experimentalApi":true,"requestAttestation":false,"extensions":{"openai/form":{}}},"clientInfo":{"name":"fern_desktop","title":"Fern","version":crate::VERSION}}))).await?;
+    write(&mut out,request(1,"initialize",json!({"capabilities":{"requiredHumanApproval":true,"experimentalApi":true,"requestAttestation":false,"extensions":{"openai/form":{}}},"clientInfo":{"name":"heldout_desktop","title":"Heldout","version":crate::VERSION}}))).await?;
     loop {
         tokio::select! {
             _=time::sleep_until(deadline),if thread.is_empty() || starting.is_some() || stopping || refused.is_some()=>{
@@ -934,7 +934,7 @@ async fn conversation(
                             if method=="item/completed" && !stop && !stopping {
                                 show::completed(&p["item"],emit);
                             }
-                            if method=="item/completed" && p["item"]["server"]=="fern" && p["item"]["tool"]=="handoff" && !stop && !stopping {
+                            if method=="item/completed" && p["item"]["server"]=="heldout" && p["item"]["tool"]=="handoff" && !stop && !stopping {
                                 emit(json!({"type":"handoff_request","source":msg}));
                             }
                             if let Some(mut item)=display_item(&p["item"]) {

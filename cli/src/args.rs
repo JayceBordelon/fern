@@ -1,4 +1,4 @@
-//! What follows `fern` on the command line.
+//! What follows `heldout` on the command line.
 use anyhow::{Context, Result, bail, ensure};
 
 // Flags that take no value. Other supported options take the next argument.
@@ -62,12 +62,12 @@ impl Args {
         }
         ensure!(
             !parsed.has("claude-channel") || parsed.positional.first().is_some_and(|s| s == "mcp"),
-            "--claude-channel is only for fern mcp. Set FERN_CLAUDE_CHANNEL=1 for a terminal Claude Orchestrator."
+            "--claude-channel is only for heldout mcp. Set HELDOUT_CLAUDE_CHANNEL=1 for a terminal Claude Orchestrator."
         );
         Ok(parsed)
     }
 
-    /// The client, model and run of `fern session`, which only the app starts.
+    /// The client, model and run of `heldout session`, which only the app starts.
     pub fn session(&self) -> Result<(String, String, String)> {
         let harness = self.get("driver").context("Missing harness")?;
         let model = self.get("model").context("Missing model")?;

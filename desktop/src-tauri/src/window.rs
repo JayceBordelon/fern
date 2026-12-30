@@ -1,4 +1,4 @@
-//! One window for each Fern folder. A second launch hands its workspace over and ends.
+//! One window for each Heldout folder. A second launch hands its workspace over and ends.
 use rustix::fs::{FlockOperation, flock};
 use std::{
     ffi::OsStr,
@@ -16,7 +16,7 @@ use std::{
 };
 
 const SILENT: &str =
-    "Fern is already running, but its window does not respond. Quit Fern and start it again.";
+    "Heldout is already running, but its window does not respond. Quit Heldout and start it again.";
 const LIMIT: Duration = Duration::from_secs(5);
 
 /// The right to open the window, held until the process ends, however it ends.
@@ -109,14 +109,14 @@ mod tests {
         let second = thread::spawn({
             let home = home.path().to_owned();
             move || {
-                claim(&home, Some(Path::new("/my orchid")))
+                claim(&home, Some(Path::new("/my atlas")))
                     .unwrap()
                     .is_none()
             }
         });
         first.listen(move |workspace| tx.send(workspace).unwrap());
         assert!(second.join().unwrap());
-        assert_eq!(launches.recv().unwrap(), Some("/my orchid".into()));
+        assert_eq!(launches.recv().unwrap(), Some("/my atlas".into()));
         assert!(claim(home.path(), None).unwrap().is_none());
         assert_eq!(launches.recv().unwrap(), None);
     }

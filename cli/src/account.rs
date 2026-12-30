@@ -17,7 +17,7 @@ use std::{
 use tokio::{fs, io::AsyncWriteExt, process::Command};
 use url::Url;
 
-const PRIVACY_URL: &str = "https://fern-agent.com/privacy";
+const PRIVACY_URL: &str = "https://heldout.app/privacy";
 #[cfg(not(test))]
 const SUPABASE_URL: &str = "https://wslkrrkrytprygitaksv.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY: &str = "sb_publishable_J2JvEhSMklJlMFRN8euUZA_L9DWzOuv";
@@ -26,7 +26,7 @@ const SUPABASE_URL: &str = "http://127.0.0.1:0";
 const GOOGLE: &str = "accounts.google.com";
 /// No `profile`, so Google sends no name and no picture.
 const SCOPE: &str = "openid email";
-const SIGN_IN_NOTICE: &str = "Google sends Fern your email address. For people of 16 or older.";
+const SIGN_IN_NOTICE: &str = "Google sends Heldout your email address. For people of 16 or older.";
 /// What a chat or a task that needs a sign-in answers without one.
 pub const NEEDED: &str = "Sign in with Google first.";
 const PREF_VERSION: i64 = 2;
@@ -50,7 +50,7 @@ pub struct Session {
 impl Session {
     /// The email, for a person at a terminal. The output of an agent's shell goes to its model.
     pub fn shown(&self) -> Option<&str> {
-        let person = std::io::stdout().is_terminal() && std::env::var_os("FERN_RUN").is_none();
+        let person = std::io::stdout().is_terminal() && std::env::var_os("HELDOUT_RUN").is_none();
         person.then_some(&self.email)
     }
 }
@@ -91,7 +91,7 @@ fn pref_path() -> PathBuf {
 
 async fn prepare_config_dir() -> Result<PathBuf> {
     let dir = crate::config_dir();
-    // FERN_HOME can be a pre-existing directory owned by the caller.
+    // HELDOUT_HOME can be a pre-existing directory owned by the caller.
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true).mode(0o700);
     builder.create(&dir).await?;
@@ -132,9 +132,8 @@ async fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     result
 }
 
-/// The saved session, and whether the file holds more than that. Version 1.1.0 kept an access token,
-/// which carries the name and picture of the Google account.
-async fn read_session() -> Result<Option<(Session, bool)>> {
+/// Nobody is signed in without one. How long ago the server confirmed it never matters.
+pub async fn load_session() -> Result<Option<Session>> {
     let path = session_path();
     let text = match fs::read_to_string(&path).await {
         Ok(text) => text,
@@ -144,40 +143,15 @@ async fn read_session() -> Result<Option<(Session, bool)>> {
     // The reason names no value, because the file holds a token.
     let invalid = || {
         anyhow!(
-            "fern: {} is not a valid session. Run fern logout, then fern login.",
+            "heldout: {} is not a valid session. Run heldout logout, then heldout login.",
             path.display()
         )
     };
-    let value: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
-    let session = Session::deserialize(&value).map_err(|_| invalid())?;
+    let session: Session = serde_json::from_str(&text).map_err(|_| invalid())?;
     if session.email.trim().is_empty() || session.refresh_token.trim().is_empty() {
         return Err(invalid());
     }
-    let more = value != serde_json::to_value(&session)?;
-    Ok(Some((session, more)))
-}
-
-/// Nobody is signed in without one. How long ago the server confirmed it never matters.
-pub async fn load_session() -> Result<Option<Session>> {
-    static TOLD: std::sync::Once = std::sync::Once::new();
-    let Some((session, more)) = read_session().await? else {
-        return Ok(None);
-    };
-    if !more {
-        return Ok(Some(session));
-    }
-    let rewritten = with_session_lock(|| async {
-        let session = read_session().await?.map(|(session, _)| session);
-        if let Some(session) = &session {
-            save_session(session).await?;
-        }
-        Ok(session)
-    });
-    // The sign-in holds all the same, and the next look at it tries again.
-    rewritten.await.or_else(|error| {
-        TOLD.call_once(|| eprintln!("fern: could not shorten the saved sign-in yet: {error}"));
-        Ok(Some(session))
-    })
+    Ok(Some(session))
 }
 
 /// Refuses what only somebody who is signed in can start.
@@ -211,7 +185,10 @@ where
     prepare_config_dir().await?;
     let path = session_path().with_extension("lock");
     let Some(_lock) = crate::lock_file(&path, LOCK_TIMEOUT).await? else {
-        bail!("fern: another Fern process is holding {}.", path.display());
+        bail!(
+            "heldout: another Heldout process is holding {}.",
+            path.display()
+        );
     };
     work().await
 }
@@ -223,7 +200,7 @@ pub async fn renew_session() -> Result<()> {
 
 async fn renew_at(host: &str) -> Result<()> {
     with_session_lock(|| async move {
-        let Some((session, _)) = read_session().await? else {
+        let Some(session) = load_session().await? else {
             return Ok(());
         };
         if crate::now_ms() - session.checked_ms < RENEW_MS {
@@ -264,38 +241,17 @@ pub async fn logout() -> Result<bool> {
     with_session_lock(forget_session).await
 }
 
-fn is_legacy_pref(value: &Value) -> bool {
-    value.as_object().is_some_and(|object| {
-        object.len() == 2 && object.contains_key("harness") && object.contains_key("model")
-    })
-}
-
-fn upgrade_pref(value: &Value) -> Option<Value> {
-    if !is_legacy_pref(value) {
-        return None;
-    }
-    Some(json!({
-        "version": PREF_VERSION,
-        "harness": value.get("harness").cloned().unwrap_or(Value::Null),
-        "model": value.get("model").cloned().unwrap_or(Value::Null),
-    }))
-}
-
 pub fn parse_pref(input: &Value) -> Result<Value> {
     let object = input
         .as_object()
-        .ok_or_else(|| anyhow!("fern: preferences.json: expected a JSON object"))?;
+        .ok_or_else(|| anyhow!("heldout: preferences.json: expected a JSON object"))?;
     for key in object.keys() {
-        // Up to 1.1.0 it also held whether failures are shared.
-        if !matches!(
-            key.as_str(),
-            "version" | "harness" | "model" | "share_failures"
-        ) {
-            bail!("fern: preferences.json: unknown field {key}");
+        if !matches!(key.as_str(), "version" | "harness" | "model") {
+            bail!("heldout: preferences.json: unknown field {key}");
         }
     }
     if object.get("version").and_then(Value::as_f64) != Some(PREF_VERSION as f64) {
-        bail!("fern: preferences.json: version must be {PREF_VERSION}");
+        bail!("heldout: preferences.json: version must be {PREF_VERSION}");
     }
 
     let harness = match object.get("harness").unwrap_or(&Value::Null) {
@@ -303,15 +259,15 @@ pub fn parse_pref(input: &Value) -> Result<Value> {
         Value::String(name) if matches!(name.as_str(), "claude" | "codex" | "agy") => {
             Value::String(name.clone())
         }
-        _ => bail!("fern: preferences.json: harness must be one of claude, codex, agy"),
+        _ => bail!("heldout: preferences.json: harness must be one of claude, codex, agy"),
     };
     let model = match object.get("model").unwrap_or(&Value::Null) {
         Value::Null => Value::Null,
         Value::String(name) if !name.trim().is_empty() => Value::String(name.clone()),
-        _ => bail!("fern: preferences.json: model is missing"),
+        _ => bail!("heldout: preferences.json: model is missing"),
     };
     if harness.is_null() != model.is_null() {
-        bail!("fern: preferences.json: harness and model must both be set or both be null");
+        bail!("heldout: preferences.json: harness and model must both be set or both be null");
     }
 
     Ok(json!({
@@ -321,7 +277,7 @@ pub fn parse_pref(input: &Value) -> Result<Value> {
     }))
 }
 
-pub async fn load_pref(upgrade: bool) -> Result<Option<Value>> {
+pub async fn load_pref() -> Result<Option<Value>> {
     let path = pref_path();
     let text = match fs::read_to_string(&path).await {
         Ok(text) => text,
@@ -329,14 +285,7 @@ pub async fn load_pref(upgrade: bool) -> Result<Option<Value>> {
         Err(error) => return Err(error.into()),
     };
     let raw: Value = serde_json::from_str(&text)
-        .map_err(|error| anyhow!("fern: {} is not valid JSON: {error}", path.display()))?;
-    if let Some(upgraded) = upgrade_pref(&raw) {
-        let clean = parse_pref(&upgraded)?;
-        if upgrade {
-            save_pref(&clean).await?;
-        }
-        return Ok(Some(clean));
-    }
+        .map_err(|error| anyhow!("heldout: {} is not valid JSON: {error}", path.display()))?;
     parse_pref(&raw).map(Some)
 }
 
@@ -514,11 +463,11 @@ pub async fn signed_in() -> Result<(Session, bool)> {
         return Ok((session, false));
     }
     if !std::io::stdin().is_terminal() {
-        bail!("fern: sign in first. Run fern login in an interactive terminal.");
+        bail!("heldout: sign in first. Run heldout login in an interactive terminal.");
     }
     crate::ensure_daemon().await?;
     let session = sign_in(async |url: &Url| {
-        println!("\n  fern sign in\n");
+        println!("\n  heldout sign in\n");
         println!("  {SIGN_IN_NOTICE}\n  Privacy: {PRIVACY_URL}\n");
         println!("  Sign in with your Google account. Your browser is opening.");
         println!("  If it does not, open this link:\n  {url}\n");
@@ -528,7 +477,7 @@ pub async fn signed_in() -> Result<(Session, bool)> {
     })
     .await
     .map_err(|error| match error.is::<Unfinished>() {
-        true => anyhow!("fern: {error} Run fern login to try again."),
+        true => anyhow!("heldout: {error} Run heldout login to try again."),
         false => error,
     })?;
     Ok((session, true))
@@ -540,19 +489,11 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn preferences_round_trip_and_forget_sharing() -> Result<()> {
-        assert!(load_pref(false).await?.is_none());
+    async fn preferences_round_trip() -> Result<()> {
+        assert!(load_pref().await?.is_none());
         let pref = json!({"version":2,"harness":"codex","model":"gpt-test"});
-        for old in [
-            json!({"harness":"codex","model":"gpt-test"}),
-            json!({"version":2,"harness":"codex","model":"gpt-test","share_failures":true}),
-        ] {
-            fs::write(pref_path(), old.to_string()).await?;
-            assert_eq!(load_pref(false).await?, Some(pref.clone()));
-            assert_eq!(fs::read_to_string(pref_path()).await?, old.to_string());
-        }
         save_pref(&pref).await?;
-        assert_eq!(load_pref(true).await?, Some(pref));
+        assert_eq!(load_pref().await?, Some(pref));
         let mode = fs::metadata(pref_path()).await?.permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         for bad in [

@@ -12,7 +12,7 @@ default-filter = "not test(=daemon::integration::delivery::tool_in_a_private_gro
 filter = "all()"
 run-wrapper = "end-everything"
 
-# At the time limit nextest signals the process group of a test. Fern gives each agent a group of its
+# At the time limit nextest signals the process group of a test. Heldout gives each agent a group of its
 # own, which that signal misses. So the test runs one group further down, this script gets the signal
 # and ends the test with all its descendants. Only a process whose parent is already gone escapes.
 [scripts.wrapper.end-everything]

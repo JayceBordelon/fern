@@ -20,7 +20,7 @@ export class FakeBridge implements Bridge {
   readonly handlers = new Map<string, (payload: any) => void>()
   // What a test answers instead of the daemon.
   readonly answers: Partial<Record<keyof Commands, Handler>> = {
-    chat_info: () => ({ models, workspace: null, problem: null, handoff: { declined: "FERN_CALL was declined.", reply: "FERN_CLIENT replied:" } }),
+    chat_info: () => ({ models, workspace: null, problem: null, handoff: { declined: "HELDOUT_CALL was declined.", reply: "HELDOUT_CLIENT replied:" } }),
   }
 
   constructor(private readonly daemon?: Daemon) {}

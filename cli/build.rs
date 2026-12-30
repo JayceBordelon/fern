@@ -37,7 +37,7 @@ fn prompt_version() {
         hash.update(text);
     }
     let version = format!("{:x}", hash.finalize());
-    println!("cargo:rustc-env=FERN_PROMPT_VERSION={}", &version[..6]);
+    println!("cargo:rustc-env=HELDOUT_PROMPT_VERSION={}", &version[..6]);
 }
 
 fn picker(out: &Path) {
@@ -71,7 +71,7 @@ fn picker(out: &Path) {
 fn colors(out: &Path) {
     let palette: Value = serde_json::from_str(include_str!("assets/palette.json")).unwrap();
     let color = |name: &str| {
-        let tone = &palette["tones"][name];
+        let tone = &palette[name];
         let hex = tone["hex"].as_str().expect("unknown color");
         let rgb: Vec<u8> = [1, 3, 5]
             .into_iter()
@@ -85,7 +85,7 @@ fn colors(out: &Path) {
         )
     };
     let mut arms = String::from("match tone {");
-    for key in ["Frond", "Secondary", "Dim", "Ember", "Crozier", "Moss"] {
+    for key in ["Accent", "Secondary", "Dim", "Warning", "Failed", "Track"] {
         arms += &format!("Tone::{key} => {:?},", color(&key.to_lowercase()));
     }
     fs::write(out.join("tones.rs"), arms + "}").unwrap();

@@ -28,9 +28,9 @@ use tokio::{
 
 const MAC: bool = cfg!(target_os = "macos");
 const COMPUTER: &str = if MAC { "Mac" } else { "computer" };
-const LABEL: &str = "com.fern-agent.awake";
+const LABEL: &str = "app.heldout.awake";
 const SERVICE: &str = include_str!("../assets/awake.sh");
-const PROMPT: &str = "Fern installs a small system service that keeps this Mac awake with the lid closed while agents work.";
+const PROMPT: &str = "Heldout installs a small system service that keeps this Mac awake with the lid closed while agents work.";
 const DIALOG: &str = "on run argv
 do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges
 end run";
@@ -42,7 +42,7 @@ const READ: Duration = Duration::from_secs(20);
 const START: Duration = Duration::from_secs(20);
 const LOW_BATTERY: u8 = 20;
 
-/// The setting, and also what Fern does at the moment.
+/// The setting, and also what Heldout does at the moment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Mode {
     Off,
@@ -239,7 +239,7 @@ impl Service {
 <plist version="1.0">
 <dict>
   <key>Label</key><string>{LABEL}</string>
-  <key>AssociatedBundleIdentifiers</key><string>com.fern-agent.desktop</string>
+  <key>AssociatedBundleIdentifiers</key><string>app.heldout.desktop</string>
   <key>ProgramArguments</key><array><string>{}</string><string>{}</string></array>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>1</integer>
@@ -439,7 +439,7 @@ struct Keeper {
     /// The lid was closed at the last look.
     closed: bool,
     charge: Charge,
-    /// The most the system lets Fern do, and why. It is tried again with the next work.
+    /// The most the system lets Heldout do, and why. It is tried again with the next work.
     most: Mode,
     refused: Option<String>,
     work: Work,
@@ -502,7 +502,7 @@ impl Keeper {
                 Mode::Closed => Mode::Open,
                 _ => Mode::Off,
             };
-            eprintln!("fern: the computer may sleep while agents work: {why}");
+            eprintln!("heldout: the computer may sleep while agents work: {why}");
             self.refused = Some(why);
         }
         let held = wanted.min(self.most);
@@ -515,7 +515,7 @@ impl Keeper {
         self.closed = closed;
         let late = self.leased.is_some_and(|at| at.elapsed() > START) && !power.sleepless;
         let why = limit.clone().or(self.refused.clone()).or(late.then(|| {
-            "Fern's service does not run. Check System Settings > General > Login Items & Extensions".into()
+            "Heldout's service does not run. Check System Settings > General > Login Items & Extensions".into()
         }));
         let work = work.text();
         let state = match (held, why) {
@@ -529,7 +529,7 @@ impl Keeper {
         let note = limit.filter(|_| had == Some(Mode::Closed)).map(|why| {
             let time = chrono::Local::now().format("%H:%M");
             let note = format!("Lid sleep was allowed at {time}: {why}.");
-            eprintln!("fern: {note}");
+            eprintln!("heldout: {note}");
             note
         });
         (state, note)
@@ -571,7 +571,7 @@ impl Keeper {
             && self.service.lease.exists()
             && let Err(error) = self.service.renew(SystemTime::UNIX_EPOCH)
         {
-            eprintln!("fern: a closed lid allows sleep in a minute: {error}");
+            eprintln!("heldout: a closed lid allows sleep in a minute: {error}");
         }
     }
 }
@@ -628,7 +628,7 @@ fn holder(mac: bool, mode: Mode) -> Command {
         };
         command = Command::new("systemd-inhibit");
         command.arg(format!("--what=idle:sleep{lid}")).args([
-            "--who=Fern",
+            "--who=Heldout",
             "--why=Agents are working",
             "--mode=block",
             "cat",

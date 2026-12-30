@@ -15,7 +15,7 @@ fn generated(path: &Path) -> bool {
     matches!(
         path.file_name().and_then(|s| s.to_str()),
         Some(
-            ".fern"
+            ".heldout"
                 | "target"
                 | "node_modules"
                 | "vendor"

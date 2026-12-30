@@ -1,5 +1,4 @@
 // What the window and the Rust shell say to each other. `tauri.ts` carries it, and tests hand the app another `Bridge`.
-import { renamed } from "../product"
 import type {
   AgentFailures, AgentMessage, Awake, ChangedFiles, ChatInfo, ClientStatus, Connections, DockIcon, Document, Failure, Harness, Impact, LedgerBody,
   LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, StoredChat, ViewRequest,
@@ -79,7 +78,7 @@ export class BridgeError extends Error {
 
   constructor(reason: unknown) {
     const { message, code, agents } = (typeof reason === "object" && reason ? reason : {}) as Partial<BridgeError>
-    super(renamed(String(message ?? reason)))
+    super(String(message ?? reason))
     this.name = "BridgeError"
     this.code = code
     this.agents = agents

@@ -19,16 +19,16 @@ const LABEL_WIDTH: usize = 9;
 const FIGURE_WIDTH: usize = 4;
 const MIN_BAR: usize = 3;
 const DAY_MS: i64 = 86_400_000;
-const PREF_USAGE: [&str; 2] = ["fern pref <harness> <model>", "fern pref --clear"];
+const PREF_USAGE: [&str; 2] = ["heldout pref <harness> <model>", "heldout pref --clear"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
-    Frond,
+    Accent,
     Secondary,
     Dim,
-    Ember,
-    Crozier,
-    Moss,
+    Warning,
+    Failed,
+    Track,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,13 +130,15 @@ const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /// Print or update the saved default harness and model.
 pub async fn pref(args: &[String], clear: bool, share: bool) -> Result<()> {
     if share {
-        println!("  Nothing is shared: Fern keeps the failures of agents on this computer only.");
+        println!(
+            "  Nothing is shared: Heldout keeps the failures of agents on this computer only."
+        );
         return Ok(());
     }
     if clear || !args.is_empty() {
         return set_pref(args, clear).await;
     }
-    let current = crate::account::load_pref(true)
+    let current = crate::account::load_pref()
         .await
         .map_err(|error| error.to_string());
 
@@ -213,18 +215,21 @@ async fn set_pref(args: &[String], clear: bool) -> Result<()> {
         return Ok(());
     }
     if args.len() != 2 {
-        bail!("fern: use {}", PREF_USAGE.join(", "));
+        bail!("heldout: use {}", PREF_USAGE.join(", "));
     }
 
     let harness = args[0].as_str();
     let model = args[1].as_str();
     if !HARNESS_NAMES.contains(&harness) {
-        bail!("fern: harness must be one of {}", HARNESS_NAMES.join(", "));
+        bail!(
+            "heldout: harness must be one of {}",
+            HARNESS_NAMES.join(", ")
+        );
     }
     let models = models_for(harness);
     if !models.iter().any(|(id, _)| *id == model) {
         bail!(
-            "fern: {} has no model {}. Choose one of: {}",
+            "heldout: {} has no model {}. Choose one of: {}",
             harness,
             model,
             models
@@ -256,7 +261,7 @@ fn preference(harness: Option<&str>, model: Option<&str>) -> Value {
 /// Print daemon, account, quota, and provider harness status.
 pub async fn status() -> Result<()> {
     let (pref, session, health, daemon, usage) = tokio::join!(
-        crate::account::load_pref(true),
+        crate::account::load_pref(),
         sign_in_state(),
         fetch_json(format!("{}/health", crate::daemon_url())),
         fetch_json(format!("{}/status", crate::daemon_url())),
@@ -316,7 +321,7 @@ async fn fetch_json(url: String) -> Option<Value> {
 async fn fetch_usage() -> Option<Value> {
     let refreshed = crate::local::http()
         .post(format!("{}/usage/refresh", crate::daemon_url()))
-        .header("x-fern-refresh", "1")
+        .header("x-heldout-refresh", "1")
         .timeout(Duration::from_secs(4))
         .send()
         .await;
@@ -331,7 +336,7 @@ async fn fetch_usage() -> Option<Value> {
 
 fn format_pref(pref: &Loaded, session: &SignIn) -> String {
     let mut lines = vec![
-        format!("\n  {} {}", bold(&accent("fern")), dim("preferences")),
+        format!("\n  {} {}", bold(&accent("heldout")), dim("preferences")),
         format!("\n  {}", bold("Default")),
     ];
     lines.extend(pref_rows(pref));
@@ -352,21 +357,21 @@ fn pref_rows(pref: &Loaded) -> Vec<String> {
         Ok(None) => vec![format!(
             "  {} Not set  {}",
             off(),
-            dim("run fern or fern pref <harness> <model>")
+            dim("run heldout or heldout pref <harness> <model>")
         )],
         Ok(Some(value)) => {
             let Some(harness) = value.get("harness").and_then(Value::as_str) else {
                 return vec![format!(
                     "  {} Not set  {}",
                     off(),
-                    dim("run fern or fern pref <harness> <model>")
+                    dim("run heldout or heldout pref <harness> <model>")
                 )];
             };
             let Some(model) = value.get("model").and_then(Value::as_str) else {
                 return vec![format!(
                     "  {} Not set  {}",
                     off(),
-                    dim("run fern or fern pref <harness> <model>")
+                    dim("run heldout or heldout pref <harness> <model>")
                 )];
             };
             vec![
@@ -382,13 +387,13 @@ fn account_rows(session: &SignIn) -> Vec<String> {
         Ok(None) => vec![format!(
             "  {} Not signed in  {}",
             off(),
-            dim("run fern login")
+            dim("run heldout login")
         )],
         Err(_) => vec![format!(
             "  {} {}  {}",
             warn(),
             alert("invalid session"),
-            dim("run fern logout, then fern login")
+            dim("run heldout logout, then heldout login")
         )],
         Ok(Some(who)) => vec![format!("  {} {}", ok(), bold(who))],
     }
@@ -396,7 +401,7 @@ fn account_rows(session: &SignIn) -> Vec<String> {
 
 fn format_status(data: &StatusData, now: i64, columns: usize) -> String {
     let mut lines = vec![
-        format!("\n  {} {}", bold(&accent("fern")), dim(crate::VERSION)),
+        format!("\n  {} {}", bold(&accent("heldout")), dim(crate::VERSION)),
         format!("\n  {}", bold("Account")),
     ];
     lines.extend(account_rows(&data.session));
@@ -407,9 +412,9 @@ fn format_status(data: &StatusData, now: i64, columns: usize) -> String {
     let health = data
         .health
         .as_ref()
-        .filter(|value| value.get("fern").and_then(Value::as_str).is_some());
+        .filter(|value| value.get("heldout").and_then(Value::as_str).is_some());
     if let Some(health) = health {
-        let daemon_version = health["fern"].as_str().unwrap_or_default();
+        let daemon_version = health["heldout"].as_str().unwrap_or_default();
         if daemon_version == crate::VERSION {
             lines.push(format!(
                 "  {} {}  {}",
@@ -423,7 +428,7 @@ fn format_status(data: &StatusData, now: i64, columns: usize) -> String {
                 warn(),
                 bold("running"),
                 alert(&format!("v{daemon_version} (CLI is v{})", crate::VERSION)),
-                dim("run fern stop")
+                dim("run heldout stop")
             ));
         }
         lines.push(format!(
@@ -548,17 +553,17 @@ pub async fn failure_counts() -> Result<Value> {
         .timeout(Duration::from_secs(2))
         .send()
         .await
-        .context("fern: could not read failures.")?;
+        .context("heldout: could not read failures.")?;
     if !response.status().is_success() {
         bail!(
-            "fern: could not read failures ({}).",
+            "heldout: could not read failures ({}).",
             response.status().as_u16()
         );
     }
     response
         .json()
         .await
-        .context("fern: daemon returned invalid failure counts.")
+        .context("heldout: daemon returned invalid failure counts.")
 }
 
 fn format_failures(counts: &Value) -> String {
@@ -588,7 +593,7 @@ fn format_failures(counts: &Value) -> String {
     let unit = if days == 1.0 { "day" } else { "days" };
     let mut lines = vec![format!(
         "\n  {} failures  {}",
-        bold(&accent("fern")),
+        bold(&accent("heldout")),
         dim(&format!("past {days} {unit}"))
     )];
     lines.extend(group("Worker models", counts.get("workers")));
@@ -641,10 +646,10 @@ impl Picker {
     /// Show a safe raw-mode selector. Escape and Ctrl-C cancel with `None`.
     pub async fn select(&mut self, title: &str, choices: &[&str]) -> Result<Option<usize>> {
         if !io::stdin().is_terminal() {
-            bail!("fern: interactive terminal required.");
+            bail!("heldout: interactive terminal required.");
         }
         if choices.is_empty() {
-            bail!("fern: no selectable choices.");
+            bail!("heldout: no selectable choices.");
         }
         let width = choices
             .iter()
@@ -653,7 +658,8 @@ impl Picker {
             .unwrap_or(0);
         let mut selected = 0;
         let mut guard = PickerGuard::default();
-        crossterm::terminal::enable_raw_mode().context("fern: could not enable terminal input.")?;
+        crossterm::terminal::enable_raw_mode()
+            .context("heldout: could not enable terminal input.")?;
         guard.raw = true;
         {
             let mut stdout = io::stdout().lock();
@@ -666,7 +672,7 @@ impl Picker {
             let Some(event) = events.next().await else {
                 break None;
             };
-            let event = event.context("fern: could not read terminal input.")?;
+            let event = event.context("heldout: could not read terminal input.")?;
             let Event::Key(key) = event else {
                 continue;
             };
@@ -808,10 +814,10 @@ pub async fn harness_logins() -> Result<()> {
             .stderr(Stdio::inherit())
             .status()
             .await
-            .with_context(|| format!("fern: could not start {} login.", entry.name))?;
+            .with_context(|| format!("heldout: could not start {} login.", entry.name))?;
         if !status.success() {
             bail!(
-                "fern: {} login exited with {}.",
+                "heldout: {} login exited with {}.",
                 entry.name,
                 status.code().unwrap_or(1)
             );
@@ -1092,8 +1098,8 @@ fn quota_rows(value: (Vec<QuotaRow>, bool), cells: usize, now: i64) -> Vec<Vec<R
     let mut output = Vec::new();
     if mismatch {
         output.push(vec![Run {
-            text: clipped("update Fern", cells),
-            tone: Tone::Ember,
+            text: clipped("update Heldout", cells),
+            tone: Tone::Failed,
         }]);
     }
     if rows.is_empty() || cells < 16 {
@@ -1337,7 +1343,7 @@ fn quota_cell(
             runs.push(Run { text: fill, tone });
             runs.push(Run {
                 text: track,
-                tone: Tone::Moss,
+                tone: Tone::Track,
             });
             runs.push(Run {
                 text: " ".to_string(),
@@ -1399,13 +1405,13 @@ impl PadLeft for String {
 
 fn quota_tone(used: u8) -> Tone {
     if used >= 90 {
-        Tone::Ember
+        Tone::Failed
     } else if used >= 75 {
-        Tone::Crozier
+        Tone::Warning
     } else if used >= 60 {
         Tone::Secondary
     } else {
-        Tone::Frond
+        Tone::Accent
     }
 }
 
@@ -1493,7 +1499,7 @@ fn color_enabled() -> bool {
 }
 
 fn true_color() -> bool {
-    let forced = std::env::var("FERN_TRUECOLOR")
+    let forced = std::env::var("HELDOUT_TRUECOLOR")
         .unwrap_or_default()
         .to_ascii_lowercase();
     if forced == "1" {
@@ -1542,11 +1548,11 @@ fn bold(text: &str) -> String {
 }
 
 fn accent(text: &str) -> String {
-    tint(Tone::Frond, text)
+    tint(Tone::Accent, text)
 }
 
 fn alert(text: &str) -> String {
-    tint(Tone::Ember, text)
+    tint(Tone::Failed, text)
 }
 
 fn dim(text: &str) -> String {
@@ -1622,7 +1628,7 @@ mod tests {
         let error = set_pref(&bad_harness, false).await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "fern: harness must be one of claude, codex, agy"
+            "heldout: harness must be one of claude, codex, agy"
         );
 
         let unavailable = vec!["agy".to_string(), "gemini-4-argon".to_string()];
@@ -1640,7 +1646,7 @@ mod tests {
         for args in [&[][..], &["on".to_owned()], &["off".to_owned()]] {
             pref(args, false, true).await.unwrap();
         }
-        assert_eq!(crate::account::load_pref(false).await.unwrap(), None);
+        assert_eq!(crate::account::load_pref().await.unwrap(), None);
     }
 
     #[test]
@@ -1670,7 +1676,7 @@ mod tests {
 
         let bad = json!({"version": 1, "rows": [{"plan":"Claude", "window":"5h", "used":101, "resets_at":null}]});
         let mismatch = quota_rows(read_quotas(Some(&bad)), 78, 0);
-        assert_eq!(mismatch[0][0].text, "update Fern");
+        assert_eq!(mismatch[0][0].text, "update Heldout");
     }
 
     #[test]
@@ -1692,7 +1698,7 @@ mod tests {
             codex: None,
             claude: Some(exe.clone()),
             agy: None,
-            fern: "fern".into(),
+            heldout: "heldout".into(),
             path: "/usr/bin:/bin".into(),
         };
         let look = || client_status(&tools, "claude", dir.path());
@@ -1796,7 +1802,7 @@ mod tests {
                 "model": "claude-opus-5-5"
             }))),
             session: Ok(Some("person@example.com".into())),
-            health: Some(json!({"fern":"old","viewers":2})),
+            health: Some(json!({"heldout":"old","viewers":2})),
             daemon: Some(json!({
                 "runs":[{"run":"r1","harness":"claude-code","model":"claude-opus-5-5","status":"active","orchestrator":true},
                     {"run":"r2","harness":"codex","model":null,"status":"active","orchestrator":false},

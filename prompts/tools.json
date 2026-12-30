@@ -1,7 +1,7 @@
 [
   {
     "name": "milestones",
-    "description": "Report completed milestones and the current step for this participant. Call it with done 0, total and the first milestone as label before starting, then again each time one is reached. Pass optional title to set or refine the task title. Workers started by Fern are known by their own id, so agent can be left out there.",
+    "description": "Report completed milestones and the current step for this participant. Call it with done 0, total and the first milestone as label before starting, then again each time one is reached. Pass optional title to set or refine the task title. Workers started by Heldout are known by their own id, so agent can be left out there.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -58,7 +58,7 @@
             "properties": {
               "title": {
                 "type": "string",
-                "description": "Short plain-language name for the work, at most about 40 characters (e.g. \"CLI picker and fern pref\")"
+                "description": "Short plain-language name for the work, at most about 40 characters (e.g. \"CLI picker and heldout pref\")"
               },
               "prompt": {
                 "type": "string",
@@ -440,7 +440,7 @@
   },
   {
     "name": "report_failure",
-    "description": "Report a worker failure, so routing_guide shows it for that model and Fern tracks bad briefs. Call this when a finished worker produced a wrong, incomplete, broken, slow or costly result. Blame yourself honestly by setting blame to \"orchestrator\" when your brief was under-specified, missing context or misleading.",
+    "description": "Report a worker failure, so routing_guide shows it for that model and Heldout tracks bad briefs. Call this when a finished worker produced a wrong, incomplete, broken, slow or costly result. Blame yourself honestly by setting blame to \"orchestrator\" when your brief was under-specified, missing context or misleading.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -579,7 +579,7 @@
   },
   {
     "name": "say",
-    "description": "Set your one-line participant status. Fern leaves it out of replay. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.",
+    "description": "Set your one-line participant status. Heldout leaves it out of replay. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -598,7 +598,7 @@
   },
   {
     "name": "worker_state",
-    "description": "Report whether you are waiting or working. Set waiting when you are blocked on something slow or outside your control, and set working when you carry on. Fern keeps your latest state for viewers who connect later and clears it when your turn ends. Fern knows which worker you are, so there is no worker argument.",
+    "description": "Report whether you are waiting or working. Set waiting when you are blocked on something slow or outside your control, and set working when you carry on. Heldout keeps your latest state for viewers who connect later and clears it when your turn ends. Heldout knows which worker you are, so there is no worker argument.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

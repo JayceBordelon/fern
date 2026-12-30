@@ -62,7 +62,9 @@ fn launch(mut command: Command) -> Result<()> {
             }
         });
     }
-    let mut child = command.spawn().context("could not start the Fern daemon")?;
+    let mut child = command
+        .spawn()
+        .context("could not start the Heldout daemon")?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -76,20 +78,20 @@ fn stop_mark() -> PathBuf {
 }
 pub(crate) fn mark_stopped() {
     if let Err(error) = fs::write(stop_mark(), "") {
-        eprintln!("fern: could not mark the daemon as stopped: {error}");
+        eprintln!("heldout: could not mark the daemon as stopped: {error}");
     }
 }
 /// The app starts no daemon then, until the user asks for one.
 pub fn stopped() -> bool {
     stop_mark().exists()
 }
-/// The user asks for Fern again.
+/// The user asks for Heldout again.
 pub fn clear_stopped() {
     let _ = fs::remove_file(stop_mark());
 }
 
 /// The state folder as a stop names it, the same for every spelling of its path. Two folders can use the
-/// same ports, so a daemon stops only for its own. One before 1.1.0 stops for everybody.
+/// same ports, so a daemon stops only for its own.
 pub(crate) fn home() -> Vec<u8> {
     let dir = state_dir();
     let dir = dir.canonicalize().unwrap_or(dir);
@@ -125,30 +127,30 @@ async fn retire(base: &str, v: &str) -> Result<bool> {
     let reply = api(base)
         .post(format!("{base}/stop"))
         .timeout(Duration::from_secs(1))
-        .header("x-fern-stop", "1")
-        .header("x-fern-home", home())
-        .header("x-fern-if-idle", v)
+        .header("x-heldout-stop", "1")
+        .header("x-heldout-home", home())
+        .header("x-heldout-if-idle", v)
         .send()
         .await?;
     match reply.status().as_u16() {
         204 => Ok(true),
         409 => Ok(false), // A worker may have started since /status.
-        _ => bail!("The old Fern daemon declined the upgrade."),
+        _ => bail!("The old Heldout daemon declined the upgrade."),
     }
 }
 
 async fn verify(health: &Value) -> Result<()> {
     ensure!(
-        health["fern"] == VERSION
+        health["heldout"] == VERSION
             && health["protocol"] == crate::local::PROTOCOL
             && crate::local::ready().await,
-        "Fern daemon version or home mismatch. Finish active work, then restart with the matching CLI and FERN_HOME."
+        "Heldout daemon version or home mismatch. Finish active work, then restart with the matching CLI and HELDOUT_HOME."
     );
     Ok(())
 }
 
 pub async fn ensure_daemon() -> Result<Value> {
-    let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
+    let ms = env::var("HELDOUT_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
     let health = ensure_at(daemon_url(), ms, false, || {
         launch(Command::new(env::current_exe()?))
     })
@@ -161,7 +163,7 @@ pub async fn ensure_daemon() -> Result<Value> {
 /// An agent may need the user's answer before the update can proceed.
 pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> {
     let health = ensure_at(daemon_url(), 3750, true, || {
-        ensure!(!stopped(), "The user stopped Fern.");
+        ensure!(!stopped(), "The user stopped Heldout.");
         let mut command = Command::new(engine);
         command.env("PATH", path);
         launch(command)
@@ -171,14 +173,14 @@ pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> 
 }
 
 async fn desktop_ready(health: Value) -> Result<bool> {
-    if health["fern"].as_str().is_some_and(older) {
+    if health["heldout"].as_str().is_some_and(older) {
         if health["protocol"] != crate::local::PROTOCOL {
             return Ok(false);
         }
         let local = crate::local::request("health", json!({})).await?;
         ensure!(
-            local["fern"] == health["fern"] && local["protocol"] == health["protocol"],
-            "The older daemon does not match this Fern home."
+            local["heldout"] == health["heldout"] && local["protocol"] == health["protocol"],
+            "The older daemon does not match this Heldout home."
         );
         return Ok(true);
     }
@@ -186,7 +188,7 @@ async fn desktop_ready(health: Value) -> Result<bool> {
     Ok(true)
 }
 
-pub const OLDER_DAEMON: &str = "An older Fern is still running. Finish its agents, then run fern stop with the older CLI and reopen the app.";
+pub const OLDER_DAEMON: &str = "An older Heldout is still running. Finish its agents, then run heldout stop with the older CLI and reopen the app.";
 
 /// Only the owner socket identifies a daemon in this home. Either socket can outlive its server.
 async fn health(base: &str) -> Result<Option<Value>> {
@@ -194,13 +196,13 @@ async fn health(base: &str) -> Result<Option<Value>> {
         get(base, "health")
             .await
             .ok()
-            .filter(|h| h["fern"].is_string())
+            .filter(|h| h["heldout"].is_string())
     };
     let health = probe().await;
     if health.is_none()
         && base == daemon_url()
         && let Ok(local) = crate::local::request("health", json!({})).await
-        && local["fern"].is_string()
+        && local["heldout"].is_string()
     {
         // A new daemon could have started between the two probes.
         return Ok(Some(probe().await.context(OLDER_DAEMON)?));
@@ -216,24 +218,21 @@ async fn ensure_at(
 ) -> Result<Value> {
     ensure!(
         (1..=9_007_199_254_740_991).contains(&ms),
-        "FERN_DAEMON_TIMEOUT_MS must be a positive integer."
+        "HELDOUT_DAEMON_TIMEOUT_MS must be a positive integer."
     );
     tokio::time::timeout(Duration::from_millis(ms), async {
         let mut launched = false;
         let mut retiring = false;
         loop {
             if let Some(health) = health(base).await?
-                && let Some(v) = health["fern"].as_str()
+                && let Some(v) = health["heldout"].as_str()
             {
-                if !older(v) || !desktop && health.get("protocol").is_some() {
+                // Only the app replaces a daemon, and a terminal says that the versions differ.
+                if !older(v) || !desktop {
                     return Ok(health);
                 }
                 if !retiring {
-                    retiring = match retire(base, v).await {
-                        Ok(stopped) => stopped,
-                        Err(error) if desktop => return Err(error),
-                        Err(_) => return Ok(health),
-                    };
+                    retiring = retire(base, v).await?;
                     if !retiring {
                         return Ok(health);
                     }
@@ -247,7 +246,7 @@ async fn ensure_at(
     })
     .await
     .with_context(|| {
-        format!("the Fern daemon did not answer within {ms} ms. Check ports 4318 and 4319.")
+        format!("the Heldout daemon did not answer within {ms} ms. Check ports 4318 and 4319.")
     })?
 }
 
@@ -278,21 +277,19 @@ pub async fn stop() -> Result<()> {
         .count();
     let response = crate::local::http()
         .post(format!("{}/stop", daemon_url()))
-        .header("x-fern-stop", "1")
-        .header("x-fern-home", home())
+        .header("x-heldout-stop", "1")
+        .header("x-heldout-home", home())
         .timeout(Duration::from_secs(3))
         .send()
         .await?;
     ensure!(
         response.status() != 421,
-        "the daemon on port {} belongs to another folder than {}, so it keeps running. Set FERN_HOME, \
-         FERN_HTTP_PORT and FERN_OTLP_PORT as for the daemon you want to stop.",
+        "the daemon on port {} belongs to another folder than {}, so it keeps running. Set HELDOUT_HOME, \
+         HELDOUT_HTTP_PORT and HELDOUT_OTLP_PORT as for the daemon you want to stop.",
         crate::ports().http,
         String::from_utf8_lossy(&home())
     );
     ensure!(response.status() == 204, "the daemon refused to stop");
-    // An older daemon does not do it, and the app may wait for its end.
-    mark_stopped();
     let deadline = Instant::now() + Duration::from_secs(5);
     // The browser listener and private API shut down independently. A new daemon
     // needs the port even while the previous one is still cleaning up agents.
@@ -313,7 +310,7 @@ pub async fn stop() -> Result<()> {
 pub async fn hook(run: &str, agent: Option<&str>) -> Result<()> {
     let body = crate::wire::single(tokio::io::stdin()).await?;
     let msg: Value = serde_json::from_str(&body)?;
-    if msg["tool_name"] == "mcp__fern__milestones" {
+    if msg["tool_name"] == "mcp__heldout__milestones" {
         if msg["agent_id"].is_string() && msg["tool_input"].get("agent").is_none() {
             let mut input = msg["tool_input"].as_object().cloned().unwrap_or_default();
             input.insert("agent".into(), msg["agent_id"].clone());
@@ -327,10 +324,10 @@ pub async fn hook(run: &str, agent: Option<&str>) -> Result<()> {
     } else {
         let mut request = crate::local::http().post(format!("{}/hook", daemon_url()));
         if let Some(agent) = agent {
-            request = request.header("x-fern-agent", agent);
+            request = request.header("x-heldout-agent", agent);
         }
         request
-            .header("x-fern-run", run)
+            .header("x-heldout-run", run)
             .header("content-type", "application/json")
             .body(body)
             .timeout(Duration::from_secs(2))
@@ -357,7 +354,7 @@ pub async fn statusline() -> Result<()> {
     if !rows.is_empty() {
         let _ = crate::local::http()
             .post(format!("{}/usage", daemon_url()))
-            .header("x-fern-claude", "1")
+            .header("x-heldout-claude", "1")
             .timeout(Duration::from_secs(2))
             .json(&json!({"version":1,"rows":rows}))
             .send()
@@ -401,16 +398,16 @@ async fn send_rpc(
     let send = async |secret: &str| {
         let mut request = api(url)
             .post(format!("{url}/mcp"))
-            .header("x-fern-run", run)
-            .header("x-fern-token", secret);
+            .header("x-heldout-run", run)
+            .header("x-heldout-token", secret);
         if let Some(w) = agent {
-            request = request.header("x-fern-agent", w);
+            request = request.header("x-heldout-agent", w);
         }
         request
             .json(&msg)
             .send()
             .await
-            .context("Could not reach the Fern daemon.")
+            .context("Could not reach the Heldout daemon.")
     };
     let exchange = async {
         let (token, instance) = match credentials {
@@ -447,7 +444,7 @@ async fn send_rpc(
         }
         ensure!(
             response.status().is_success(),
-            "The Fern daemon returned {}.",
+            "The Heldout daemon returned {}.",
             response.status()
         );
         if id.is_none() {
@@ -456,7 +453,7 @@ async fn send_rpc(
         response
             .json::<Value>()
             .await
-            .context("Invalid reply from the Fern daemon.")
+            .context("Invalid reply from the Heldout daemon.")
     }
     .await;
     let id = id?;
@@ -483,10 +480,10 @@ pub async fn relay(
     );
     let root = resolve_worker_cwd(worker_cwd)?;
     let credentials = if agent.is_some() {
-        Credentials::Fixed(env::var("FERN_WORKER_TOKEN").context("Missing worker identity.")?)
+        Credentials::Fixed(env::var("HELDOUT_WORKER_TOKEN").context("Missing worker identity.")?)
     } else {
         ensure!(
-            env::var_os("FERN_WORKER_TOKEN").is_none(),
+            env::var_os("HELDOUT_WORKER_TOKEN").is_none(),
             "Workers cannot register as the Orchestrator."
         );
         let lead = crate::local::lead(run, worker_cwd.map(|_| root.as_str())).await?;
@@ -569,7 +566,7 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                             cancel.cancel();
                         }
                     }
-                    Some("fern/ack") => continue,
+                    Some("heldout/ack") => continue,
                     _ => {}
                 }
                 // Describe the delivery mode only when negotiated. This metadata
@@ -578,7 +575,7 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                     && (msg["params"].is_null() || msg["params"].is_object())
                     && (msg["params"]["_meta"].is_null() || msg["params"]["_meta"].is_object())
                 {
-                    msg["params"]["_meta"]["fern/push"] = (if msg["method"] == "initialize" { capable } else { initialized }).into();
+                    msg["params"]["_meta"]["heldout/push"] = (if msg["method"] == "initialize" { capable } else { initialized }).into();
                 }
                 let waiting = msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait";
                 let cancel = CancellationToken::new();
@@ -632,7 +629,7 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
         emit(reply)?;
         if let Some(last) = rows.last() {
             // Failed output or a cancelled request never reaches this point.
-            let ack = json!({"jsonrpc":"2.0","id":"ack","method":"fern/ack","params":{"through":last["seq"]}});
+            let ack = json!({"jsonrpc":"2.0","id":"ack","method":"heldout/ack","params":{"through":last["seq"]}});
             // Retrying this cursor is idempotent. Pause only inbox reads,
             // leaving the rest of the lead's tools and EOF responsive.
             acknowledged = CancellationToken::new();
@@ -677,7 +674,7 @@ mod tests {
                                 assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
                                 Some(json!({"id":3,"result":{"content":[{"text":"[]"}]}}))
                             }
-                            "fern/ack" => {
+                            "heldout/ack" => {
                                 assert_eq!(msg["params"]["through"], 7);
                                 let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                                 attempt.send(n).unwrap();
@@ -736,11 +733,11 @@ mod tests {
                     async move {
                     match msg["method"].as_str().unwrap() {
                         "initialize" => {
-                            assert_eq!(msg["params"]["_meta"]["fern/push"], enabled && declared);
+                            assert_eq!(msg["params"]["_meta"]["heldout/push"], enabled && declared);
                             Some(json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}))
                         },
                         "notifications/initialized" => None,
-                        "fern/ack" => {
+                        "heldout/ack" => {
                             assert_eq!(msg["params"]["through"],2);
                             Some(json!({"result":{}}))
                         }
@@ -960,9 +957,9 @@ mod tests {
         let app = Router::new().route(
             "/mcp",
             post(|h: HeaderMap, Json(msg): Json<Value>| async move {
-                assert_eq!(h["x-fern-run"], "r1");
-                assert_eq!(h["x-fern-agent"], "w2");
-                assert_eq!(h["x-fern-token"], "worker");
+                assert_eq!(h["x-heldout-run"], "r1");
+                assert_eq!(h["x-heldout-agent"], "w2");
+                assert_eq!(h["x-heldout-token"], "worker");
                 Json(json!({"id":msg["id"],"result":{}}))
             }),
         );
@@ -1052,7 +1049,6 @@ mod startup {
         workers: Value,
         stops: usize,
         launches: usize,
-        protocol: bool,
         /// How often it still answers after a stop.
         leaving: Option<usize>,
     }
@@ -1065,7 +1061,6 @@ mod startup {
             workers: Value::Null,
             stops: 0,
             launches: 0,
-            protocol: false,
             leaving: None,
         }));
         let app = Router::new()
@@ -1083,11 +1078,7 @@ mod startup {
                     service
                         .version
                         .map(|v| {
-                            let mut health = json!({"fern":v,"viewers":2});
-                            if service.protocol {
-                                health["protocol"] = crate::local::PROTOCOL.into();
-                            }
-                            Json(health)
+                            Json(json!({"heldout":v,"viewers":2,"protocol":crate::local::PROTOCOL}))
                         })
                         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
                 }),
@@ -1101,10 +1092,10 @@ mod startup {
             .route(
                 "/stop",
                 post(|State(s): State<Shared>, headers: HeaderMap| async move {
-                    assert_eq!(headers["x-fern-stop"], "1");
-                    assert_eq!(headers["x-fern-if-idle"], "0.9.0");
+                    assert_eq!(headers["x-heldout-stop"], "1");
+                    assert_eq!(headers["x-heldout-if-idle"], "0.9.0");
                     let mut service = s.lock().unwrap();
-                    if service.protocol && !service.workers.as_array().unwrap().is_empty() {
+                    if !service.workers.as_array().unwrap().is_empty() {
                         // Work began between the status check and the guarded stop.
                         service.workers = json!([]);
                         return StatusCode::CONFLICT;
@@ -1125,42 +1116,30 @@ mod startup {
             s.version = Some(VERSION);
             Ok(())
         };
-        for workers in [
-            Value::Null,
-            json!([{}]),
-            json!([{"status":"working","pid":null}]),
-            json!([{"status":"idle","pid":7}]),
+        for (workers, desktop) in [
+            (Value::Null, true),
+            (json!([{}]), true),
+            (json!([{"status":"working","pid":null}]), true),
+            (json!([{"status":"idle","pid":7}]), true),
+            (json!([{"status":"idle","pid":null}]), false),
         ] {
+            let known = workers[0]["status"].is_string();
             state.lock().unwrap().workers = workers;
-            assert_eq!(
-                ensure_at(&base, 2000, false, launch).await.unwrap()["fern"],
-                "0.9.0"
-            );
+            let health = ensure_at(&base, 2000, desktop, launch).await;
+            assert_eq!(health.is_ok(), known);
+            assert!(health.is_err() || health.unwrap()["heldout"] == "0.9.0");
         }
-        state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
         for version in [VERSION, "999.0.0", "unknown"] {
             state.lock().unwrap().version = Some(version);
             assert_eq!(
-                ensure_at(&base, 2000, false, launch).await.unwrap()["viewers"],
+                ensure_at(&base, 2000, true, launch).await.unwrap()["viewers"],
                 2
             );
         }
         assert_eq!(state.lock().unwrap().stops, 0);
         state.lock().unwrap().version = Some("0.9.0");
         assert_eq!(
-            ensure_at(&base, 2000, false, launch).await.unwrap()["fern"],
-            VERSION
-        );
-        {
-            let mut s = state.lock().unwrap();
-            assert_eq!((s.stops, s.launches), (1, 1));
-            // An old Desktop daemon can speak the same IPC protocol.
-            s.protocol = true;
-            s.version = Some("0.9.0");
-            s.workers = json!([{"status":"working","pid":7}]);
-        }
-        assert_eq!(
-            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
+            ensure_at(&base, 2000, true, launch).await.unwrap()["heldout"],
             "0.9.0"
         );
         {
@@ -1168,7 +1147,7 @@ mod startup {
             s.workers = json!([{"status":"waiting","pid":null}]);
         }
         let health = ensure_at(&base, 2000, true, launch).await.unwrap();
-        assert_eq!(health["fern"], "0.9.0");
+        assert_eq!(health["heldout"], "0.9.0");
         let listener = crate::local::listen(&state_dir()).unwrap();
         let answer = health.clone();
         let ipc = tokio::spawn(async move {
@@ -1185,19 +1164,19 @@ mod startup {
             "open the waiting session"
         );
         ipc.await.unwrap();
-        assert_eq!(state.lock().unwrap().stops, 1);
+        assert_eq!(state.lock().unwrap().stops, 0);
         state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
         assert_eq!(
-            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
+            ensure_at(&base, 2000, true, launch).await.unwrap()["heldout"],
             "0.9.0"
         );
-        assert_eq!(state.lock().unwrap().launches, 1);
+        assert_eq!(state.lock().unwrap().launches, 0);
         assert_eq!(
-            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
+            ensure_at(&base, 2000, true, launch).await.unwrap()["heldout"],
             VERSION
         );
         let s = state.lock().unwrap();
-        assert_eq!((s.stops, s.launches), (2, 2));
+        assert_eq!((s.stops, s.launches), (1, 1));
         server.abort();
     }
 

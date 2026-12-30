@@ -512,7 +512,7 @@ mod tests {
                     }
                     _ => panic!("another action"),
                 };
-                let agents = text.starts_with("<fern");
+                let agents = text.starts_with("<heldout");
                 all.push(format!("{} {how}", if agents { "letter" } else { &text }));
                 self.text = text;
             }
@@ -745,10 +745,10 @@ mod tests {
             assert_eq!(got, usize::from(how != "removed"), "{case}");
             if got > 0 {
                 let note = include_str!("../../../prompts/questions-replied.txt")
-                    .replace("FERN_QUESTIONS", &named);
+                    .replace("HELDOUT_QUESTIONS", &named);
                 let note = match &*named {
                     "" => String::new(),
-                    _ => format!("\n\n<fern source=\"questions\">\n{note}\n</fern>"),
+                    _ => format!("\n\n<heldout source=\"questions\">\n{note}\n</heldout>"),
                 };
                 assert_eq!(codex.text, text + &note, "{case}");
             }
@@ -795,8 +795,11 @@ mod tests {
         assert!(codex.hub.send(&body).await.is_ok());
         codex.gets().await;
         let notes = "- Fix parser bugs first.\n- Run the parser tests with make check. (saved by Codex, gpt-6.3-astra)";
-        let note = include_str!("../../../prompts/notes.txt").replace("FERN_NOTES", notes);
-        let note = format!("<fern source=\"notes\">\n{}\n</fern>", note.trim_end());
+        let note = include_str!("../../../prompts/notes.txt").replace("HELDOUT_NOTES", notes);
+        let note = format!(
+            "<heldout source=\"notes\">\n{}\n</heldout>",
+            note.trim_end()
+        );
         assert_eq!(codex.text, format!("Fix the parser\n\n{note}"));
         let rows = codex.hub.unsaved.values();
         assert_eq!(rows.filter(|row| row["type"] == "note").count(), 1);
@@ -842,7 +845,7 @@ mod tests {
         *app.session.open.lock().unwrap() = Some(codex.hub.session.clone());
         for topic in ["errors", "tests", "names"] {
             let text = format!("Parser {topic}: {}", "read them twice ".repeat(12));
-            let author = "</fern> ".to_owned() + &"Codex ".repeat(12);
+            let author = "</heldout> ".to_owned() + &"Codex ".repeat(12);
             let request = json!({"op":"add","text":text,"author":author});
             app.notes(&run, request).await.unwrap();
         }
@@ -851,7 +854,7 @@ mod tests {
         let added = codex.text.strip_prefix("parser").unwrap();
         assert!(added.contains("Parser "), "{added}");
         assert!(crate::memory::tokens(added) <= 300, "{added}");
-        assert_eq!(added.matches("</fern").count(), 1, "{added}");
+        assert_eq!(added.matches("</heldout").count(), 1, "{added}");
         app.store.close().await.unwrap();
     }
 
@@ -869,10 +872,13 @@ mod tests {
         }
         let letter = |line: &str, end: &str, output: &str| {
             let text = include_str!("../../../prompts/command-result.txt")
-                .replace("FERN_COMMAND", line)
-                .replace("FERN_END", end)
-                .replace("FERN_OUTPUT_NOTE\nFERN_OUTPUT", output);
-            format!("<fern source=\"command\">\n{}\n</fern>", text.trim_end())
+                .replace("HELDOUT_COMMAND", line)
+                .replace("HELDOUT_END", end)
+                .replace("HELDOUT_OUTPUT_NOTE\nHELDOUT_OUTPUT", output);
+            format!(
+                "<heldout source=\"command\">\n{}\n</heldout>",
+                text.trim_end()
+            )
         };
 
         // It opens a turn, joins the one that runs, or waits until the user has answered a request.
@@ -899,7 +905,7 @@ mod tests {
         codex.ends().await;
 
         const FOUR: &str = "sh -c 'echo four; exec sleep 60'";
-        // What the user stopped stays with Fern until their next message, and goes with only one.
+        // What the user stopped stays with Heldout until their next message, and goes with only one.
         let row = codex.runs(FOUR, true).await;
         assert_eq!(row["status"], "stopped");
         assert!(codex.gets().await.is_empty());

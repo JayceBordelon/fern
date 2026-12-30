@@ -1,12 +1,12 @@
 # Checks pull requests, builds the release archives and publishes them.
 #
-# A push to main publishes v<version> from cli/Cargo.toml once that version has no release: the four
-# fern binaries, the Linux desktop archive, the two Mac disk images and SHA256SUMS, tagged on the
+# A push to main publishes v<version> from cli/Cargo.toml once Heldout has no release of it: the four
+# heldout binaries, the Linux desktop archive, the two Mac disk images and SHA256SUMS, tagged on the
 # merged commit, with that version's notes from CHANGELOG.md. The install script downloads from the
 # latest release, and the Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
 #
 # A push that releases runs every test first and publishes only if all pass. Other pushes to main do the
-# same without the tests of fern and the app, which only compile since their pull requests ran them. The
+# same without the tests of heldout and the app, which only compile since their pull requests ran them. The
 # exception is Linux on arm64, which is tested on main and not in pull requests. A manual run tests
 # everything and rehearses the release without publishing.
 #
@@ -118,9 +118,11 @@ jobs:
           # The preinstalled toolchain reads the manifest without a download.
           RUSTUP_TOOLCHAIN: stable
         run: |
-          version=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.packages[] | select(.name == "fern") | .version')
+          version=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.packages[] | select(.name == "heldout") | .version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          # A release with another title does not count. The release job names it and stops.
+          title=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json name --jq .name 2> /dev/null || true)
+          if [ "$title" = "Heldout $version" ]; then
             echo "v$version is already released."
             echo "new=false" >> "$GITHUB_OUTPUT"
           else
@@ -276,7 +278,7 @@ jobs:
         run: node --test packaging/tests/*.test.mjs
 
   # On main x64 only compiles, which writes the cache that pull requests read. A push that
-  # releases a new version runs the tests. Fern has no code for one Linux CPU, so arm64 waits for main.
+  # releases a new version runs the tests. Heldout has no code for one Linux CPU, so arm64 waits for main.
   test:
     needs: [changes, version, image]
     if: needs.changes.outputs.cli == 'true'
@@ -391,8 +393,8 @@ jobs:
       - run: ./scripts/ci package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fern-${{ matrix.target }}
-          path: dist/fern-${{ matrix.target }}.tar.gz
+          name: heldout-${{ matrix.target }}
+          path: dist/heldout-${{ matrix.target }}.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
@@ -417,18 +419,18 @@ jobs:
       - run: ./scripts/ci package
       - run: ./scripts/ci package
         env:
-          FERN_PACKAGE_TRIPLE: aarch64-apple-darwin
+          HELDOUT_PACKAGE_TRIPLE: aarch64-apple-darwin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fern-darwin-x64
-          path: dist/fern-darwin-x64.tar.gz
+          name: heldout-darwin-x64
+          path: dist/heldout-darwin-x64.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fern-darwin-arm64
-          path: dist/fern-darwin-arm64.tar.gz
+          name: heldout-darwin-arm64
+          path: dist/heldout-darwin-arm64.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
@@ -513,7 +515,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-linux-x64
-          path: desktop/dist/Fern-Desktop-linux-x64.tar.gz
+          path: desktop/dist/Heldout-Desktop-linux-x64.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
@@ -546,18 +548,18 @@ jobs:
         run: ./desktop/tests/package-macos.sh
       - name: Build the app and its disk image
         env:
-          FERN_PACKAGE_TRIPLE: ${{ matrix.triple }}
+          HELDOUT_PACKAGE_TRIPLE: ${{ matrix.triple }}
           CARGO_BUILD_JOBS: "4"
         run: |
-          export FERN_DESKTOP_TARGET_DIR="$PWD/target"
+          export HELDOUT_DESKTOP_TARGET_DIR="$PWD/target"
           ./desktop/scripts/build-macos.sh
           ./desktop/scripts/package-macos.sh
       - name: Check the finished disk image
-        run: ./scripts/check-mac-app desktop/dist/Fern-Desktop-${{ matrix.target }}.dmg
+        run: ./scripts/check-mac-app desktop/dist/Heldout-Desktop-${{ matrix.target }}.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-darwin-${{ matrix.target }}
-          path: desktop/dist/Fern-Desktop-${{ matrix.target }}.dmg
+          path: desktop/dist/Heldout-Desktop-${{ matrix.target }}.dmg
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
@@ -599,7 +601,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: fern-*
+          pattern: heldout-*
           merge-multiple: true
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -611,16 +613,16 @@ jobs:
         working-directory: dist
         run: |
           test "$(find . -type f | wc -l)" -eq 7
-          tar -tzf Fern-Desktop-linux-x64.tar.gz | grep -Fx bin/fern-desktop
-          tar -tzf Fern-Desktop-linux-x64.tar.gz | grep -Fx bin/fern
+          tar -tzf Heldout-Desktop-linux-x64.tar.gz | grep -Fx bin/heldout-desktop
+          tar -tzf Heldout-Desktop-linux-x64.tar.gz | grep -Fx bin/heldout
           for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
-            test "$(tar -tzf "fern-$target.tar.gz")" = bin/fern
+            test "$(tar -tzf "heldout-$target.tar.gz")" = bin/heldout
           done
-          sha256sum fern-*.tar.gz Fern-Desktop-linux-x64.tar.gz Fern-Desktop-arm64.dmg Fern-Desktop-x64.dmg > SHA256SUMS
+          sha256sum heldout-*.tar.gz Heldout-Desktop-linux-x64.tar.gz Heldout-Desktop-arm64.dmg Heldout-Desktop-x64.dmg > SHA256SUMS
 
       - name: Release notes from CHANGELOG.md
         run: |
-          awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > dist/notes.md
+          awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > dist/notes.md
           if ! grep -q '[^[:space:]]' dist/notes.md; then
             echo "::error::CHANGELOG.md has no section for $VERSION."
             exit 1
@@ -628,8 +630,8 @@ jobs:
 
       - name: Render the Homebrew formula
         run: |
-          packaging/homebrew/render "$VERSION" dist/SHA256SUMS > "$RUNNER_TEMP/fern.rb"
-          ruby -c "$RUNNER_TEMP/fern.rb"
+          packaging/homebrew/render "$VERSION" dist/SHA256SUMS > "$RUNNER_TEMP/heldout.rb"
+          ruby -c "$RUNNER_TEMP/heldout.rb"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -664,7 +666,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -- gh release create "v$VERSION" dist/*.tar.gz dist/*.dmg dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Fern $VERSION" --notes-file dist/notes.md --latest
+            --target "$GITHUB_SHA" --title "Heldout $VERSION" --notes-file dist/notes.md --latest
           if [ "$GITHUB_EVENT_NAME" != push ]; then
             echo "Dry run. A push to main would run:"
             echo "$*"
@@ -672,9 +674,18 @@ jobs:
             exit 0
           fi
           # Another run may have released this version while this one was building.
-          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "v$VERSION is already released."
-            exit 0
+          if title=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json name --jq .name 2> /dev/null); then
+            if [ "$title" = "Heldout $VERSION" ]; then
+              echo "v$VERSION is already released."
+              exit 0
+            fi
+            echo "::error::v$VERSION is the release \"$title\". Delete it with its tag, then run this job again."
+            exit 1
+          fi
+          # A release on a tag that exists would point to the commit of that tag.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" > /dev/null 2>&1; then
+            echo "::error::The tag v$VERSION exists without a release. Delete it, then run this job again."
+            exit 1
           fi
           "$@"
           echo "published=true" >> "$GITHUB_OUTPUT"
@@ -703,11 +714,11 @@ jobs:
       - name: Show the formula change without pushing it
         if: github.event_name != 'push'
         run: |
-          git clone --depth 1 https://github.com/JayceBordelon/homebrew-fern.git "$RUNNER_TEMP/tap"
+          git clone --depth 1 https://github.com/JayceBordelon/homebrew-heldout.git "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Formula"
-          packaging/homebrew/render "$VERSION" dist/SHA256SUMS > "$RUNNER_TEMP/tap/Formula/fern.rb"
+          packaging/homebrew/render "$VERSION" dist/SHA256SUMS > "$RUNNER_TEMP/tap/Formula/heldout.rb"
           cd "$RUNNER_TEMP/tap"
-          git add --intent-to-add Formula/fern.rb
+          git add --intent-to-add Formula/heldout.rb
           git diff
 
       - name: Push the formula to the tap
@@ -726,12 +737,12 @@ jobs:
           chmod 600 "$RUNNER_TEMP/tap_key"
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP"
-          git clone --depth 1 git@github.com:JayceBordelon/homebrew-fern.git "$RUNNER_TEMP/tap"
+          git clone --depth 1 git@github.com:JayceBordelon/homebrew-heldout.git "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Formula"
-          packaging/homebrew/render "$VERSION" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/tap/Formula/fern.rb"
+          packaging/homebrew/render "$VERSION" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/tap/Formula/heldout.rb"
           cd "$RUNNER_TEMP/tap"
-          git add Formula/fern.rb
-          git diff --cached --quiet || git -c user.name="fern release" -c user.email="release@fern-agent.com" commit -m "fern $VERSION"
+          git add Formula/heldout.rb
+          git diff --cached --quiet || git -c user.name="heldout release" -c user.email="release@heldout.app" commit -m "heldout $VERSION"
           git push
 
   # The one check to require. A skipped job passes, a failed or cancelled one does not.

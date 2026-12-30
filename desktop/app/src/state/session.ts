@@ -9,8 +9,7 @@ import { pageTimers, type Timers } from "../lib/clock"
 import type { openImage } from "../lib/images"
 import { clientName } from "../lib/models"
 import type { Clock } from "../lib/stream"
-import { product, renamed } from "../product"
-import { adopt, adoptRoute } from "./adopt"
+import { product } from "../product"
 import { Approvals } from "./approvals"
 import { Composer } from "./composer"
 import { Connections } from "./connections"
@@ -271,7 +270,6 @@ export class Session {
         if (!online && !this.trouble && !receipt) this.receipt("Connecting to the daemon…")
       })
     try {
-      await adopt((body) => this.request(body))
       await this.options.bridge.invoke("session_open")
     } catch (reason) {
       this.receipt("")
@@ -327,7 +325,7 @@ export class Session {
       this.state.patch({ phase: "turn" })
       this.turn = frame.rows.findLast((row): row is TurnRow & { seq?: number } => row.type === "turn") ?? null
     }
-    if (frame.empty) this.receipt(renamed(frame.rows.flatMap((row) => (row.type === "note" ? row.text : [])).join(" ")))
+    if (frame.empty) this.receipt(frame.rows.flatMap((row) => (row.type === "note" ? row.text : [])).join(" "))
     else if (first) this.elsewhere()
     // Text in the window is newer than what the daemon has.
     this.drafts++
@@ -335,7 +333,6 @@ export class Session {
     if (first && !this.composer.text.get()) this.write(frame.draft)
     else void this.saveDraft()
     if (this.viewing) this.request({ op: "viewing", agent: this.viewing }).catch(() => {})
-    if (first) adoptRoute((route) => this.state.get().empty && this.catalog.some(({ id }) => id === route.model) && void this.changeRoute(route))
     this.render()
     if (other) this.composer.field?.focus()
     const again = this.resubmit && !other
@@ -366,7 +363,7 @@ export class Session {
       case "trouble":
         // Without a connection it is the reason why the app no longer tries.
         if (!state.get().online) this.receipt("")
-        this.setTrouble(event.message ? { ...event, message: renamed(event.message) } : null)
+        this.setTrouble(event.message ? { ...event, message: event.message } : null)
         break
       case "turn":
         this.turn = event
@@ -401,7 +398,7 @@ export class Session {
         return
       case "note":
         // An empty session shows no rows. What /restart cleaned up comes here.
-        if (state.get().empty) this.receipt(renamed(event.text))
+        if (state.get().empty) this.receipt(event.text)
         conversation.draw(event)
         return
       case "done": {
@@ -442,7 +439,7 @@ export class Session {
         else if (state.get().receipt === tidying) this.receipt("")
         break
       case "notice":
-        this.error(renamed(event.message))
+        this.error(event.message)
         if (event.stopping === false && conversation.running) {
           state.patch({ phase: "turn" })
           this.stopLater = false
@@ -613,7 +610,7 @@ export class Session {
       const folder = await this.options.bridge.invoke("choose_workspace")
       if (folder) await this.changeRoute({ workspace: folder })
       else if (!this.state.get().workspace && !this.state.get().error)
-        this.error("Choose a folder to start. You can also run fern desktop from your project.")
+        this.error("Choose a folder to start. You can also run heldout desktop from your project.")
       this.composer.field?.focus()
     } catch (reason) {
       this.error(reason)

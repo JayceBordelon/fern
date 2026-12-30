@@ -1,7 +1,7 @@
 //! Signing in with Google from the window, and out again. The library does the work. Of the account
 //! only the email reaches the page.
 use crate::{chat::wait_for_service, paths::find};
-use fern::account::{self, Unfinished};
+use heldout::account::{self, Unfinished};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use tauri::{State, WebviewWindow};
@@ -62,7 +62,7 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     fn session() -> PathBuf {
-        let dir = fern::config_dir();
+        let dir = heldout::config_dir();
         fs::create_dir_all(&dir).unwrap();
         dir.join("session.json")
     }

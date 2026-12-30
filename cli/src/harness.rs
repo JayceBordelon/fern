@@ -12,14 +12,16 @@ use tempfile::{Builder, TempDir};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
+mod guard;
 mod versions;
+pub(crate) use guard::leave as leave_guard;
 pub use versions::{DesktopHarness, desktop as desktop_harness, search_dirs};
 pub(crate) use versions::{command, installed, need};
 
 fn otlp_url() -> &'static str {
     &crate::ports().otlp_url
 }
-const MILESTONES_TOOL: &str = "mcp__fern__milestones";
+const MILESTONES_TOOL: &str = "mcp__heldout__milestones";
 const ORCHESTRATOR_PROMPT: &str = include_str!("../../prompts/driver.txt");
 pub(crate) const DESKTOP_PROMPT: &str = include_str!("../../prompts/driver-desktop.txt");
 const AGY_PROMPT: &str = include_str!("../../prompts/driver-agy.txt");
@@ -41,7 +43,7 @@ impl std::fmt::Display for NotInstalled {
         let name = crate::commands::driver_name(&self.0);
         write!(
             f,
-            "fern: {name} is not installed. See {page} to install it."
+            "heldout: {name} is not installed. See {page} to install it."
         )
     }
 }
@@ -99,26 +101,28 @@ pub async fn driver(
 
 pub async fn desktop_codex(
     codex: Option<&Path>,
-    fern: &Path,
+    heldout: &Path,
     cwd: &Path,
     run: &str,
     path: &OsStr,
     orchestrate: bool,
 ) -> Result<Command> {
-    if !fern.is_absolute() {
-        return Err(anyhow!("fern: the Fern CLI path must be absolute"));
+    if !heldout.is_absolute() {
+        return Err(anyhow!("heldout: the Heldout CLI path must be absolute"));
     }
-    let fern = fern
+    let heldout = heldout
         .to_str()
-        .context("fern: the Fern CLI path must be UTF-8")?;
+        .context("heldout: the Heldout CLI path must be UTF-8")?;
     let chosen = versions::desktop("codex", "", codex, path, cwd).await?;
     let codex = chosen.exe.as_path();
     let path = chosen.path.as_os_str();
     let mut command = codex_app_server(codex, cwd)?;
-    let workspace = cwd.to_str().context("fern: the workspace must be UTF-8")?;
+    let workspace = cwd
+        .to_str()
+        .context("heldout: the workspace must be UTF-8")?;
     command
         .env("PATH", path)
-        .args(codex_config(fern, &desktop_mcp_args(run, workspace))?);
+        .args(codex_config(heldout, &desktop_mcp_args(run, workspace))?);
     if orchestrate {
         let (prior, _) = codex_instructions(codex, cwd, &[], Some(path)).await?;
         let viewer = DESKTOP_PROMPT.trim();
@@ -128,7 +132,7 @@ pub async fn desktop_codex(
         };
         command.arg("-c").arg(codex_prompt(Some(&prior))?);
     }
-    set_harness_env(&mut command, "codex", run, None)?;
+    set_harness_env(&mut command, "codex", run, None, None)?;
     crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(command)
 }
@@ -137,7 +141,7 @@ pub async fn desktop_codex(
 pub struct StreamTurn<'a> {
     pub exe: Option<&'a Path>,
     pub path: &'a OsStr,
-    pub fern: &'a Path,
+    pub heldout: &'a Path,
     pub cwd: &'a Path,
     pub harness: &'a str,
     pub run: &'a str,
@@ -151,7 +155,7 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     let StreamTurn {
         exe,
         path,
-        fern,
+        heldout,
         cwd,
         harness,
         run,
@@ -169,7 +173,7 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     cmd.current_dir(cwd);
     let config = stdio_mcp(
         harness,
-        fern.to_str().context("Invalid CLI path")?,
+        heldout.to_str().context("Invalid CLI path")?,
         &desktop_mcp_args(run, root),
     );
     match harness {
@@ -184,7 +188,7 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
                 "--mcp-config",
                 &config.to_string(),
                 "--settings",
-                &claude_settings(run, fern).to_string(),
+                &claude_settings(run, heldout).to_string(),
             ]);
             if orchestrate {
                 let viewer = ["--append-system-prompt", DESKTOP_PROMPT.trim()].map(str::to_owned);
@@ -228,7 +232,7 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .kill_on_drop(true);
-    set_harness_env(&mut cmd, harness, run, None)?;
+    set_harness_env(&mut cmd, harness, run, None, workspace.as_ref())?;
     crate::workspace::environment(&mut cmd, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd,
@@ -270,7 +274,7 @@ pub fn clean_env(cmd: &mut Command) {
 fn validate_harness(harness: &str) -> Result<()> {
     match harness {
         "claude" | "codex" | "agy" => Ok(()),
-        _ => Err(anyhow!("fern: unknown harness {harness}")),
+        _ => Err(anyhow!("heldout: unknown harness {harness}")),
     }
 }
 
@@ -332,7 +336,7 @@ async fn prepare_driver(
             "claude" => claude_args(args),
             "codex" => codex_args(exe, args, None).await?,
             "agy" => args.to_vec(),
-            _ => return Err(anyhow!("fern: unknown harness {harness}")),
+            _ => return Err(anyhow!("heldout: unknown harness {harness}")),
         }
     } else {
         args.to_vec()
@@ -349,7 +353,8 @@ async fn prepare_driver(
     let mut command = command(exe)?;
     match harness {
         "claude" => {
-            let self_exe = env::current_exe().context("fern: could not locate its executable")?;
+            let self_exe =
+                env::current_exe().context("heldout: could not locate its executable")?;
             command
                 .arg("--model")
                 .arg(model)
@@ -358,7 +363,7 @@ async fn prepare_driver(
                     claude_lead_mcp(
                         run,
                         &self_exe,
-                        env::var("FERN_CLAUDE_CHANNEL").as_deref() == Ok("1"),
+                        env::var("HELDOUT_CLAUDE_CHANNEL").as_deref() == Ok("1"),
                     )
                     .to_string(),
                 )
@@ -376,7 +381,7 @@ async fn prepare_driver(
             command
                 .arg("-m")
                 .arg(model)
-                .args(codex_config(&fern_command()?, &mcp_args(run, None))?);
+                .args(codex_config(&heldout_command()?, &mcp_args(run, None))?);
             command.args(final_args);
         }
         "agy" => {
@@ -404,10 +409,10 @@ async fn prepare_driver(
                 command.args(final_args);
             }
         }
-        _ => return Err(anyhow!("fern: unknown harness {harness}")),
+        _ => return Err(anyhow!("heldout: unknown harness {harness}")),
     }
 
-    set_harness_env(&mut command, harness, run, None)?;
+    set_harness_env(&mut command, harness, run, None, workspace.as_ref())?;
     crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd: command,
@@ -431,7 +436,7 @@ fn append_session(command: &mut Command, session: &str) {
 fn validate_session(session: &str) -> Result<()> {
     match session {
         "new" | "continue" | "resume" => Ok(()),
-        _ => Err(anyhow!("fern: unknown session {session}")),
+        _ => Err(anyhow!("heldout: unknown session {session}")),
     }
 }
 
@@ -488,7 +493,7 @@ fn append_prompt(prior: &str) -> String {
 }
 
 async fn codex_args(exe: &Path, args: &[String], codex_home: Option<&Path>) -> Result<Vec<String>> {
-    let launch_cwd = env::current_dir().context("fern: could not read the current directory")?;
+    let launch_cwd = env::current_dir().context("heldout: could not read the current directory")?;
     let mut cwd = launch_cwd.clone();
     let mut profile = None;
     let mut overrides = Vec::new();
@@ -553,7 +558,7 @@ async fn codex_args(exe: &Path, args: &[String], codex_home: Option<&Path>) -> R
         if tokio::fs::try_exists(&profile_file).await? {
             let text = tokio::fs::read_to_string(&profile_file).await?;
             let value: toml::Value = toml::from_str(&text)
-                .with_context(|| format!("fern: could not parse {}", profile_file.display()))?;
+                .with_context(|| format!("heldout: could not parse {}", profile_file.display()))?;
             prior = value
                 .get("developer_instructions")
                 .and_then(toml::Value::as_str)
@@ -659,7 +664,7 @@ async fn codex_instructions(
     }
     let mut child = command.args(overrides).spawn().with_context(|| {
         format!(
-            "fern: could not start Codex app-server at {}",
+            "heldout: could not start Codex app-server at {}",
             exe.display()
         )
     })?;
@@ -668,11 +673,11 @@ async fn codex_instructions(
     let _ = child.wait().await;
     response
         .with_context(|| format!(
-            "fern: timed out after {} seconds reading Codex developer instructions from {}. Try again when Codex is ready.",
+            "heldout: timed out after {} seconds reading Codex developer instructions from {}. Try again when Codex is ready.",
             PROBE_TIMEOUT.as_secs(), exe.display()
         ))?
         .map_err(|_| anyhow!(
-            "fern: could not read Codex developer instructions. Use --no-orchestrator to launch without the Fern prompt."
+            "heldout: could not read Codex developer instructions. Use --no-orchestrator to launch without the Heldout prompt."
         ))
 }
 
@@ -694,7 +699,7 @@ async fn read_codex_config(
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "clientInfo": { "name": "fern", "version": "1" } }
+            "params": { "clientInfo": { "name": "heldout", "version": "1" } }
         }),
     )
     .await?;
@@ -753,7 +758,7 @@ async fn send_json_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -
     Ok(())
 }
 
-fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
+fn codex_config(heldout: &str, args: &[String]) -> Result<Vec<String>> {
     let endpoint = serde_json::to_string(&format!("{}/v1/logs", otlp_url()))?;
     Ok(vec![
         "-c".to_owned(),
@@ -761,21 +766,21 @@ fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
         "-c".to_owned(),
         "otel.log_user_prompt=false".to_owned(),
         "-c".to_owned(),
-        format!("mcp_servers.fern.command={}", serde_json::to_string(fern)?),
+        format!("mcp_servers.heldout.command={}", serde_json::to_string(heldout)?),
         "-c".to_owned(),
-        format!("mcp_servers.fern.args={}", serde_json::to_string(args)?),
+        format!("mcp_servers.heldout.args={}", serde_json::to_string(args)?),
         "-c".to_owned(),
-        r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_OTLP_PORT","FERN_HOME","FERN_MEMORY","XDG_STATE_HOME"]"#.to_owned(),
+        r#"mcp_servers.heldout.env_vars=["HELDOUT_WORKER_TOKEN","HELDOUT_HTTP_PORT","HELDOUT_OTLP_PORT","HELDOUT_HOME","HELDOUT_MEMORY","XDG_STATE_HOME"]"#.to_owned(),
         "-c".to_owned(),
-        "mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned(),
-        // Keep Fern in the initial tool list without disabling search for other servers.
+        "mcp_servers.heldout.default_tools_approval_mode=\"approve\"".to_owned(),
+        // Keep Heldout in the initial tool list without disabling search for other servers.
         "-c".to_owned(),
-        r#"mcp_servers.fern.omit_tools_from=["deferred"]"#.to_owned(),
+        r#"mcp_servers.heldout.omit_tools_from=["deferred"]"#.to_owned(),
     ])
 }
 
-fn fern_command() -> Result<String> {
-    let exe = env::current_exe().context("fern: could not locate its executable")?;
+fn heldout_command() -> Result<String> {
+    let exe = env::current_exe().context("heldout: could not locate its executable")?;
     Ok(exe.to_string_lossy().into_owned())
 }
 
@@ -808,7 +813,7 @@ fn stdio_mcp(harness: &str, command: &str, args: &[String]) -> Value {
             server["tools"][tool["name"].as_str().unwrap()] = json!({"eager":true});
         }
     }
-    json!({ "mcpServers": { "fern": server } })
+    json!({ "mcpServers": { "heldout": server } })
 }
 
 fn claude_lead_mcp(run: &str, exe: &Path, channel: bool) -> Value {
@@ -858,7 +863,7 @@ fn shell_quote(word: &str) -> String {
 }
 
 fn agy_workspace(run: &str, agent: Option<&str>, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
-    let config = stdio_mcp("agy", &fern_command()?, &mcp_args(run, agent));
+    let config = stdio_mcp("agy", &heldout_command()?, &mcp_args(run, agent));
     let lead = agent.is_none() && orchestrate;
     agy_workspace_at(&config, lead.then_some(ORCHESTRATOR_PROMPT))
 }
@@ -872,7 +877,7 @@ fn private_tempdir(prefix: &str) -> std::io::Result<TempDir> {
 }
 
 fn agy_workspace_at(config: &Value, rules: Option<&str>) -> Result<(TempDir, PathBuf)> {
-    let workspace = private_tempdir("fern-agy-")?;
+    let workspace = private_tempdir("heldout-agy-")?;
     let agents = workspace.path().join(".agents");
     fs::create_dir(&agents)?;
     if let Some(rules) = rules {
@@ -903,22 +908,24 @@ fn set_harness_env(
     harness: &str,
     run: &str,
     agent: Option<&str>,
+    workspace: Option<&TempDir>,
 ) -> Result<()> {
     let key = crate::local::telemetry_key()?;
     clean_env(command);
-    command.env("FERN_RUN", run).env(
+    guard::apply(command, workspace.map(TempDir::path))?;
+    command.env("HELDOUT_RUN", run).env(
         "OTEL_RESOURCE_ATTRIBUTES",
         match agent {
-            Some(agent) => format!("fern.auth={key},fern.run={run},fern.agent={agent}"),
-            None => format!("fern.auth={key},fern.run={run}"),
+            Some(agent) => format!("heldout.auth={key},heldout.run={run},heldout.agent={agent}"),
+            None => format!("heldout.auth={key},heldout.run={run}"),
         },
     );
     if let Some(agent) = agent {
-        command.env("FERN_AGENT", agent);
+        command.env("HELDOUT_AGENT", agent);
     } else {
         command
-            .env_remove("FERN_AGENT")
-            .env_remove("FERN_WORKER_TOKEN");
+            .env_remove("HELDOUT_AGENT")
+            .env_remove("HELDOUT_WORKER_TOKEN");
     }
 
     match harness {
@@ -998,11 +1005,11 @@ fn claude_worker_settings(prompt: &str) -> Value {
     })
 }
 
-/// Rules for the tools that Fern offers. Headless Antigravity can't ask for permission.
+/// Rules for the tools that Heldout offers. Headless Antigravity can't ask for permission.
 fn agy_allowed(caller: crate::prompts::Caller) -> Vec<String> {
     crate::prompts::offered(caller)
         .iter()
-        .map(|tool| format!("mcp(fern/{})", tool["name"].as_str().unwrap()))
+        .map(|tool| format!("mcp(heldout/{})", tool["name"].as_str().unwrap()))
         .collect()
 }
 
@@ -1068,7 +1075,7 @@ fn worker_at(
                 "--effort",
                 effort,
             ]);
-            let hooks = claude_hooks(run, Some(id), &fern_command()?);
+            let hooks = claude_hooks(run, Some(id), &heldout_command()?);
             if full {
                 command.arg("--dangerously-skip-permissions");
                 command.args(["--settings", &json!({"hooks":hooks}).to_string()]);
@@ -1090,14 +1097,14 @@ fn worker_at(
                     "--strict-mcp-config",
                     "--allowedTools",
                     concat!(
-                        "Edit,Write,NotebookEdit,mcp__fern__*,WebSearch,WebFetch,",
+                        "Edit,Write,NotebookEdit,mcp__heldout__*,WebSearch,WebFetch,",
                         "Bash(cargo *),Bash(curl *)"
                     ),
                 ]);
             }
             command
                 .arg("--mcp-config")
-                .arg(stdio_mcp(harness, &fern_command()?, &mcp_args(run, Some(id))).to_string());
+                .arg(stdio_mcp(harness, &heldout_command()?, &mcp_args(run, Some(id))).to_string());
             if let Some(resume) = resume {
                 command.args(["--resume", resume]);
             }
@@ -1143,7 +1150,7 @@ fn worker_at(
                     "sandbox_workspace_write.exclude_tmpdir_env_var=false",
                 ]);
             }
-            command.args(codex_config(&fern_command()?, &mcp_args(run, Some(id)))?);
+            command.args(codex_config(&heldout_command()?, &mcp_args(run, Some(id)))?);
             if let Some(resume) = resume {
                 command.arg(resume);
             }
@@ -1174,9 +1181,9 @@ fn worker_at(
                 command.args(["--conversation", resume]);
             }
         }
-        _ => return Err(anyhow!("fern: unknown harness {harness}")),
+        _ => return Err(anyhow!("heldout: unknown harness {harness}")),
     };
-    set_harness_env(&mut command, harness, run, Some(id))?;
+    set_harness_env(&mut command, harness, run, Some(id), workspace.as_ref())?;
     Ok(Prepared {
         cmd: command,
         workspace,
@@ -1208,7 +1215,7 @@ fn worker_note(id: &str, harness: &str) -> String {
     };
     crate::prompts::fill(
         include_str!("../../prompts/worker.txt"),
-        &[("FERN_AGENT_ID", id), ("FERN_ANSWER", answer)],
+        &[("HELDOUT_AGENT_ID", id), ("HELDOUT_ANSWER", answer)],
     )
 }
 
@@ -1285,7 +1292,7 @@ mod tests {
         assert!(error.to_string().contains("2.1.353"));
         tokio::time::pause();
         // The older copy is usable for this model. A timeout must still
-        // prevent Fern from picking it without a comparison.
+        // prevent Heldout from picking it without a comparison.
         let error = choose("claude-opus-5-5").await.err().unwrap();
         assert!(error.is::<tokio::time::error::Elapsed>());
         let detail = error.to_string();
@@ -1323,14 +1330,14 @@ mod tests {
             Some("1")
         );
 
-        set_harness_env(&mut command, "claude", "r7", Some("w2")).unwrap();
-        assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
-        assert_eq!(env_value(&command, "FERN_AGENT").as_deref(), Some("w2"));
+        set_harness_env(&mut command, "claude", "r7", Some("w2"), None).unwrap();
+        assert_eq!(env_value(&command, "HELDOUT_RUN").as_deref(), Some("r7"));
+        assert_eq!(env_value(&command, "HELDOUT_AGENT").as_deref(), Some("w2"));
         assert_eq!(
             env_value(&command, "OTEL_RESOURCE_ATTRIBUTES").as_deref(),
             Some(
                 format!(
-                    "fern.auth={},fern.run=r7,fern.agent=w2",
+                    "heldout.auth={},heldout.run=r7,heldout.agent=w2",
                     crate::local::telemetry_key().unwrap()
                 )
                 .as_str()
@@ -1347,32 +1354,32 @@ mod tests {
 
     #[test]
     fn claude_channel_is_an_explicit_terminal_lead_option() {
-        let exe = Path::new("/bin/fern");
+        let exe = Path::new("/bin/heldout");
         let default = claude_lead_mcp("r1", exe, false);
-        assert_eq!(default["mcpServers"]["fern"]["alwaysLoad"], true);
+        assert_eq!(default["mcpServers"]["heldout"]["alwaysLoad"], true);
         assert_eq!(
-            default["mcpServers"]["fern"]["args"],
+            default["mcpServers"]["heldout"]["args"],
             json!(["mcp", "--run", "r1"])
         );
         let enabled = claude_lead_mcp("r1", exe, true);
-        assert_eq!(enabled["mcpServers"]["fern"]["alwaysLoad"], true);
+        assert_eq!(enabled["mcpServers"]["heldout"]["alwaysLoad"], true);
         assert_eq!(
-            enabled["mcpServers"]["fern"]["args"],
+            enabled["mcpServers"]["heldout"]["args"],
             json!(["mcp", "--run", "r1", "--claude-channel"])
         );
     }
 
     #[test]
     fn claude_settings_quote_hook_paths_and_keep_run_arguments_structured() {
-        let exe = Path::new("/tmp/a path/it's fern");
+        let exe = Path::new("/tmp/a path/it's heldout");
         let settings = claude_settings("run '7", exe);
         assert_eq!(
             settings["statusLine"]["command"],
-            "'/tmp/a path/it'\\''s fern' 'statusline'"
+            "'/tmp/a path/it'\\''s heldout' 'statusline'"
         );
         assert_eq!(
             settings["hooks"]["PreToolUse"][0]["matcher"],
-            "Agent|Task|mcp__fern__milestones"
+            "Agent|Task|mcp__heldout__milestones"
         );
         assert_eq!(
             settings["hooks"]["SessionStart"][0]["hooks"][0]["args"],
@@ -1417,7 +1424,7 @@ mod tests {
         assert_eq!(args[1], "claude-opus");
         assert_eq!(args[2], "--mcp-config");
         assert_eq!(
-            serde_json::from_str::<Value>(&args[3]).unwrap()["mcpServers"]["fern"]["args"],
+            serde_json::from_str::<Value>(&args[3]).unwrap()["mcpServers"]["heldout"]["args"],
             json!(["mcp", "--run", "r1"])
         );
         assert_eq!(args[4], "--settings");
@@ -1430,8 +1437,8 @@ mod tests {
             args.windows(2)
                 .any(|pair| pair == ["--continue", "--verbose"])
         );
-        assert_eq!(env_value(&claude.cmd, "FERN_RUN").as_deref(), Some("r1"));
-        assert_eq!(env_value(&claude.cmd, "FERN_AGENT"), None);
+        assert_eq!(env_value(&claude.cmd, "HELDOUT_RUN").as_deref(), Some("r1"));
+        assert_eq!(env_value(&claude.cmd, "HELDOUT_AGENT"), None);
 
         let codex = driver_at(
             Path::new("/stub/codex"),
@@ -1492,7 +1499,7 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join(".agents/mcp_config.json")).unwrap())
                 .unwrap();
         assert_eq!(
-            config["mcpServers"]["fern"]["args"],
+            config["mcpServers"]["heldout"]["args"],
             json!(["mcp", "--run", "r3"])
         );
     }
@@ -1512,7 +1519,7 @@ mod tests {
     }
 
     #[test]
-    fn workers_load_fern_tools_on_start_and_resume() {
+    fn workers_load_heldout_tools_on_start_and_resume() {
         for (resume, full) in [(None, false), (Some("saved"), true)] {
             let worker = |harness: &str| {
                 let exe = Path::new("/stub").join(harness);
@@ -1522,12 +1529,12 @@ mod tests {
             let args = strings(&claude.cmd);
             let at = args.iter().position(|a| a == "--mcp-config").unwrap();
             let config: Value = serde_json::from_str(&args[at + 1]).unwrap();
-            assert_eq!(config["mcpServers"]["fern"]["alwaysLoad"], true);
+            assert_eq!(config["mcpServers"]["heldout"]["alwaysLoad"], true);
             assert!(env_value(&claude.cmd, "ENABLE_TOOL_SEARCH").is_none());
 
             let codex = strings(&worker("codex").cmd);
             assert!(codex.windows(2).any(|pair| {
-                pair == ["-c", r#"mcp_servers.fern.omit_tools_from=["deferred"]"#]
+                pair == ["-c", r#"mcp_servers.heldout.omit_tools_from=["deferred"]"#]
             }));
         }
     }
@@ -1604,7 +1611,9 @@ mod tests {
         );
         assert!(args.contains(&"--ignore-user-config".to_owned()));
         assert!(
-            args.contains(&"mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned())
+            args.contains(
+                &"mcp_servers.heldout.default_tools_approval_mode=\"approve\"".to_owned()
+            )
         );
 
         let resumed = worker_at(
@@ -1647,7 +1656,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn signal_tools_need_no_permission_beyond_the_fern_ones() {
+    async fn signal_tools_need_no_permission_beyond_the_heldout_ones() {
         let flag = |args: &[String], name: &str| {
             let at = args.iter().position(|arg| arg == name)?;
             args.get(at + 1).cloned()
@@ -1659,13 +1668,13 @@ mod tests {
             );
             strings(&worker.unwrap().cmd)
         };
-        // The wildcard already lets a sandboxed worker call every tool of the Fern server.
+        // The wildcard already lets a sandboxed worker call every tool of the Heldout server.
         let sandboxed = claude(false);
         assert!(
             flag(&sandboxed, "--allowedTools")
                 .unwrap()
                 .split(',')
-                .any(|name| name == "mcp__fern__*")
+                .any(|name| name == "mcp__heldout__*")
         );
         let full = claude(true);
         assert!(full.contains(&"--dangerously-skip-permissions".to_owned()));
@@ -1695,19 +1704,21 @@ mod tests {
             let worker = worker_at(&exe, harness, "r1", "w1", "m", "low", "task", None, false);
             strings(&worker.unwrap().cmd)
         };
-        // Codex approves the whole Fern server. Antigravity asks its own policy about it.
+        // Codex approves the whole Heldout server. Antigravity asks its own policy about it.
         let codex = other("codex");
         assert!(
-            codex.contains(&"mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned())
+            codex.contains(
+                &"mcp_servers.heldout.default_tools_approval_mode=\"approve\"".to_owned()
+            )
         );
         let agy = other("agy");
         assert!(!agy.contains(&"--dangerously-skip-permissions".to_owned()));
         // No harness names either tool, so none was given more than it had.
         for args in [&sandboxed, &full, &driver, &codex, &agy] {
             assert!(
-                !args
-                    .iter()
-                    .any(|arg| arg.contains("fern__say") || arg.contains("fern__worker_state"))
+                !args.iter().any(
+                    |arg| arg.contains("heldout__say") || arg.contains("heldout__worker_state")
+                )
             );
         }
     }
@@ -1721,13 +1732,16 @@ mod tests {
             assert!(note.contains("end your turn") && !note.contains("Stay available"));
         }
         assert!(note.starts_with("\n\nDo your task yourself, even when it is a lot of work:"));
-        assert!(note.contains("with agent \"w7\"") && !note.contains("FERN_AGENT_ID"));
+        for text in [note.as_str(), ORCHESTRATOR_PROMPT] {
+            assert!(text.contains("by exact PID. Never use pkill, killall or kill with a pattern"));
+        }
+        assert!(note.contains("with agent \"w7\"") && !note.contains("HELDOUT_AGENT_ID"));
         let signals: Vec<_> = note
             .lines()
             .filter(|line| line.contains("\"say\"") || line.contains("\"worker_state\""))
             .collect();
         assert_eq!(signals.len(), 2, "{note}");
-        // Fern knows which worker is calling, so the note never tells it to pass an agent.
+        // Heldout knows which worker is calling, so the note never tells it to pass an agent.
         assert!(signals.iter().all(|line| !line.contains("agent")));
     }
 
@@ -1855,7 +1869,7 @@ mod tests {
                     "Edit",
                     "Write",
                     "NotebookEdit",
-                    "mcp__fern__*",
+                    "mcp__heldout__*",
                     "WebSearch",
                     "WebFetch",
                     "Bash(cargo *)",
@@ -1911,12 +1925,15 @@ mod tests {
                 "task_queue",
             ] {
                 assert!(
-                    grants.contains(&json!(format!("mcp(fern/{name})"))),
+                    grants.contains(&json!(format!("mcp(heldout/{name})"))),
                     "{name}"
                 );
-                assert_eq!(config["mcpServers"]["fern"]["tools"][name]["eager"], true);
+                assert_eq!(
+                    config["mcpServers"]["heldout"]["tools"][name]["eager"],
+                    true
+                );
             }
-            assert!(config["mcpServers"]["fern"]["tools"]["task_grade"].is_null());
+            assert!(config["mcpServers"]["heldout"]["tools"]["task_grade"].is_null());
             for name in [
                 "worker_send",
                 "worker_stop",
@@ -1925,7 +1942,7 @@ mod tests {
                 "show",
             ] {
                 assert!(
-                    !grants.contains(&json!(format!("mcp(fern/{name})"))),
+                    !grants.contains(&json!(format!("mcp(heldout/{name})"))),
                     "{name}"
                 );
             }
@@ -1933,7 +1950,7 @@ mod tests {
                 let rule = rule.as_str().unwrap();
                 assert!(
                     matches!(rule, "read_url(*)" | "download_url(*)")
-                        || (rule.starts_with("mcp(fern/") && !rule.contains('*'))
+                        || (rule.starts_with("mcp(heldout/") && !rule.contains('*'))
                         || (rule.starts_with("read_file(/") && !rule.contains('*')),
                     "{rule}"
                 );
@@ -1957,7 +1974,7 @@ mod tests {
         let rules = settings["permissions"]["allow"].as_array().unwrap();
         let others = rules.iter().filter(|rule| {
             let rule = rule.as_str().unwrap();
-            !rule.starts_with("mcp(fern/")
+            !rule.starts_with("mcp(heldout/")
         });
         assert_eq!(
             json!(others.collect::<Vec<_>>()),
@@ -2049,8 +2066,8 @@ mod tests {
         let config: Value =
             serde_json::from_slice(&fs::read(root.join(".agents/mcp_config.json")).unwrap())
                 .unwrap();
-        assert_eq!(config["mcpServers"]["fern"]["args"][3], "--agent");
-        assert_eq!(config["mcpServers"]["fern"]["args"][4], "w3");
+        assert_eq!(config["mcpServers"]["heldout"]["args"][3], "--agent");
+        assert_eq!(config["mcpServers"]["heldout"]["args"][4], "w3");
         drop(prepared);
         assert!(!root.exists());
     }
@@ -2091,7 +2108,7 @@ mod tests {
 
     #[tokio::test]
     async fn desktop_streams_use_the_relay_in_the_chat_directory() {
-        let fern = Path::new("/opt/Fern Desktop/fern");
+        let heldout = Path::new("/opt/My Apps/heldout");
         let cwd = Path::new("/work/selected project 文");
         let dir = tempfile::tempdir().unwrap();
         let stub = dir.path().join("driver");
@@ -2100,7 +2117,7 @@ mod tests {
             let prepared = desktop_stream(StreamTurn {
                 exe: Some(&stub),
                 path: dir.path().as_os_str(),
-                fern,
+                heldout,
                 cwd,
                 harness,
                 run: "r7",
@@ -2122,23 +2139,23 @@ mod tests {
             };
             assert_eq!(prepared.cmd.as_std().get_current_dir(), Some(cwd));
             let mut expected =
-                json!({"command":fern,"args":["mcp","--run","r7","--worker-cwd",cwd]});
+                json!({"command":heldout,"args":["mcp","--run","r7","--worker-cwd",cwd]});
             if harness == "claude" {
                 expected["alwaysLoad"] = true.into();
                 assert!(env_value(&prepared.cmd, "ENABLE_TOOL_SEARCH").is_none());
             } else {
-                let tools = &config["mcpServers"]["fern"]["tools"];
+                let tools = &config["mcpServers"]["heldout"]["tools"];
                 for name in ["task_queue", "worker_send", "task_grade", "rubric_guide"] {
                     assert_eq!(tools[name]["eager"], true);
                 }
                 expected["tools"] = tools.clone();
             }
-            assert_eq!(config, json!({"mcpServers":{"fern":expected}}));
+            assert_eq!(config, json!({"mcpServers":{"heldout":expected}}));
         }
     }
 
     #[tokio::test]
-    async fn desktop_agy_grants_only_fern_orchestration_in_headless_mode() {
+    async fn desktop_agy_grants_only_heldout_orchestration_in_headless_mode() {
         let dir = tempfile::tempdir().unwrap();
         let stub = dir.path().join("agy");
         executable(&stub, "#!/bin/sh\nexit 1\n");
@@ -2146,7 +2163,7 @@ mod tests {
             let prepared = desktop_stream(StreamTurn {
                 exe: Some(&stub),
                 path: dir.path().as_os_str(),
-                fern: Path::new("/opt/Fern Desktop/fern"),
+                heldout: Path::new("/opt/My Apps/heldout"),
                 cwd: Path::new("/work/chat"),
                 harness: "agy",
                 run: "r7",
@@ -2178,13 +2195,13 @@ mod tests {
                     "handoff",
                 ] {
                     assert!(
-                        rules.contains(&json!(format!("mcp(fern/{tool})"))),
+                        rules.contains(&json!(format!("mcp(heldout/{tool})"))),
                         "{tool}"
                     );
                 }
                 assert!(rules.iter().all(|r| {
                     let rule = r.as_str().unwrap();
-                    rule.starts_with("mcp(fern/") && !rule.contains('*')
+                    rule.starts_with("mcp(heldout/") && !rule.contains('*')
                 }));
             }
         }
@@ -2195,16 +2212,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().as_os_str();
         let codex = dir.path().join("codex stub");
-        let fern = dir.path().join("fern \"cli\"");
+        let heldout = dir.path().join("heldout \"cli\"");
         let cwd = dir.path().join("project");
         std::os::unix::fs::symlink("/bin/sh", dir.path().join("sh")).unwrap();
         codex_stub(&codex);
         let probe_path = codex.with_extension("path");
         fs::write(&probe_path, "").unwrap();
-        executable(&fern, "#!/bin/sh\nexit 1\n");
+        executable(&heldout, "#!/bin/sh\nexit 1\n");
         fs::create_dir(&cwd).unwrap();
 
-        let mut command = desktop_codex(Some(&codex), &fern, &cwd, "r7", path, true)
+        let mut command = desktop_codex(Some(&codex), &heldout, &cwd, "r7", path, true)
             .await
             .unwrap();
         assert_eq!(
@@ -2214,13 +2231,13 @@ mod tests {
         assert_eq!(command.as_std().get_program(), codex.as_os_str());
         assert_eq!(command.as_std().get_current_dir(), Some(cwd.as_path()));
         assert_eq!(env_value(&command, "PATH").as_deref(), path.to_str());
-        assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
-        assert_eq!(env_value(&command, "FERN_AGENT"), None);
+        assert_eq!(env_value(&command, "HELDOUT_RUN").as_deref(), Some("r7"));
+        assert_eq!(env_value(&command, "HELDOUT_AGENT"), None);
         assert_eq!(
             env_value(&command, "OTEL_RESOURCE_ATTRIBUTES").as_deref(),
             Some(
                 format!(
-                    "fern.auth={},fern.run=r7",
+                    "heldout.auth={},heldout.run=r7",
                     crate::local::telemetry_key().unwrap()
                 )
                 .as_str()
@@ -2238,15 +2255,15 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let config: Value = toml::from_str(&overrides).unwrap();
-        let server = &config["mcp_servers"]["fern"];
-        assert_eq!(server["command"], json!(fern));
+        let server = &config["mcp_servers"]["heldout"];
+        assert_eq!(server["command"], json!(heldout));
         assert_eq!(
             server["args"],
             json!(["mcp", "--run", "r7", "--worker-cwd", cwd])
         );
         assert_eq!(server["default_tools_approval_mode"], "approve");
         assert_eq!(server["omit_tools_from"], json!(["deferred"]));
-        for key in ["FERN_HOME", "FERN_HTTP_PORT", "FERN_OTLP_PORT"] {
+        for key in ["HELDOUT_HOME", "HELDOUT_HTTP_PORT", "HELDOUT_OTLP_PORT"] {
             assert!(server["env_vars"].as_array().unwrap().contains(&json!(key)));
         }
         assert_eq!(config["otel"]["log_user_prompt"], false);
@@ -2273,21 +2290,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
         let codex = cwd.join("codex");
-        let fern = cwd.join("fern");
+        let heldout = cwd.join("heldout");
         executable(&codex, "#!/bin/sh\n: > \"$0.probed\"\nexit 1\n");
 
-        let command = desktop_codex(Some(&codex), &fern, cwd, "r7", cwd.as_os_str(), false)
+        let command = desktop_codex(Some(&codex), &heldout, cwd, "r7", cwd.as_os_str(), false)
             .await
             .unwrap();
         assert!(!cwd.join("codex.probed").exists());
         assert_eq!(env_value(&command, "PATH").as_deref(), cwd.to_str());
-        assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
+        assert_eq!(env_value(&command, "HELDOUT_RUN").as_deref(), Some("r7"));
         let args = strings(&command);
         assert_eq!(args[0], "app-server");
         assert_eq!(
             &args[1..],
             codex_config(
-                fern.to_str().unwrap(),
+                heldout.to_str().unwrap(),
                 &desktop_mcp_args("r7", cwd.to_str().unwrap())
             )
             .unwrap()
@@ -2295,19 +2312,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_codex_rejects_relative_fern_and_failed_config_reads() {
+    async fn desktop_codex_rejects_relative_heldout_and_failed_config_reads() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
         let path = cwd.as_os_str();
         let codex = cwd.join("codex");
         executable(&codex, "#!/bin/sh\nexit 1\n");
-        let error = desktop_codex(Some(&codex), Path::new("fern"), cwd, "r7", path, true)
+        let error = desktop_codex(Some(&codex), Path::new("heldout"), cwd, "r7", path, true)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("absolute"));
 
-        let fern = cwd.join("fern");
-        let error = desktop_codex(Some(&codex), &fern, cwd, "r7", path, true)
+        let heldout = cwd.join("heldout");
+        let error = desktop_codex(Some(&codex), &heldout, cwd, "r7", path, true)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("developer instructions"));

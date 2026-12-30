@@ -3,7 +3,6 @@
 use super::*;
 
 pub(super) const SCHEMA: &str = "
-ALTER TABLE events ADD COLUMN file_path TEXT;
 CREATE INDEX events_files ON events(run_id,agent_id,seq) WHERE file_path IS NOT NULL;
 ";
 

@@ -1,0 +1,4 @@
+# Heldout sets BASH_ENV for its agents. bash -c and scripts read it after the profile files of a login
+# shell, so the guard goes back in front of what those did to PATH.
+[ ! -r "${HELDOUT_BASH_ENV:-}" ] || . "$HELDOUT_BASH_ENV"
+[[ $PATH == "${BASH_SOURCE%/*}/bin:"* ]] || PATH=${BASH_SOURCE%/*}/bin:$PATH

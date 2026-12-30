@@ -2,10 +2,10 @@
 import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { ROOT_PAGES } from './root-pages.mjs'
 
-const SITE = 'https://fern-agent.com'
+const SITE = 'https://heldout.app'
 const REPO_BLOB = 'https://github.com/JayceBordelon/heldout/blob/main/'
 
-// The link rules of remark-fern-docs.mjs, with full addresses because these copies are read on their own.
+// The link rules of remark-heldout-docs.mjs, with full addresses because these copies are read on their own.
 function absolute(url) {
   if (/^(?:[a-z]+:|#)/i.test(url)) return url
   if (url.startsWith('/')) return SITE + url
@@ -48,7 +48,7 @@ function llms({ title, body }) {
 
 export function agentPages() {
   return {
-    name: 'fern-agent-pages',
+    name: 'heldout-agent-pages',
     hooks: {
       'astro:build:done'({ dir }) {
         const pages = readdirSync(DOCS)

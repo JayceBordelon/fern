@@ -1,7 +1,7 @@
 #!/bin/sh
-# Check a finished Mac disk image: ./scripts/check-mac-app path/to/Fern-Desktop-<arm64|x64>.dmg
+# Check a finished Mac disk image: ./scripts/check-mac-app path/to/Heldout-Desktop-<arm64|x64>.dmg
 # Copies the app out like a person does, verifies it, starts its engine and its window, then cleans up.
-# Everything runs in a throwaway home on free ports, so an installed Fern and its data stay untouched.
+# Everything runs in a throwaway home on free ports, so an installed Heldout and its data stay untouched.
 # Maintainers run it on both images before a release, because CI cannot start the Apple silicon one.
 # An image for the other CPU is only inspected. Starting the Intel app on Apple silicon needs Rosetta,
 # and macOS then warns about it.
@@ -13,18 +13,18 @@ fail() {
 }
 
 [ "$(uname -s)" = Darwin ] || fail "Requires macOS"
-[ "$#" -eq 1 ] || fail "Usage: $0 path/to/Fern-Desktop-<arm64|x64>.dmg"
+[ "$#" -eq 1 ] || fail "Usage: $0 path/to/Heldout-Desktop-<arm64|x64>.dmg"
 dmg=$1
 case "${dmg##*/}" in
-  Fern-Desktop-arm64.dmg) arch=arm64 ;;
-  Fern-Desktop-x64.dmg) arch=x86_64 ;;
+  Heldout-Desktop-arm64.dmg) arch=arm64 ;;
+  Heldout-Desktop-x64.dmg) arch=x86_64 ;;
   *) fail "Unexpected disk image name: $dmg" ;;
 esac
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 version=$(awk -F'"' '/^version =/ {print $2;exit}' "$root/cli/Cargo.toml")
 
 tmp=$(mktemp -d)
-app="$tmp/Fern Desktop.app"
+app="$tmp/Heldout.app"
 attached=no
 engine=
 app_window=
@@ -40,13 +40,13 @@ trap cleanup EXIT
 mkdir "$tmp/mounted" "$tmp/home"
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$tmp/mounted" "$dmg"
 attached=yes
-ditto "$tmp/mounted/Fern Desktop.app" "$app"
+ditto "$tmp/mounted/Heldout.app" "$app"
 hdiutil detach -quiet "$tmp/mounted"
 attached=no
 
 codesign --verify --strict --deep "$app" || fail "Invalid app signature"
 plist="$app/Contents/Info.plist"
-[ "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.fern-agent.desktop ] || fail "Unexpected bundle identifier"
+[ "$(plutil -extract CFBundleIdentifier raw "$plist")" = app.heldout.desktop ] || fail "Unexpected bundle identifier"
 [ "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version" ] || fail "Expected version $version"
 bin="$app/Contents/MacOS"
 minimum=$(plutil -extract LSMinimumSystemVersion raw "$plist") || fail "Missing LSMinimumSystemVersion"
@@ -55,13 +55,13 @@ find "$app" -type f | while IFS= read -r file; do
   archs=$(lipo -archs "$file" 2>/dev/null) || continue
   [ "$archs" = "$arch" ] || fail "Expected only $arch, not $archs, in $file"
 done
-for exe in "$bin/fern-desktop" "$bin/fern"; do
+for exe in "$bin/heldout-desktop" "$bin/heldout"; do
   [ -x "$exe" ] || fail "Missing executable: $exe"
   # The Intel linker writes targets before macOS 10.14 as "version", later ones as "minos".
   minos=$(otool -l "$exe" | awk '/LC_VERSION_MIN_MACOSX|LC_BUILD_VERSION/ {on = 1} on && ($1 == "version" || $1 == "minos") {print $2; exit}')
   case "${exe##*/}" in
-    fern-desktop) expected=$minimum ;;
-    fern) expected=${MACOSX_DEPLOYMENT_TARGET:-11.0} ;;
+    heldout-desktop) expected=$minimum ;;
+    heldout) expected=${MACOSX_DEPLOYMENT_TARGET:-11.0} ;;
   esac
   [ "$minos" = "$expected" ] || fail "Expected macOS $expected, not $minos, in $exe"
   # A library outside the system would exist only on the build machine.
@@ -83,25 +83,25 @@ engine_home="$tmp/home"
 health() {
   curl --unix-socket "$engine_home/ipc/api.sock" -fs "$@" "http://127.0.0.1:${ports% *}/health"
 }
-# WebKit keeps the window's storage by app identifier, not in FERN_HOME. CFFIXED_USER_HOME moves it.
+# WebKit keeps the window's storage by app identifier, not in HELDOUT_HOME. CFFIXED_USER_HOME moves it.
 isolated() {
   exec env -i PATH=/usr/bin:/bin TMPDIR="$tmp" HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" \
-    FERN_HOME="$engine_home" FERN_HTTP_PORT="${ports% *}" FERN_OTLP_PORT="${ports#* }" "$@"
+    HELDOUT_HOME="$engine_home" HELDOUT_HTTP_PORT="${ports% *}" HELDOUT_OTLP_PORT="${ports#* }" "$@"
 }
 field() {
   health -S | plutil -extract "$1" raw -
 }
 
-(isolated "$bin/fern" daemon) >"$tmp/engine.log" 2>&1 &
+(isolated "$bin/heldout" daemon) >"$tmp/engine.log" 2>&1 &
 engine=$!
 health --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null || {
   cat "$tmp/engine.log" >&2
   fail "The bundled engine did not answer"
 }
-[ "$(field fern)" = "$version" ] || fail "Expected engine $version, not $(field fern)"
+[ "$(field heldout)" = "$version" ] || fail "Expected engine $version, not $(field heldout)"
 
 # A loaded page opens the session, follows its run and so counts as a viewer of the engine.
-(isolated "$bin/fern-desktop" --workspace "$tmp/home") >"$tmp/window.log" 2>&1 &
+(isolated "$bin/heldout-desktop" --workspace "$tmp/home") >"$tmp/window.log" 2>&1 &
 app_window=$!
 tries=0
 until [ "$(field viewers)" -gt 0 ]; do
@@ -116,7 +116,7 @@ kill "$app_window"
 wait "$app_window" 2>/dev/null || true
 app_window=
 
-(isolated "$bin/fern" daemon stop)
+(isolated "$bin/heldout" daemon stop)
 wait "$engine" || fail "The bundled engine did not stop cleanly"
 engine=
 echo "Checked $dmg: version $version, only $arch, macOS $minimum or later, signature valid, engine and window started"

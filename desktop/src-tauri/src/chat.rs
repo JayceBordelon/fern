@@ -3,7 +3,7 @@ pub mod reference;
 #[cfg(test)]
 mod tests;
 use crate::paths::find;
-use fern::lead::{Tools, models};
+use heldout::lead::{Tools, models};
 use serde_json::{Value, json};
 use std::{env, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time};
@@ -102,15 +102,15 @@ pub(crate) async fn ensure_service(tools: &Tools) -> Result<bool> {
     // Settings and the session can both need the engine at startup.
     static START: Mutex<()> = Mutex::const_new(());
     let _guard = START.lock().await;
-    fern::transport::ensure_desktop_daemon(&tools.fern, &tools.path)
+    heldout::transport::ensure_desktop_daemon(&tools.heldout, &tools.path)
         .await
         .map_err(|error| {
-            if error.to_string() == fern::transport::OLDER_DAEMON {
-                fern::transport::OLDER_DAEMON.into()
-            } else if fern::transport::stopped() {
-                "Fern is stopped.".into()
+            if error.to_string() == heldout::transport::OLDER_DAEMON {
+                heldout::transport::OLDER_DAEMON.into()
+            } else if heldout::transport::stopped() {
+                "Heldout is stopped.".into()
             } else {
-                "Could not start the matching Fern engine. Check the daemon version and FERN_HOME."
+                "Could not start the matching Heldout engine. Check the daemon version and HELDOUT_HOME."
                     .into()
             }
         })

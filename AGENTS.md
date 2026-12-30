@@ -1,6 +1,6 @@
 # Agents
 
-Rules and non-obvious details for coding agents working on Heldout, which was called Fern. The code still uses the old name.
+Rules and non-obvious details for coding agents working on Heldout.
 
 ## One home per fact
 
@@ -28,16 +28,16 @@ State a fact only in its home and link to it elsewhere.
 - Never read credential files, `.claude.json` or the Keychain. Check logins only with `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status`.
 - Never run a command in `server/` that touches a real Supabase project unless asked. Never run `supabase db push`, `functions delete` or `config push`: only maintainers deploy.
 - Never push a tag by hand.
-- Never open the notes of the user in `~/.heldout/memory`. A throwaway `FERN_HOME` moves them too, unless `FERN_MEMORY` is set.
-- Live tests need a throwaway `FERN_HOME` and free `FERN_HTTP_PORT` and `FERN_OTLP_PORT`: `FERN_HOME` doesn't isolate ports (defaults 4319 and 4318). Run `fern daemon stop` only on a daemon you started there.
+- Never open the notes of the user in `~/.heldout/memory`. A throwaway `HELDOUT_HOME` moves them too, unless `HELDOUT_MEMORY` is set.
+- Live tests need a throwaway `HELDOUT_HOME` and free `HELDOUT_HTTP_PORT` and `HELDOUT_OTLP_PORT`: `HELDOUT_HOME` doesn't isolate ports (defaults 4319 and 4318). Run `heldout daemon stop` only on a daemon you started there.
 - Tests stub Supabase on an ephemeral loopback port and use fixture executables for workers.
 
 ## Code
 
-- Keep the SQLite writer on its own thread, and every Fern database or Supabase write async.
+- Keep the SQLite writer on its own thread, and every Heldout database or Supabase write async.
 - Whoever queues a task chooses its model. `cli/src/router.rs` only checks facts: the model is in the catalog and turned on, its client is signed in, quota is left, the effort is supported. It never ranks or replaces a model.
 - Notes are the files in the notes folder and nothing else (`cli/src/memory/files.rs`). Never cache them, follow a link there or use the text of a request as a path. Only the Orchestrator and the user write them.
-- Keep the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
+- Keep the catalog in `cli/models.json`, with its version date and source URLs (`heldout models check` finds missing IDs). `gemini-4-argon` stays unavailable.
 - A launch that produces nothing is retried once, on the same route. Never add an automatic fallback or a higher effort: a retry keeps both unless the caller names others.
 - Read `DESIGN.md` before changing anything drawn. In `desktop/app/`, `heldout-app/`, on the website and in the docs, colors come only from `desktop/app/src/tokens.css`. In the command line they come only from `cli/assets/palette.json`.
 - Never edit `docs/diagrams/` by hand. They are generated (see `CONTRIBUTING.md`).
@@ -51,19 +51,19 @@ State a fact only in its home and link to it elsewhere.
 Claude Code:
 
 - Usage comes from `api_request` events with `context_window_size`. `cli/mappings/claude-code.json` keeps main thread (`query_source` `repl_main_thread` or `sdk`) and subagent (`agent_id`) requests and skips side requests.
-- `--settings` hooks run `fern hook --run <run>` in exec form and tag subagent `mcp__fern__milestones` calls through `updatedInput`.
+- `--settings` hooks run `heldout hook --run <run>` in exec form and tag subagent `mcp__heldout__milestones` calls through `updatedInput`.
 - Keep `--replay-user-messages` on workers. Only text echoes confirm delivery, and the result after the last echo closes input. Task notification rows and their empty results are neither.
 
 Codex:
 
 - Context windows come from `codex debug models`, read once at daemon start.
-- Sandboxed workers need `mcp_servers.fern.default_tools_approval_mode="approve"` to call MCP tools, and `-c sandbox_mode="workspace-write"` on resume.
+- Sandboxed workers need `mcp_servers.heldout.default_tools_approval_mode="approve"` to call MCP tools, and `-c sandbox_mode="workspace-write"` on resume.
 - Send worker prompts on stdin, on starts and resumes.
 - A sandbox blocks `.git` writes, so those workers commit with the `commit` tool.
 
 Antigravity:
 
-- Drivers and workers read the Fern MCP server from a temporary `--add-dir` root holding `.agents/mcp_config.json`, removed on exit.
+- Drivers and workers read the Heldout MCP server from a temporary `--add-dir` root holding `.agents/mcp_config.json`, removed on exit.
 - Keep every process on `--no-server`, and workers on `--output-format stream-json` and `--conversation`.
 - Claude models on `agy` take only `low`, `medium` and `high` effort.
 
@@ -83,13 +83,13 @@ Sign-in:
 
 - Bump the version in `cli/Cargo.toml`, `desktop/src-tauri/Cargo.toml`, `tauri.conf.json` and both lockfiles (a test compares them), add a `CHANGELOG.md` section and squash-merge one release PR to `main`.
 - Required before merging it: on a Mac with Apple silicon, download both disk images from the pull request's last run with `gh run download <run> --pattern 'desktop-darwin-*'` and pass each to `./scripts/check-mac-app`. CI cannot start the Apple silicon app. It publishes right after the merge, so this is the last point where the check can stop a release.
-- CI then tags `v<version>`, publishes four CLI tarballs (each only `bin/fern`), the Linux desktop archive, both Mac disk images and checksums, and updates `JayceBordelon/homebrew-fern`.
+- CI then tags `v<version>`, publishes four CLI tarballs (each only `bin/heldout`), the Linux desktop archive, both Mac disk images and checksums, and updates `JayceBordelon/homebrew-heldout`.
 - A releasing push to `main` runs every test first, others skip the tests of `cli/` and `desktop/`, except on Linux arm64. Merge only PRs whose `ci-ok` passed on an up-to-date base.
 - Try formula edits in a scratch tap, never the real one (on macOS with an older Xcode, inside the `homebrew/brew` container).
 
 ## Commits and pull requests
 
-- One topic per commit. Subject `fern: what changed`, short and plain.
+- One topic per commit. Subject `heldout: what changed`, short and plain.
 - No em dashes or semicolons in prose, comments or commit messages.
 - Small, self-documenting diffs, with no compatibility shims or fallbacks.
 - At most one link per markdown paragraph.

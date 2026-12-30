@@ -5,9 +5,9 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-export FERN_HOME="$tmp/home"
-unset FERN_MEMORY
-mkdir "$FERN_HOME"
+export HELDOUT_HOME="$tmp/home"
+unset HELDOUT_MEMORY
+mkdir "$HELDOUT_HOME"
 lint() {
   cargo fmt --all --check
   cargo clippy --locked --all-targets --all-features -- -D warnings

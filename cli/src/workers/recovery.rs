@@ -58,7 +58,7 @@ impl Daemon {
         // One broken inbox must not prevent other leads from connecting.
         for run in self.store.pending_runs().await? {
             if let Err(error) = self.recover_workers(&run).await {
-                eprintln!("fern: could not recover worker inboxes for {run}: {error}");
+                eprintln!("heldout: could not recover worker inboxes for {run}: {error}");
             }
         }
         if !self.store.tasks(None).await?.is_empty() {
@@ -106,7 +106,7 @@ impl Daemon {
                 .await
             {
                 Ok(ended) => interrupted.extend(ended),
-                Err(error) => eprintln!("fern: could not recover {id} of {run}: {error}"),
+                Err(error) => eprintln!("heldout: could not recover {id} of {run}: {error}"),
             }
         }
         // Children first, so each task still has its agent when it ends.
@@ -114,7 +114,7 @@ impl Daemon {
         for (w, why) in interrupted {
             self.session.interrupted(run, &w.id);
             if let Err(error) = self.end_waiting(&w, "interrupted", &why).await {
-                eprintln!("fern: could not end {} of {run}: {error}", w.id);
+                eprintln!("heldout: could not end {} of {run}: {error}", w.id);
             }
         }
         Ok(())
@@ -192,7 +192,7 @@ mod tests {
     #[tokio::test]
     async fn startup_reports_broken_inboxes_without_a_lead_or_the_changes_lock() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = crate::store::Store::open(&path).await?;
         let app = Daemon::new(store, HashMap::new(), None);
         for (run, id) in [("one", "w0"), ("one", "w1"), ("two", "w2")] {
@@ -231,7 +231,7 @@ mod tests {
     #[tokio::test]
     async fn a_long_run_is_restored_quickly() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = crate::store::Store::open(&dir.path().join("fern.db")).await?;
+        let store = crate::store::Store::open(&dir.path().join("heldout.db")).await?;
         let app = Daemon::new(store, HashMap::new(), None);
         let brief = "x".repeat(4_000);
         let tasks = (0..600).map(|n| Task {

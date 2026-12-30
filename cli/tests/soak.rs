@@ -45,14 +45,14 @@ case "$me:$1" in
     echo '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":20}}}}'
     exit ;;
 esac
-a=$FERN_AGENT
+a=$HELDOUT_AGENT
 [ "$a" ] || exit 2
 old=$(cat "$SOAK/pids/$a" 2>/dev/null)
 if [ "$old" ]; then
   case $(ps -o command= -p "$old") in *"$SOAK/bin/"*) log overlap "$a" "$old" $$ ;; esac
 fi
 echo $$ > "$SOAK/pids/$a"
-echo "$FERN_WORKER_TOKEN" > "$SOAK/tokens/$a.new"
+echo "$HELDOUT_WORKER_TOKEN" > "$SOAK/tokens/$a.new"
 mv "$SOAK/tokens/$a.new" "$SOAK/tokens/$a"
 log start "$a" $$
 
@@ -146,9 +146,9 @@ struct Relay {
 }
 
 impl Relay {
-    /// `fern mcp` is what an Orchestrator talks to.
+    /// `heldout mcp` is what an Orchestrator talks to.
     fn start(soak: &Soak) -> Self {
-        let mut command = tokio::process::Command::from(soak.fern(&["mcp", "--run", RUN]));
+        let mut command = tokio::process::Command::from(soak.heldout(&["mcp", "--run", RUN]));
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -335,18 +335,18 @@ impl Soak {
         soak
     }
 
-    fn fern(&self, args: &[&str]) -> Command {
+    fn heldout(&self, args: &[&str]) -> Command {
         let mut command = Command::new(
-            env::var_os("FERN_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_fern").into()),
+            env::var_os("HELDOUT_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_heldout").into()),
         );
         command
             .args(args)
             .env_clear()
             .env("PATH", self.home.join("bin"))
             .env("HOME", &self.home)
-            .env("FERN_HOME", &self.home)
-            .env("FERN_HTTP_PORT", self.ports[0].to_string())
-            .env("FERN_OTLP_PORT", self.ports[1].to_string())
+            .env("HELDOUT_HOME", &self.home)
+            .env("HELDOUT_HTTP_PORT", self.ports[0].to_string())
+            .env("HELDOUT_OTLP_PORT", self.ports[1].to_string())
             .env("TMPDIR", env::temp_dir())
             .env("SOAK", &self.home)
             .current_dir(self.home.join("project"));
@@ -398,7 +398,7 @@ impl Soak {
             .append(true)
             .open(self.home.join("daemon.log"))
             .unwrap();
-        let mut command = self.fern(&["daemon"]);
+        let mut command = self.heldout(&["daemon"]);
         let child = command.stdin(Stdio::null()).stdout(Stdio::null());
         *self.daemon.lock().unwrap() = Some(child.stderr(errors).spawn().unwrap());
         for _ in 0..1500 {
@@ -491,9 +491,9 @@ impl Soak {
             .client
             .post(format!("http://127.0.0.1:{}/mcp", self.ports[0]))
             .timeout(Duration::from_secs(30))
-            .header("x-fern-run", RUN)
-            .header("x-fern-agent", id)
-            .header("x-fern-token", secret.map_err(|e| e.to_string())?.trim())
+            .header("x-heldout-run", RUN)
+            .header("x-heldout-agent", id)
+            .header("x-heldout-token", secret.map_err(|e| e.to_string())?.trim())
             .json(&request(1, name, args));
         let reply = request.send().await.map_err(|e| e.to_string())?;
         result(reply.json().await.map_err(|e| e.to_string())?)
@@ -501,7 +501,7 @@ impl Soak {
 
     fn ledger(&self) -> Connection {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
-        let db = Connection::open_with_flags(self.home.join("fern.db"), flags).unwrap();
+        let db = Connection::open_with_flags(self.home.join("heldout.db"), flags).unwrap();
         db.busy_timeout(Duration::from_secs(20)).unwrap();
         db
     }
@@ -743,7 +743,7 @@ impl Soak {
         self.as_agent(to, "tell_worker", args).await
     }
 
-    /// Frees clients that hang or stand still. Nobody else would before Fern's own ten minutes.
+    /// Frees clients that hang or stand still. Nobody else would before Heldout's own ten minutes.
     async fn rescue(&self, seen: &mut HashSet<String>, continue_all: bool, rng: &mut StdRng) {
         for line in self.lines() {
             let [what, agent, pid] = &line[..] else {
@@ -767,7 +767,7 @@ impl Soak {
         }
     }
 
-    /// Something around Fern goes wrong.
+    /// Something around Heldout goes wrong.
     async fn fault(self: &Arc<Self>, rng: &mut StdRng, away: &AtomicBool, restarts: bool) {
         let client = |rng: &mut StdRng| {
             let pids: Vec<i32> = fs::read_dir(self.home.join("pids"))
@@ -784,7 +784,7 @@ impl Soak {
                 } else {
                     rng.gen_range(50..900)
                 };
-                let other = Connection::open(self.home.join("fern.db")).unwrap();
+                let other = Connection::open(self.home.join("heldout.db")).unwrap();
                 other.busy_timeout(Duration::from_millis(500)).unwrap();
                 if other.execute_batch("BEGIN IMMEDIATE").is_ok() {
                     sleep(Duration::from_millis(held)).await;
@@ -1177,7 +1177,7 @@ fn check(soak: &Soak, wrong: &mut Vec<String>) {
         let rows = stmt.query_map([], |r| r.get(0));
         rows.unwrap().map(Result::unwrap).collect()
     };
-    let run = soak.home.join("Fern/workspace/runs").join(RUN);
+    let run = soak.home.join("Heldout/workspace/runs").join(RUN);
     let unused: Vec<_> = fs::read_dir(run)
         .unwrap()
         .flatten()
@@ -1356,7 +1356,7 @@ async fn soak() {
     let events: u64 = db
         .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
         .unwrap();
-    let bytes = fs::metadata(soak.home.join("fern.db")).unwrap().len();
+    let bytes = fs::metadata(soak.home.join("heldout.db")).unwrap().len();
 
     let mut watch = std::mem::take(&mut *watch.lock().unwrap());
     watch.status_us.sort_unstable();

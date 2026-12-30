@@ -29,7 +29,7 @@ impl Quiet {
         json!({"type":"quiet","seconds":QUIET.as_secs()})
     }
 
-    /// Any row ends the silence, even one that Fern does not show.
+    /// Any row ends the silence, even one that Heldout does not show.
     pub(super) fn heard(&mut self) -> Option<Value> {
         self.heard = Instant::now();
         std::mem::take(&mut self.told).then(|| json!({"type":"quiet","seconds":0}))
@@ -221,7 +221,7 @@ impl Progress {
     }
 }
 
-/// Why Claude tries again, in Fern's words. The raw error can hold private text.
+/// Why Claude tries again, in Heldout's words. The raw error can hold private text.
 fn retry(row: &Value) -> String {
     let reason = match row["error"].as_str().unwrap_or_default() {
         "overloaded" => "Claude is overloaded.",

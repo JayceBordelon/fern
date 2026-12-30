@@ -11,7 +11,7 @@ scripts/tests/map.sh REPO COMMIT OUT_DIR
 | `rustup component add llvm-tools`, or `LLVM_BIN` | `llvm-cov` of the same LLVM as `rustc` |
 | cargo-nextest, python3 | Lists and runs the tests |
 | A short `TMPDIR`, such as `/tmp/x` | Paths of private sockets have a limit |
-| A throwaway `FERN_HOME` | Never touch the real one |
+| A throwaway `HELDOUT_HOME` | Never touch the real one |
 | About 8 GB and 10 minutes | A build with coverage. `JOBS=4` is the default |
 
 In `OUT_DIR`, `surfaces.md` lists what no test reaches, `modules.txt` holds the coverage and `overlap-*.txt` the tests that may repeat others. The numbers per test are in `cli-cov.json` and `desktop-cov.json`.
@@ -40,4 +40,4 @@ Coverage alone never proves that a test is not needed. Break what its name claim
 
 `python3 scripts/tests/lessons_test.py` tests `scripts/trials/lessons.py` with played agents. It needs no model and no build. CI does not run it.
 
-`python3 scripts/tests/rules_test.py` does the same for `scripts/trials/rules.py`. Its dry run goes through Fern and is skipped until `scripts/trials/rules.py build` has made the programs.
+`python3 scripts/tests/rules_test.py` does the same for `scripts/trials/rules.py`. Its dry run goes through Heldout and is skipped until `scripts/trials/rules.py build` has made the programs.

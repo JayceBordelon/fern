@@ -4,7 +4,7 @@
 //!
 //! See them with `cargo test memory::evaluation -- --nocapture`.
 use super::{
-    Note, apply_at, init,
+    Note, apply_at,
     recall::{Lexical, Match, Ranker},
     tests::{DAY, HERE, Names, OTHER, project},
 };
@@ -68,7 +68,7 @@ fn run(arm: &Arm<'_>) -> Result<Report> {
 
 fn replay(case: &Case, arm: &Arm<'_>) -> Result<(Vec<String>, Vec<String>)> {
     let mut conn = Connection::open_in_memory()?;
-    init(&conn)?;
+    conn.execute_batch(super::SCHEMA)?;
     let home = tempfile::tempdir()?;
     let mut names = Names::default();
     let mut now = 1_798_000_000_000;

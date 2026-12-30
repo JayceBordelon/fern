@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "fern-docs",
+      "name": "heldout-docs",
       "dependencies": {
         "@astrojs/starlight": "^0.37.7",
         "@base-ui/react": "1.10.0",

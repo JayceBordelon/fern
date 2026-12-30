@@ -7,20 +7,19 @@ use crate::{
     memory::Project,
 };
 
-/// Older versions ignore these tables, so they need no new schema version.
 pub(super) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS projects (
+CREATE TABLE projects (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     name        TEXT    NOT NULL,
     git_remote  TEXT    UNIQUE, -- normalized origin without a login, NULL outside Git
     created_ms  INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS project_folders (
+CREATE TABLE project_folders (
     workspace_id TEXT    PRIMARY KEY, -- local::workspace_id of the folder
     project_id   INTEGER NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
     added_ms     INTEGER NOT NULL
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS project_folders_project ON project_folders (project_id);
+CREATE INDEX project_folders_project ON project_folders (project_id);
 ";
 
 /// The folder of a project as it is on disk now.
@@ -97,7 +96,7 @@ pub(super) fn find(conn: &Connection, folder: &Folder) -> Result<Option<i64>> {
 pub(super) fn resolve(tx: &Transaction<'_>, folder: &Folder, now: i64) -> Result<i64> {
     let project = match find(tx, folder)? {
         Some(project) => {
-            // One from an earlier version has no name yet.
+            // The folder can have a new name.
             let sql = "UPDATE projects SET name = ?2 WHERE id = ?1";
             tx.execute(sql, params![project, folder.name])?;
             project
@@ -121,8 +120,8 @@ pub(super) fn create(tx: &Transaction<'_>, name: &str, now: i64) -> Result<i64> 
     Ok(tx.query_row(sql, params![name, now], |row| row.get(0))?)
 }
 
-/// Files a folder under a project. A worktree from an earlier version can have one of its own, which
-/// becomes part of this one.
+/// Files a folder under a project. One that had a project of its own, such as a worktree that
+/// Git did not know yet, becomes part of this one.
 pub(super) fn link(tx: &Transaction<'_>, id: &str, project: i64, now: i64) -> Result<()> {
     let sql = "SELECT project_id FROM project_folders WHERE workspace_id = ?1";
     let old: Option<i64> = tx.query_row(sql, [id], |row| row.get(0)).optional()?;

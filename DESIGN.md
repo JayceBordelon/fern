@@ -2,13 +2,9 @@
 
 Read this before changing anything drawn: the app, the website, the docs, the command line or the artwork.
 
-Heldout is the new name of Fern. The website, the docs and [the window of the app](desktop/README.md#the-page) have the look of Heldout. The command line and the artwork of the app keep the look of Fern.
+One dark surface like a terminal, divided by space and thin square lines. No gradients, glow or cards.
 
-## The look of Heldout
-
-One dark surface like a terminal, divided by space and thin square lines. No plants, gradients, glow or cards.
-
-### Theme
+## Theme
 
 - [The theme](desktop/app/src/tokens.css) gives every color, type size, space, corner and sign one name and says what each is for. Use its names, never a color of your own.
 - `site/tokens.css` is a copy of it for the website, the docs, their diagrams and the animation. A test compares the two.
@@ -18,7 +14,7 @@ One dark surface like a terminal, divided by space and thin square lines. No pla
 - In a diff, green and red are the ground of the lines that came and went, each beside its + or −.
 - In a contrast theme, every name leads to a color of the system.
 
-### Agents
+## Agents
 
 Agents stand in a tree, and so do the tasks in the diagrams. Each has a line with its sign, its name and the word for its state. The line below says what it runs right now.
 
@@ -36,52 +32,39 @@ Agents stand in a tree, and so do the tasks in the diagrams. Each has a line wit
 - A message is a small square that rides on the lines from the sender to the recipient.
 - With reduced motion nothing moves. Whatever plays by itself has a button to pause it.
 
-### Icons and logo
+## Icons and logo
 
 - Icons and signs come from the installed Phosphor package while a page is built. Never copy a drawing into the code.
-- [The logo](brand/README.md) is 18 px high in the window and 27 px on the website. The website takes its tab icon and link preview from the same folder.
+- [The logo](brand/README.md) is 18 px high in the window and 27 px on the website. The website takes its tab icon and link preview from the same folder, and the app its icon. The sign-in pages carry a copy, which a test compares.
 
-### Diagrams
+## Diagrams
 
 - The docs diagrams are text in `docs-site/src/diagrams/`, one version for wide pages and one for phones. [The generator](docs-site/src/diagrams/build.mjs) draws them in dark and light. It holds each alt text and names the pages that differ.
 - The How it works animation plays [one run](docs-site/src/architecture/flows.mjs) in the same tree.
 
-## The look of Fern
+## Command line
 
-### Color
-
-- Every color comes from [the palette](cli/assets/palette.json). Keep the order of its numeric paint IDs.
-- Eight crew colors tell agents apart. Always name the agent in text too.
-
-The crew colors pass these [contrast tests](cli/tests/contrast.rs):
-
-| At least | True color | 256 colors |
-|---|---|---|
-| Contrast with the background | 6 to 1 | 5.5 to 1 |
-| CIEDE2000 between agents | 13, and 20 among the first four | 13 |
-| CIEDE2000 from frond, sprout, buddy, ember and crozier | 14 | no rule |
-
-### Command line
-
+- Every color comes from [the palette](cli/assets/palette.json), in the names and the dark values of the app.
+- [A test](cli/tests/contrast.rs) holds each tone to its contrast with a dark terminal: 6 to 1, 3.5 to 1 for dim text and 2 to 1 for the track of a bar.
 - True color where the terminal supports it, else fixed 256-color entries.
 - `NO_COLOR` turns color off, and `FORCE_COLOR` turns it on for redirected output.
-- `FERN_TRUECOLOR` (`1` or `0`) overrides detection from `COLORTERM`, `TERM_PROGRAM` and `TERM`.
+- `HELDOUT_TRUECOLOR` (`1` or `0`) overrides detection from `COLORTERM`, `TERM_PROGRAM` and `TERM`.
 
-#### Plan usage bars
+### Plan usage bars
 
 The [renderer](cli/src/commands.rs) measures display cells, wide characters included, so percentages stay readable in narrow terminals.
 
-- `⠶` fills a cell, `⠖` half a cell, and `⠒` in moss is the track.
+- `⠶` fills a cell, `⠖` half a cell, and `⠒` in the track tone is the rest.
 - Any use shows a step. The last step stays open until 100%.
 
 | Used | Tone |
 |---|---|
-| Below 60% | frond |
+| Below 60% | accent |
 | 60% to 74% | secondary |
-| 75% to 89% | crozier |
-| 90% and up | ember |
+| 75% to 89% | warning |
+| 90% and up | failed |
 
-#### Glyphs
+### Glyphs
 
 Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing and braille itself, one cell each.
 
@@ -91,10 +74,5 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 | Low risk | `✓ ✗ ↑ ↓`, other one-cell Menlo glyphs | Marks only |
 | Banned | `⁂ ※ ⁘ ∴ ⁖ ⁙ ⋮ ⌇ ⟲ ⟳ ∿ ‿ ⁕ ⅄` | Apple Symbols only, spills into the next cell |
 | Banned | `꩜ ൭ ᘓ ꓷ ୧ ⸙ ⸝ ⸜ ⸸ ⸰` | In none of the fonts |
-| Banned | `☘` and any glyph with an emoji form | Width and color vary by terminal |
+| Banned | Any glyph with an emoji form | Width and color vary by terminal |
 | Banned | `█ ▀ ▄ ░ ■`, heavy rules | The old heavy block look |
-
-### Artwork
-
-- [The brand exporter](assets/src/build_brand.py) draws the logo from the palette.
-- The fern is the letter f of the name: a curl for the hook, a pair of leaves for the crossbar. Never set another f beside it.

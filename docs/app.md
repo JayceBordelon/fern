@@ -155,7 +155,7 @@ How changes are measured:
 - An agent with its own worktree is compared with its starting commit, including new commits and untracked files. Once its folder is removed, Heldout compares its branch.
 - Edits in a shared folder show under the Orchestrator.
 - The Orchestrator's changes start at your first message, so your own earlier edits and untracked files stay out.
-- Heldout keeps your uncommitted edits from that moment in `refs/fern/<run>` until `/restart`. If Git needs more than a second to record the starting point, your own changes can show too.
+- Heldout keeps your uncommitted edits from that moment in `refs/heldout/<run>` until `/restart`. If Git needs more than a second to record the starting point, your own changes can show too.
 
 ## Settings
 

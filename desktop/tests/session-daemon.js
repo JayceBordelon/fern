@@ -1,6 +1,6 @@
 // A scripted daemon for the page. It speaks the same requests and events as the real one, outlives
 // the window that shows it, and needs no process. The tests and the preview both run on it.
-const folder = "/work/you/orchid"
+const folder = "/work/you/atlas"
 const runs = Array.from("abcdef", c => "r"+c.repeat(32))
 const say = (id,text) => ({type:"item",item:{id,role:"assistant",text}})
 const tool = (id,text,more) => ({type:"item",item:{id,role:"activity",kind:"commandExecution",text,status:"completed",durationMs:840,...more}})
@@ -88,8 +88,8 @@ export class Daemon {
     this.crew("cancelled",{reason:"Interrupted by a restart"})
     this.paused = "Waiting for your next message"
   }
-  unreadable() { this.store({type:"note",text:"fern.db was damaged, so the daemon created a new one. The earlier conversation, tasks, memories and Event log are in /work/you/Library/Application Support/fern/fern.db.broken-1. Fern deletes that file after 30 days."}) }
-  foreign() { this.trouble = {message:"The daemon could not read the session stored in fern.db. It stays there, and a newer version of Fern may be able to read it. /restart opens an empty session. The old one then stays in fern.db for 30 more days.",offer:["restart"]} }
+  unreadable() { this.store({type:"note",text:"heldout.db was damaged, so the daemon created a new one. The earlier conversation, tasks, memories and Event log are in /work/you/Library/Application Support/heldout/heldout.db.broken-1. Heldout deletes that file after 30 days."}) }
+  foreign() { this.trouble = {message:"The daemon could not read the session stored in heldout.db. It stays there, and a newer version of Heldout may be able to read it. /restart opens an empty session. The old one then stays in heldout.db for 30 more days.",offer:["restart"]} }
   outside() { this.signedOut = true }
   finished() {
     this.past()
@@ -146,7 +146,7 @@ export class Daemon {
       ["k1","git status --short"," M src/region/resolver.ts\n?? notes.md\n",{code:0}],
       ["k2","npm test -- region","✖ keeps the order of webhooks (12 ms)\n  Expected 3 retries, saw 2.\n\n1 failing\n",{code:1}],
       ["k3","npm run dev","Listening on port 5173\n",{status:"stopped"}],
-      ["k4","seq 100000",Array.from({length:4000},(_,i) => 96001+i).join("\n")+"\n",{code:0,cut:564894,file:"/work/you/.local/state/fern/commands/raaaa/18.log"}],
+      ["k4","seq 100000",Array.from({length:4000},(_,i) => 96001+i).join("\n")+"\n",{code:0,cut:564894,file:"/work/you/.local/state/heldout/commands/raaaa/18.log"}],
       ["k5","docker compose logs -f","web-1  | ready\n",{status:"interrupted"}],
       ["k6","npm login","Create your account or sign in at:\nhttps://www.example.org/login?next=/cli/8f3a.\nPress ENTER to open in the browser...",null]
     ]) {
@@ -377,15 +377,6 @@ export class Daemon {
         this.store({type:"note",text:"Claude Code was stopped. The next message resumes its session in a new process. Agents keep running."})
         return {}
       case "restart": return this.restart(body)
-      case "adopt": {
-        const adopted = this.empty
-        if (adopted) {
-          const {run,workspace,driver,model,effort} = body
-          Object.assign(this,{run,workspace,driver,model,effort,empty:false})
-          this.store({type:"note",text:"This session continues your last chat from before the update."})
-        }
-        return {adopted}
-      }
       default: return {}
     }
   }

@@ -50,7 +50,7 @@ export function affects({ mode, request, agent, path }: Item, file: Pick<FileRow
 }
 
 function readTrail(run: string | null): Trail {
-  const known = run ? (saved.read("fern.viewer.v1." + run) as Partial<Trail> | null) : null
+  const known = run ? (saved.read("heldout.viewer.v1." + run) as Partial<Trail> | null) : null
   const entries = known?.entries, index = known?.index ?? -1
   if (!Array.isArray(entries) || entries.length > limit || !Number.isInteger(index) || !entries[index] ||
     !entries.every((item) => item?.request && modes.has(item.mode) && (item.path == null || typeof item.path === "string")))
@@ -127,7 +127,7 @@ export class Viewer {
   }
 
   private write() {
-    if (this.run) saved.write("fern.viewer.v1." + this.run, this.trail)
+    if (this.run) saved.write("heldout.viewer.v1." + this.run, this.trail)
   }
 
   // Keeps where the reader is.

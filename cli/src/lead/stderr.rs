@@ -170,14 +170,14 @@ mod tests {
 
     #[test]
     fn redaction_precedes_the_tail_cut_even_at_a_secret_boundary() {
-        let raw = format!("API_KEY=PRIVATE {}", "🌿".repeat(1022));
+        let raw = format!("API_KEY=PRIVATE {}", "🧭".repeat(1022));
         let message = Tail {
             bytes: raw.into_bytes(),
             partial: false,
         }
         .append("codex", "Failed");
         assert!(!message.contains("PRIVATE"));
-        assert!(message.ends_with('🌿'));
+        assert!(message.ends_with('🧭'));
         assert!(message.len() <= LIMIT + 7);
     }
 

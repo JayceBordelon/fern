@@ -3,7 +3,7 @@
 Only the Orchestrator's own launch reaches the real client. Every agent is played here, so a trial
 never starts real work, except with the play "real". Other plays are a word, or files to write and
 commit with what the agent then says. `starts` keeps what each agent was given: its arguments, its
-prompt, its tools and what they answer. lessons.py plays without Fern and without commits. rules.py
+prompt, its tools and what they answer. lessons.py plays without Heldout and without commits. rules.py
 keeps the real client closed in and can have the Orchestrator played too.
 """
 import json
@@ -23,7 +23,7 @@ FAILED = (
 )
 
 name, args = sys.argv[1], sys.argv[2:]
-home = Path(os.environ["FERN_HOME"])
+home = Path(os.environ["HELDOUT_HOME"])
 
 
 def say(row):
@@ -44,8 +44,8 @@ def app_server():
 
 
 def tools(calls=()):
-    """What Fern offers this agent, and what it says about the tasks and the models. Or what it says to `calls`."""
-    command = [os.environ["TRIAL_FERN"], "mcp", "--run", os.environ["FERN_RUN"], "--agent", os.environ["FERN_AGENT"]]
+    """What Heldout offers this agent, and what it says about the tasks and the models. Or what it says to `calls`."""
+    command = [os.environ["TRIAL_HELDOUT"], "mcp", "--run", os.environ["HELDOUT_RUN"], "--agent", os.environ["HELDOUT_AGENT"]]
     asks = [("initialize", {}), ("tools/list", {})]
     calls = calls or [("task_list", {}), ("routing_guide", {})]
     asks += [("tools/call", {"name": tool, "arguments": given}) for tool, given in calls]
@@ -65,7 +65,7 @@ def goes_on(task, args):
     if not last:
         return task, args
     before = [json.loads(line) for line in (home / "starts").read_text().splitlines()]
-    first = next(row[3] for row in before if row[0] == os.environ["FERN_AGENT"])
+    first = next(row[3] for row in before if row[0] == os.environ["HELDOUT_AGENT"])
     words = lambda text: text if name == "codex" else json.loads(text)["message"]["content"]
     report = json.loads((home / "plays").read_text())[0]["says"]
     text = f"{words(first)}\n\nYou did this and reported: {report}\n\n{words(task)}"
@@ -96,7 +96,7 @@ def closed(program, args, env, task=None):
         client.stdin.close()
 
     threading.Thread(target=forward, daemon=True).start()
-    who = os.environ.get("FERN_AGENT", "lead")
+    who = os.environ.get("HELDOUT_AGENT", "lead")
     with open(home / "heard" / f"{who}-{os.getpid()}.jsonl", "w") as heard:
         for line in client.stdout:
             if '"type":"stream_event"' not in line:
@@ -128,11 +128,11 @@ def real(task, args):
 
 def agent():
     task = sys.stdin.read() if name == "codex" else sys.stdin.readline()
-    offered = tools() if "TRIAL_FERN" in os.environ else []
+    offered = tools() if "TRIAL_HELDOUT" in os.environ else []
     with open(home / "starts", "a+") as starts:
         starts.seek(0)
         number = len(starts.readlines()) + 1
-        starts.write(json.dumps([os.environ["FERN_AGENT"], name, args, task, offered]) + "\n")
+        starts.write(json.dumps([os.environ["HELDOUT_AGENT"], name, args, task, offered]) + "\n")
     plays = json.loads((home / "plays").read_text())
     play = plays[min(number, len(plays)) - 1]
     if play == "real":
@@ -176,9 +176,9 @@ def agent():
 
 
 def played_lead():
-    """Calls for each message the Fern tools that `lead` lists for it."""
-    env = {**os.environ, "FERN_HOME": str(home / "proxy")}
-    command = [os.environ["TRIAL_FERN"], "mcp", "--run", os.environ["FERN_RUN"]]
+    """Calls for each message the Heldout tools that `lead` lists for it."""
+    env = {**os.environ, "HELDOUT_HOME": str(home / "proxy")}
+    command = [os.environ["TRIAL_HELDOUT"], "mcp", "--run", os.environ["HELDOUT_RUN"]]
     turns = iter(json.loads((home / "lead").read_text()))
     say({"type": "system", "subtype": "init", "session_id": str(uuid.uuid4())})
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as relay:
@@ -203,19 +203,19 @@ def played_lead():
 
 
 def orchestrator():
-    """The real client, with its own sign-in. Its Fern tools go through the proxy that records them."""
+    """The real client, with its own sign-in. Its Heldout tools go through the proxy that records them."""
     program = json.loads(os.environ["TRIAL_CLIENTS"])[name]
     env = {k: v for k, v in os.environ.items() if not k.startswith("TRIAL_")}
     env.update(
         HOME=os.environ["TRIAL_HOME"],
         PATH=os.environ["TRIAL_PATH"],
-        FERN_HOME=str(home / "proxy"),
+        HELDOUT_HOME=str(home / "proxy"),
     )
     extra = []
     if name == "claude":
         extra = ["--strict-mcp-config", "--no-session-persistence", "--disallowedTools", *NO_EDITS]
     if "TRIAL_SANDBOX" in os.environ:
-        # Fern declines what it cannot show in full, such as a command with a whole commit SHA. The sandbox is enough here.
+        # Heldout declines what it cannot show in full, such as a command with a whole commit SHA. The sandbox is enough here.
         closed(program, [*args, *extra, "--dangerously-skip-permissions"], env)
     os.execve(program, [program, *args, *extra], env)
 
@@ -223,7 +223,7 @@ def orchestrator():
 joined = " ".join(args)
 if args == ["--version"]:
     print(VERSIONS[name])
-elif "FERN_AGENT" in os.environ:
+elif "HELDOUT_AGENT" in os.environ:
     agent()
 elif name == "claude" and args[:1] == ["auth"]:
     say({"loggedIn": True})
@@ -233,9 +233,9 @@ elif name == "agy" and args[:1] == ["usage"]:
     print((home / "agy-quota").read_text())
 elif name == "codex" and args[:2] == ["debug", "models"]:
     say({"models": []})
-elif name == "codex" and args[:1] == ["app-server"] and "mcp_servers.fern" not in joined:
+elif name == "codex" and args[:1] == ["app-server"] and "mcp_servers.heldout" not in joined:
     app_server()
-elif "mcp_servers.fern" in joined or "--mcp-config" in args or "--add-dir" in args:
+elif "mcp_servers.heldout" in joined or "--mcp-config" in args or "--add-dir" in args:
     played_lead() if (home / "lead").exists() else orchestrator()
 else:
     sys.exit(f"no trial starts {name} {joined[:80]}")

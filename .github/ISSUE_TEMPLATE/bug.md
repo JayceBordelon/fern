@@ -8,4 +8,4 @@ What happened:
 
 What you expected:
 
-Fern version, OS, and client with its version (Claude Code, Codex or Antigravity):
+Heldout version, OS, and client with its version (Claude Code, Codex or Antigravity):

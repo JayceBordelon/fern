@@ -1,5 +1,5 @@
 //! Notes that every model shares, and suggestions drawn from the user's own corrections. The notes are
-//! files, see `memory/files.rs`. Settings, corrections and what follows from them are in `fern.db`.
+//! files, see `memory/files.rs`. Settings, corrections and what follows from them are in `heldout.db`.
 //!
 //! A note reaches a provider when the user picks it for a message, when a chat starts with words that fit
 //! it and the user was not asked, and when a model searches. Learning is off until the user turns it on,
@@ -14,7 +14,6 @@ use std::{collections::BTreeSet, fmt, path::Path};
 
 mod claims;
 mod files;
-pub(crate) mod moved;
 mod recall;
 mod suggest;
 
@@ -37,12 +36,11 @@ const PER_MESSAGE: usize = 5;
 const QUOTE_LENGTH: usize = 240;
 
 /// Which quotes support which note follows from what they say, so it is not stored.
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS memory_settings (profile_id TEXT PRIMARY KEY NOT NULL, recall INTEGER NOT NULL, learning INTEGER NOT NULL, saves INTEGER NOT NULL DEFAULT 1);
-CREATE TABLE IF NOT EXISTS memory_moved (note_id INTEGER PRIMARY KEY NOT NULL);
-CREATE TABLE IF NOT EXISTS memory_quotes (id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id TEXT NOT NULL, workspace_id TEXT NOT NULL, session TEXT NOT NULL, stage TEXT NOT NULL, text TEXT NOT NULL, at_ms INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS memory_quotes_scope ON memory_quotes (profile_id, workspace_id);
-CREATE TABLE IF NOT EXISTS memory_rejections (profile_id TEXT NOT NULL, workspace_id TEXT NOT NULL, claim TEXT NOT NULL, PRIMARY KEY (profile_id, workspace_id, claim));
+pub(crate) const SCHEMA: &str = "
+CREATE TABLE memory_settings (profile_id TEXT PRIMARY KEY NOT NULL, recall INTEGER NOT NULL, learning INTEGER NOT NULL, saves INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE memory_quotes (id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id TEXT NOT NULL, workspace_id TEXT NOT NULL, session TEXT NOT NULL, stage TEXT NOT NULL, text TEXT NOT NULL, at_ms INTEGER NOT NULL);
+CREATE INDEX memory_quotes_scope ON memory_quotes (profile_id, workspace_id);
+CREATE TABLE memory_rejections (profile_id TEXT NOT NULL, workspace_id TEXT NOT NULL, claim TEXT NOT NULL, PRIMARY KEY (profile_id, workspace_id, claim));
 ";
 
 const QUOTES_HERE: &str = "SELECT id, session, stage, text, at_ms FROM memory_quotes WHERE profile_id = ?1 AND workspace_id = ?2 ORDER BY at_ms, id";
@@ -87,17 +85,6 @@ impl fmt::Display for Refused {
     }
 }
 impl std::error::Error for Refused {}
-
-/// Creates the memory tables. Safe to repeat, and safe inside a migration's transaction.
-pub fn init(conn: &Connection) -> Result<()> {
-    conn.execute_batch(SCHEMA)?;
-    if !conn.column_exists(None, "memory_settings", "saves")? {
-        conn.execute_batch(
-            "ALTER TABLE memory_settings ADD COLUMN saves INTEGER NOT NULL DEFAULT 1",
-        )?;
-    }
-    Ok(())
-}
 
 /// Creates the folder of the notes with its README.
 pub(crate) fn folder(root: &Path) -> Result<()> {
@@ -689,7 +676,6 @@ impl Memory<'_> {
             clear("recall_daily")?;
         }
         let here = Some(self.project).filter(|_| !only.is_empty());
-        moved::forget(self.db, here)?;
         let (mut notes, mut kept) = (0, Vec::new());
         if let Some(folder) = &self.folder {
             let within = |home: Option<&str>| {

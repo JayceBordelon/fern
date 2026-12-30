@@ -39,7 +39,7 @@ ICON_UNIT, PREVIEW_UNIT, PREVIEW = 32, 12, (1200, 630)
 # The colors of the app, by their names in desktop/app/src/tokens.css.
 THEMES = {
     "dark": {"window": "#0a0a0a", "text": "#ededed", "accent": "#5cadff"},
-    "light": {"text": "#1a1a1a", "accent": "#1f4e96"},
+    "light": {"window": "#ffffff", "text": "#1a1a1a", "accent": "#1f4e96"},
 }
 
 
@@ -133,11 +133,12 @@ def files(letters, wide):
         both[theme] = two(parts, colors, 0, (HEIGHT - BOX) // 2) + shape(letters, colors["text"])
         made[f"mark-on-{theme}.svg"] = svg(BOX, BOX, two(parts, colors), 16)
         made[f"name-on-{theme}.svg"] = svg(ceil(wide), HEIGHT, both[theme], 4)
+        icon = "app-icon.png" if theme == "dark" else "app-icon-light.png"
+        made[icon] = png((IMAGE, IMAGE), shape(template(), colors["window"]), two(parts, colors), (BOX, BOX), ICON_UNIT)
         made[f"one-color-on-{theme}.svg"] = svg(BOX, BOX, shape(outline([*parts[0], *parts[1]]), colors["text"]), 16)
     edge = (TILE - SMALL) // 2
     tile = f'<rect width="{TILE}" height="{TILE}" rx="{CORNER}" fill="{dark["window"]}"/>'
     made["tab-icon.svg"] = svg(TILE, TILE, tile + two(mark(SMALL), dark, edge, edge))
-    made["app-icon.png"] = png((IMAGE, IMAGE), shape(template(), dark["window"]), two(parts, dark), (BOX, BOX), ICON_UNIT)
     ground = f'<rect width="100%" height="100%" fill="{dark["window"]}"/>'
     made["link-preview.png"] = png(PREVIEW, ground, both["dark"], (wide, HEIGHT), PREVIEW_UNIT)
     return made

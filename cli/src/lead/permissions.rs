@@ -117,23 +117,23 @@ fn loopback(before: &str, after: &str) -> bool {
 
 pub(super) fn decline_reason(message: &Value, duplicate: bool, run: &str) -> &'static str {
     if duplicate {
-        return "The client reused a pending request ID. Fern declined both requests to avoid answering the wrong one.";
+        return "The client reused a pending request ID. Heldout declined both requests to avoid answering the wrong one.";
     }
     let p = &message["params"];
     if message["method"] == COMMAND
         && let Some(command) = p["command"].as_str()
     {
         if command.len() > MAX_COMMAND {
-            return "Fern declined a command over 64 KiB. Split it into smaller steps or review it in Codex.";
+            return "Heldout declined a command over 64 KiB. Split it into smaller steps or review it in Codex.";
         }
         if command.split('\n').any(|line| line.len() > MAX_TEXT) {
-            return "Fern declined a command with a line over 4 KiB. Split it into smaller steps or review it in Codex.";
+            return "Heldout declined a command with a line over 4 KiB. Split it into smaller steps or review it in Codex.";
         }
         if display_text(command, true, Some(run)).is_none() {
-            return "Fern declined a command with potentially sensitive or hidden text. Review it in Codex.";
+            return "Heldout declined a command with potentially sensitive or hidden text. Review it in Codex.";
         }
     }
-    "Fern declined a permission request because it cannot show its full scope."
+    "Heldout declined a permission request because it cannot show its full scope."
 }
 
 fn only(v: &Value, keys: &str) -> Option<()> {
@@ -439,7 +439,7 @@ fn elicitation(p: &Value) -> Option<Value> {
             ) {
                 view["note"] = "Codex marks this as a conversation grant, so it may not ask again in this session.".into();
             } else if !meta["persist"].is_null() {
-                view["note"] = "Codex can also remember this choice. Fern leaves that out because it would cover later actions you have not seen.".into();
+                view["note"] = "Codex can also remember this choice. Heldout leaves that out because it would cover later actions you have not seen.".into();
             }
         }
         "url" => {
@@ -584,7 +584,7 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>, run: &str) -> O
                     .as_array()
                     .is_some_and(|all| all.iter().any(Value::is_object))
             {
-                view["note"] = "Codex can also save a lasting rule. Fern leaves that out because a rule can match more than this and Fern cannot undo it.".into();
+                view["note"] = "Codex can also save a lasting rule. Heldout leaves that out because a rule can match more than this and Heldout cannot undo it.".into();
             }
         }
         _ => return None,
@@ -710,7 +710,7 @@ pub(super) fn decide_choice(
             if view.is_some() {
                 json!({"decision":"approved"})
             } else {
-                json!({"decision":{"denied":{"rejection":"Declined by Fern"}}})
+                json!({"decision":{"denied":{"rejection":"Declined by Heldout"}}})
             }
         }
         _ => Value::Null,
@@ -800,7 +800,7 @@ mod tests {
             "한국어",
             "ملف עברית",
             "हिन्दी ไทย",
-            "🌿 👍🏽 🇩🇪 ❤",
+            "🧭 👍🏽 🇩🇪 ❤",
             "❤\u{fe0f}",
             "⚠\u{fe0f} fix ✔\u{fe0f}❤\u{fe0f}",
         ] {
@@ -855,7 +855,7 @@ mod tests {
         let other = RUN.replace("r6", "r7");
         let shown = [
             format!("cd /work/runs/{RUN}/w3 && git log -1"),
-            format!("git diff main...fern/{RUN}/w3"),
+            format!("git diff main...heldout/{RUN}/w3"),
             format!("cd /runs/{RUN}/w3 && curl -s http://localhost:4173/docs?page=2#top"),
             "open http://localhost".into(),
             "open http://localhost:3000".into(),

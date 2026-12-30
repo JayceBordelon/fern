@@ -51,16 +51,16 @@ impl Daemon {
     pub(crate) async fn watch_lead(self: &App, run: &str, cwd: &str, desktop: bool) {
         let path = std::path::Path::new(cwd);
         if let Err(error) = self.watch_files(run, "lead", path) {
-            eprintln!("fern: cannot watch Orchestrator files for {run}: {error}");
+            eprintln!("heldout: cannot watch Orchestrator files for {run}: {error}");
             let notice = messages::message(
                 run,
-                "fern",
+                "heldout",
                 "lead",
                 "note",
                 "File watching is unavailable for the Orchestrator. The file record may be incomplete.",
             );
             if let Err(error) = self.record(|_| Ok(vec![notice])).await {
-                eprintln!("fern: cannot record file watch notice: {error}");
+                eprintln!("heldout: cannot record file watch notice: {error}");
             }
         }
         if !desktop && let Ok(root) = path.canonicalize() {
@@ -146,7 +146,7 @@ impl Daemon {
                     self.stop.is_cancelled(),
                 )
             {
-                eprintln!("fern: could not clean up the run directory: {e}");
+                eprintln!("heldout: could not clean up the run directory: {e}");
             }
         }
     }
@@ -161,7 +161,7 @@ impl Daemon {
         let mut leads = self.relays.leads.lock().unwrap();
         ensure!(
             !self.workers.runs(pid)?,
-            "A worker or its shell cannot register as the Orchestrator. Use the worker's Fern tools."
+            "A worker or its shell cannot register as the Orchestrator. Use the worker's Heldout tools."
         );
         ensure!(
             !leads.contains_key(run),
@@ -197,10 +197,10 @@ impl Daemon {
     }
 
     pub(super) fn authorize(&self, headers: &mut HeaderMap) -> Result<Option<Arc<Connection>>> {
-        headers.remove("x-fern-desktop");
-        let run = header(headers, "x-fern-run").context("Missing run")?;
-        let secret = header(headers, "x-fern-token").context("Missing relay token")?;
-        if let Some(id) = header(headers, "x-fern-agent") {
+        headers.remove("x-heldout-desktop");
+        let run = header(headers, "x-heldout-run").context("Missing run")?;
+        let secret = header(headers, "x-heldout-token").context("Missing relay token")?;
+        if let Some(id) = header(headers, "x-heldout-agent") {
             ensure!(
                 self.workers.authenticated(run, id, secret),
                 "This worker's credentials are no longer valid."
@@ -213,7 +213,7 @@ impl Daemon {
                 .filter(|lead| lead.secret == secret)
                 .context("This Orchestrator relay is no longer registered for this run.")?;
             if lead.desktop {
-                headers.insert("x-fern-desktop", "1".parse().unwrap());
+                headers.insert("x-heldout-desktop", "1".parse().unwrap());
             }
             Ok(Some(
                 lead.connection

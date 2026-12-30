@@ -17,8 +17,8 @@ Heldout is a desktop app for Claude Code, Codex and Antigravity. You talk to one
 
 ## Documentation
 
-- [User guides](https://fern-agent.com/docs): the app, agents, settings and your data.
-- [How it works](https://fern-agent.com/docs/how-it-works/): an interactive diagram.
+- [User guides](https://heldout.app/docs): the app, agents, settings and your data.
+- [How it works](https://heldout.app/docs/how-it-works/): an interactive diagram.
 - [Contributing](CONTRIBUTING.md)
 - [Design](DESIGN.md)
 - [Privacy](docs/privacy.md)

@@ -307,7 +307,6 @@ export interface AgentRow {
   parent_id?: string | null
   task_id?: string
   role?: string
-  specialist?: string
   title?: string
   model?: string
   effort?: string
@@ -364,7 +363,7 @@ export interface TaskRow {
   effort?: string
   workspace?: string
   full_access?: boolean | null
-  // A folder that Fern kept for the task.
+  // A folder that Heldout kept for the task.
   folder?: string | null
   held?: boolean
   after?: string[]
@@ -647,13 +646,3 @@ export type SessionBody =
   | { op: "remove" | "again"; id: string }
   | { op: "viewing"; agent: string | null }
   | { op: "handoff"; request: number; client?: Harness | null; action: "approve" | "decline" | "stop" | "dismiss" }
-  | {
-      op: "adopt"
-      run: string
-      thread: string
-      workspace: string
-      driver: string
-      model?: string
-      effort?: string
-      read: { seq: number | null; gaps: number[]; answered: number[] }
-    }

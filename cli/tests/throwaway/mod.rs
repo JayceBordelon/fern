@@ -1,4 +1,4 @@
-//! A throwaway Fern for one test: the built program, a folder and two ports of its own.
+//! A throwaway Heldout for one test: the built program, a folder and two ports of its own.
 //! Only this file starts the program, so no test can reach the daemon of whoever runs it.
 use std::{
     env, fs,
@@ -7,7 +7,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-/// The ports of an installed Fern, and what a program without the variables would use.
+/// The ports of an installed Heldout, and what a program without the variables would use.
 const INSTALLED: [&str; 2] = ["4318", "4319"];
 
 pub struct Home {
@@ -18,7 +18,10 @@ pub struct Home {
 impl Home {
     pub fn new() -> Self {
         // The path of a private socket must stay short.
-        let dir = tempfile::Builder::new().prefix("fern-").tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("heldout-")
+            .tempdir()
+            .unwrap();
         let free = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
         let ports = free.map(|port| port.local_addr().unwrap().port());
         Self { dir, ports }
@@ -30,24 +33,24 @@ impl Home {
 
     pub fn command(&self, args: &[&str]) -> Command {
         // The unpacked release in `scripts/package`, or else what Cargo built.
-        let program = env::var_os("FERN_TEST_BIN");
-        let mut command = Command::new(program.unwrap_or(env!("CARGO_BIN_EXE_fern").into()));
+        let program = env::var_os("HELDOUT_TEST_BIN");
+        let mut command = Command::new(program.unwrap_or(env!("CARGO_BIN_EXE_heldout").into()));
         command
             .args(args)
             .env_clear()
             // No other program is on the path, so no real client is asked for its sign-in.
             .env("PATH", self.dir.path())
             .env("HOME", self.dir.path())
-            .env("FERN_HOME", self.dir.path())
-            .env("FERN_HTTP_PORT", self.ports[0].to_string())
-            .env("FERN_OTLP_PORT", self.ports[1].to_string())
+            .env("HELDOUT_HOME", self.dir.path())
+            .env("HELDOUT_HTTP_PORT", self.ports[0].to_string())
+            .env("HELDOUT_OTLP_PORT", self.ports[1].to_string())
             .env("TERM", "xterm-256color")
-            .env("FERN_TRUECOLOR", "1")
+            .env("HELDOUT_TRUECOLOR", "1")
             .current_dir(self.dir.path());
         command
     }
 
-    /// Why this command must not start: it would find the folder or the ports of an installed Fern.
+    /// Why this command must not start: it would find the folder or the ports of an installed Heldout.
     pub fn refusal(&self, command: &Command) -> Option<String> {
         let value = |name: &str| {
             let mut vars = command.get_envs();
@@ -58,13 +61,13 @@ impl Home {
         let port = |name| value(name).is_some_and(|port| !INSTALLED.contains(&port));
         let safe = [
             ("HOME", folder("HOME")),
-            ("FERN_HOME", folder("FERN_HOME")),
-            ("FERN_HTTP_PORT", port("FERN_HTTP_PORT")),
-            ("FERN_OTLP_PORT", port("FERN_OTLP_PORT")),
+            ("HELDOUT_HOME", folder("HELDOUT_HOME")),
+            ("HELDOUT_HTTP_PORT", port("HELDOUT_HTTP_PORT")),
+            ("HELDOUT_OTLP_PORT", port("HELDOUT_OTLP_PORT")),
         ];
         let (name, _) = safe.into_iter().find(|(_, safe)| !safe)?;
         Some(format!(
-            "{name} is {:?}, outside this test's own Fern",
+            "{name} is {:?}, outside this test's own Heldout",
             value(name)
         ))
     }
@@ -72,7 +75,7 @@ impl Home {
     pub fn spawn(&self, args: &[&str], [stdin, stdout, stderr]: [Stdio; 3]) -> Child {
         let mut command = self.command(args);
         if let Some(reason) = self.refusal(&command) {
-            panic!("fern {args:?} was not started: {reason}");
+            panic!("heldout {args:?} was not started: {reason}");
         }
         command.stdin(stdin).stdout(stdout).stderr(stderr);
         command.spawn().unwrap()

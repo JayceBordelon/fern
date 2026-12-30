@@ -50,7 +50,7 @@ async fn worker_compares_committed_staged_and_untracked_files_to_its_own_base() 
             "worktree",
             "add",
             "-b",
-            "fern/run/w2",
+            "heldout/run/w2",
             root.to_str().unwrap(),
             &base,
         ],
@@ -58,7 +58,7 @@ async fn worker_compares_committed_staged_and_untracked_files_to_its_own_base() 
     let tree = Checkout::new(&json!({"path":root,"base":base})).unwrap();
     fs::write(root.join("src/main.rs"), "fn start() {}\n").unwrap();
     git(&root, &["commit", "-am", "worker"]);
-    git(repo.path(), &["merge", "--ff-only", "fern/run/w2"]);
+    git(repo.path(), &["merge", "--ff-only", "heldout/run/w2"]);
     git(&root, &["rm", "old"]);
     fs::write(root.join("ignored"), "secret").unwrap();
     let name = "src/[notes] new.js";
@@ -129,7 +129,7 @@ async fn a_removed_worktree_shows_the_changes_on_its_branch() {
     let repo = repo();
     let root = repo.path().canonicalize().unwrap();
     let base = git(&root, &["rev-parse", "HEAD"]);
-    git(&root, &["switch", "-c", "fern/r/w1"]);
+    git(&root, &["switch", "-c", "heldout/r/w1"]);
     fs::write(root.join("src/main.rs"), "fn start() {}\n").unwrap();
     fs::write(root.join("new"), "fresh\n").unwrap();
     fs::write(root.join(".env"), "TOKEN=1\n").unwrap();
@@ -138,7 +138,7 @@ async fn a_removed_worktree_shows_the_changes_on_its_branch() {
     git(&root, &["commit", "-m", "worker"]);
     git(&root, &["switch", "main"]);
     let gone = root.join("w1");
-    let place = json!({"path":gone,"base":base,"branch":"fern/r/w1","repo":root.join(".git")});
+    let place = json!({"path":gone,"base":base,"branch":"heldout/r/w1","repo":root.join(".git")});
     let tree = Arc::new(Checkout::new(&place).unwrap());
     let row = || async { group(list(("w1".into(), Ok(tree.clone()))).await, &mut 100) };
     assert_eq!(
@@ -158,7 +158,7 @@ async fn a_removed_worktree_shows_the_changes_on_its_branch() {
     }
     assert_eq!(tree.preview(".env", Side::Diff).await, Err("Private file."));
 
-    git(&root, &["branch", "-D", "fern/r/w1"]);
+    git(&root, &["branch", "-D", "heldout/r/w1"]);
     let lost = json!({"author":"w1","removed":true,"notice":"Worktree and branch removed."});
     assert_eq!(row().await, lost);
 }

@@ -5,7 +5,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::LazyLock};
 
-pub(super) const FERN: &str = "mcp__fern__";
+pub(super) const HELDOUT: &str = "mcp__heldout__";
 const HIDDEN: &str = "[hidden]";
 const MAX_TEXT: usize = 4096;
 const MAX_ROWS: usize = 16;
@@ -512,8 +512,8 @@ pub(super) fn workers(rows: &Value) -> Option<String> {
     (!names.is_empty()).then(|| clip(&names.join(", "), 96))
 }
 
-/// Fern answers in JSON text. Take the worker, its model and its status.
-pub(super) fn fern_reply(content: &Value) -> Value {
+/// Heldout answers in JSON text. Take the worker, its model and its status.
+pub(super) fn heldout_reply(content: &Value) -> Value {
     let text = content.as_str().or_else(|| content[0]["text"].as_str());
     let reply: Value = serde_json::from_str(text.unwrap_or_default()).unwrap_or_default();
     let report = match reply["tasks"].as_array() {
@@ -564,7 +564,7 @@ pub(super) fn sources(value: &Value) -> Value {
     json!({"report":report,"sources":found})
 }
 
-/// Why a call failed, in Fern's words. A provider's own message can repeat inputs,
+/// Why a call failed, in Heldout's words. A provider's own message can repeat inputs,
 /// file contents and credentials.
 pub(super) fn failure(message: &str) -> Value {
     // A status, the reason to show, then the words that point to it.
@@ -775,8 +775,8 @@ pub(super) fn codex(item: &Value, mut view: Value) -> Value {
             let tool = item["tool"].as_str().unwrap_or_default();
             let mut fields = arguments(&format!("mcp__{server}__{tool}"), &item["arguments"]);
             merge(&mut fields, sources(&item["result"]["structuredContent"]));
-            if server == "fern" {
-                merge(&mut fields, fern_reply(&item["result"]["content"]));
+            if server == "heldout" {
+                merge(&mut fields, heldout_reply(&item["result"]["content"]));
             }
             if let Some(message) = item["error"]["message"].as_str() {
                 merge(&mut fields, failure(message));
@@ -1114,7 +1114,7 @@ mod tests {
         let reply =
             r#"{"worker":"w3","model":"claude-sonnet-5-5","status":"working","reason":"PRIVATE"}"#;
         let worker = codex_fields(
-            json!({"type":"mcpToolCall","server":"fern","tool":"worker_start",
+            json!({"type":"mcpToolCall","server":"heldout","tool":"worker_start",
             "arguments":{"task":"review","title":"Check links","prompt":"Check every link"},
             "result":{"content":[{"type":"text","text":reply}]}}),
         );

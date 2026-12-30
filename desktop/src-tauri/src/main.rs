@@ -6,8 +6,6 @@ mod dock;
 mod history;
 mod live;
 mod paths;
-#[cfg(feature = "preview-ledger")]
-mod prices;
 mod session;
 mod settings;
 mod translated;
@@ -75,47 +73,47 @@ fn only_the_app_and_its_own_previews_can_load() {
 }
 
 fn configure() -> Result<(), String> {
-    fern::configure_ports().map_err(|e| e.to_string())?;
+    heldout::configure_ports().map_err(|e| e.to_string())?;
     // The engine and its children can have different working directories.
-    for name in ["FERN_HOME", "FERN_MEMORY"] {
+    for name in ["HELDOUT_HOME", "HELDOUT_MEMORY"] {
         if std::env::var_os(name).is_some_and(|dir| !std::path::Path::new(&dir).is_absolute()) {
             return Err(format!("Set {name} to an absolute folder path."));
         }
     }
-    if std::env::var_os("FERN_HOME").is_some() {
+    if std::env::var_os("HELDOUT_HOME").is_some() {
         // sockaddr_un needs a trailing NUL. Count the encoded bytes, including the socket name.
         let limit = std::mem::size_of::<libc::sockaddr_un>()
             - std::mem::offset_of!(libc::sockaddr_un, sun_path)
             - 1;
-        let state = fern::state_dir();
+        let state = heldout::state_dir();
         if state.join("ipc/desktop.sock").as_os_str().len() > limit {
             return Err(format!(
-                "Choose a shorter FERN_HOME. The full path to ipc/desktop.sock must fit in {limit} bytes."
+                "Choose a shorter HELDOUT_HOME. The full path to ipc/desktop.sock must fit in {limit} bytes."
             ));
         }
         std::fs::create_dir_all(state)
-            .map_err(|e| format!("Could not open the FERN_HOME folder. {e}"))?;
+            .map_err(|e| format!("Could not open the HELDOUT_HOME folder. {e}"))?;
     }
     Ok(())
 }
 
 fn main() {
-    let claim = || window::claim(&fern::state_dir(), chat::asked_workspace().as_deref());
+    let claim = || window::claim(&heldout::state_dir(), chat::asked_workspace().as_deref());
     let only = match configure().and_then(|()| claim()) {
         Ok(Some(only)) => only,
         Ok(None) => return,
         Err(message) => {
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
-                .set_title("Fern could not start")
+                .set_title("Heldout could not start")
                 .set_description(message)
                 .show();
             return;
         }
     };
     let mut context = tauri::generate_context!();
-    context.package_info_mut().version = fern::VERSION.parse().expect("release version");
-    context.config_mut().version = Some(fern::VERSION.into());
+    context.package_info_mut().version = heldout::VERSION.parse().expect("release version");
+    context.config_mut().version = Some(heldout::VERSION.into());
     let app = tauri::Builder::default()
         .manage(Live::new())
         .manage(chat::Chat::default())
@@ -183,7 +181,7 @@ fn main() {
             Ok(())
         })
         .build(context)
-        .expect("failed to build Fern");
+        .expect("failed to build Heldout");
     app.run(|_app, _event| {
         #[cfg(target_os = "macos")]
         dock::on_event(_app, _event);
@@ -193,13 +191,13 @@ fn main() {
 #[test]
 fn isolated_startup() {
     // Ports are set once per process. Keep the test runner's environment intact.
-    if let Ok(expected) = std::env::var("TEST_FERN_STARTUP") {
+    if let Ok(expected) = std::env::var("TEST_HELDOUT_STARTUP") {
         let result = configure();
         if expected.is_empty() {
             result.unwrap();
-            assert_eq!(fern::daemon_url(), "http://127.0.0.1:58123");
-            assert_eq!(fern::state_dir(), std::env::temp_dir());
-            assert_eq!(fern::config_dir(), fern::state_dir());
+            assert_eq!(heldout::daemon_url(), "http://127.0.0.1:58123");
+            assert_eq!(heldout::state_dir(), std::env::temp_dir());
+            assert_eq!(heldout::config_dir(), heldout::state_dir());
         } else {
             assert!(result.unwrap_err().contains(&expected));
         }
@@ -210,19 +208,19 @@ fn isolated_startup() {
     let exe = std::env::current_exe().unwrap();
     for (dir, http, otlp, error) in [
         (home.as_path(), "58123", "58124", ""),
-        (&home, "0", "58124", "FERN_HTTP_PORT"),
-        (&home, "58123", "bad", "FERN_OTLP_PORT"),
+        (&home, "0", "58124", "HELDOUT_HTTP_PORT"),
+        (&home, "58123", "bad", "HELDOUT_OTLP_PORT"),
         (&home, "58123", "58123", "must differ"),
         (&long, "58123", "58124", "bytes"),
-        (&exe, "58123", "58124", "FERN_HOME"),
-        (std::path::Path::new(""), "58123", "58124", "FERN_HOME"),
+        (&exe, "58123", "58124", "HELDOUT_HOME"),
+        (std::path::Path::new(""), "58123", "58124", "HELDOUT_HOME"),
     ] {
         let child = std::process::Command::new(&exe)
             .args(["--exact", "isolated_startup"])
-            .env("TEST_FERN_STARTUP", error)
-            .env("FERN_HOME", dir)
-            .env("FERN_HTTP_PORT", http)
-            .env("FERN_OTLP_PORT", otlp)
+            .env("TEST_HELDOUT_STARTUP", error)
+            .env("HELDOUT_HOME", dir)
+            .env("HELDOUT_HTTP_PORT", http)
+            .env("HELDOUT_OTLP_PORT", otlp)
             .output()
             .unwrap();
         assert!(

@@ -55,7 +55,7 @@ fn isolated_attempts() {
         .env_clear()
         .env("PATH", home.path())
         .env("HOME", home.path())
-        .env("FERN_HOME", home.path())
+        .env("HELDOUT_HOME", home.path())
         // The subprocess makes temporary directories where this process does.
         .env("TMPDIR", env::temp_dir())
         .output()
@@ -77,8 +77,8 @@ async fn tool(base: &Lead<'_>, name: &str, args: Value) -> Value {
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
     let response = crate::client()
         .post(format!("{}/mcp", base.0))
-        .header("x-fern-token", base.1)
-        .header("x-fern-run", "r1")
+        .header("x-heldout-token", base.1)
+        .header("x-heldout-run", "r1")
         .json(&request);
     let reply: Value = response.send().await.unwrap().json().await.unwrap();
     assert_ne!(reply["result"]["isError"], true, "{reply}");
@@ -121,7 +121,7 @@ fn given(file: &str) -> String {
 #[tokio::test]
 #[ignore = "isolated_attempts starts it"]
 async fn attempts() {
-    assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
+    assert_eq!(env::var_os("PATH"), env::var_os("HELDOUT_HOME"));
     timeout(Duration::from_secs(30), async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -161,13 +161,13 @@ async fn attempts() {
             json!({"worker":edit,"kind":"incomplete","blame":"worker","explanation":CANARY});
         tool(&lead, "report_failure", report).await;
 
-        // Full access lifts the policy. This one answers but never leaves, so Fern ends it and
+        // Full access lifts the policy. This one answers but never leaves, so Heldout ends it and
         // keeps the answer.
         let full = start(&lead, "full", "overstay", true).await;
         assert_eq!(settled(&lead, &full).await, finished);
         assert!(given("args").contains("--dangerously-skip-permissions\n"));
 
-        // A failure, the retry the driver stops, and a worker still running when the user stops Fern.
+        // A failure, the retry the driver stops, and a worker still running when the user stops Heldout.
         let failing = start(&lead, "fix", "reject", false).await;
         assert_eq!(
             settled(&lead, &failing).await,
@@ -186,7 +186,8 @@ async fn attempts() {
         start(&lead, "wait", "linger", false).await;
         let stop = crate::client()
             .post(format!("{base}/stop"))
-            .header("x-fern-stop", "1");
+            .header("x-heldout-stop", "1")
+            .header("x-heldout-home", crate::transport::home());
         assert_eq!(stop.send().await.unwrap().status(), 204);
         until("the ledger line for the user's stop", || {
             SAVED.lock().unwrap().last().unwrap()["source"] == "user"

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use fern::{
+use heldout::{
     VERSION, account, args::Args, commands, daemon, ensure_daemon, harness, println, transport,
 };
 use serde_json::json;
@@ -23,14 +23,14 @@ fn desktop_command(
     workspace: &Path,
     solo: bool,
     bin: Option<OsString>,
-    fern: Option<&Path>,
+    heldout: Option<&Path>,
 ) -> Command {
-    const APP: &str = "fern-desktop";
+    const APP: &str = "heldout-desktop";
     let program = bin
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            let sibling = fern?.with_file_name(APP);
+            let sibling = heldout?.with_file_name(APP);
             let meta = sibling.metadata().ok()?;
             (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(sibling)
         })
@@ -52,12 +52,12 @@ fn launch_desktop(workspace: &Path, solo: bool) -> Result<()> {
     let mut command = desktop_command(
         workspace,
         solo,
-        env::var_os("FERN_DESKTOP_BIN"),
+        env::var_os("HELDOUT_DESKTOP_BIN"),
         env::current_exe().ok().as_deref(),
     );
     if let Err(err) = command.spawn() {
         bail!(
-            "could not open {}: {err}. Set FERN_DESKTOP_BIN to the app executable.",
+            "could not open {}: {err}. Set HELDOUT_DESKTOP_BIN to the app executable.",
             command.as_std().get_program().to_string_lossy()
         );
     }
@@ -73,7 +73,7 @@ async fn start(args: &Args) -> Result<i32> {
     if fresh {
         commands::harness_logins().await?
     }
-    let pref = account::load_pref(true).await?;
+    let pref = account::load_pref().await?;
     let default = pref.as_ref().and_then(|p| {
         Some((
             p["harness"].as_str()?.to_owned(),
@@ -89,7 +89,7 @@ async fn start(args: &Args) -> Result<i32> {
     } else {
         ensure!(
             tty,
-            "no default set. Run fern in a terminal or fern pref <harness> <model>."
+            "no default set. Run heldout in a terminal or heldout pref <harness> <model>."
         );
         let Some(choice) = picker.pick_default().await? else {
             return Ok(0);
@@ -154,18 +154,18 @@ async fn start(args: &Args) -> Result<i32> {
         .await?
     };
     ensure_daemon().await?;
-    if let Ok(workspace) =
-        env::current_dir().and_then(|dir| fern::local::workspace_id(&dir).map_err(io::Error::other))
+    if let Ok(workspace) = env::current_dir()
+        .and_then(|dir| heldout::local::workspace_id(&dir).map_err(io::Error::other))
     {
         let data = json!({"op":"append","workspace_id":workspace,"profile_id":"local",
             "event_id":uuid::Uuid::new_v4().to_string(),"source":"cli","kind":"session.opened",
             "run_id":run,"agent_id":"driver","harness":driver,"model":model});
-        if fern::local::request("ledger", data).await.is_err() {
-            eprintln!("fern: Local session history is unavailable.");
+        if heldout::local::request("ledger", data).await.is_err() {
+            eprintln!("heldout: Local session history is unavailable.");
         }
     }
     eprintln!(
-        "fern: {} · {} · run {run}",
+        "heldout: {} · {} · run {run}",
         commands::driver_name(&driver),
         commands::model_name(&model)
     );
@@ -194,7 +194,7 @@ async fn start(args: &Args) -> Result<i32> {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)))
 }
 async fn run() -> Result<i32> {
-    fern::configure_ports()?;
+    heldout::configure_ports()?;
     let args = Args::parse(env::args().skip(1))?;
     let command = args.positional.first().map(String::as_str);
     if args.has("help") || command == Some("help") {
@@ -215,12 +215,15 @@ async fn run() -> Result<i32> {
         Some("desktop") => launch_desktop(&env::current_dir()?, args.has("no-orchestrator"))?,
         Some("config") => match &args.positional[1..] {
             [set, key, value] if set == "set" && key == "workspace" => {
-                println!("{}", fern::workspace::set_root(Path::new(value))?.display());
+                println!(
+                    "{}",
+                    heldout::workspace::set_root(Path::new(value))?.display()
+                );
             }
             [get, key] if get == "get" && key == "workspace" => {
-                println!("{}", fern::workspace::root()?.display());
+                println!("{}", heldout::workspace::root()?.display());
             }
-            _ => bail!("Use fern config set workspace <path> or fern config get workspace."),
+            _ => bail!("Use heldout config set workspace <path> or heldout config get workspace."),
         },
         Some("pref") => {
             commands::pref(
@@ -233,12 +236,12 @@ async fn run() -> Result<i32> {
         Some("files") => {
             let run = args
                 .get("run")
-                .context("Use fern files --run <run> [--agent <id>] [--after <seq>]")?;
+                .context("Use heldout files --run <run> [--agent <id>] [--after <seq>]")?;
             let mut after = args.get("after").unwrap_or("0").parse::<i64>()?;
             ensure!(after >= 0, "Choose a nonnegative sequence.");
             ensure_daemon().await?;
             loop {
-                let page = fern::local::request(
+                let page = heldout::local::request(
                     "files",
                     json!({"run":run,"agent":args.get("agent"),"after":after}),
                 )
@@ -254,10 +257,10 @@ async fn run() -> Result<i32> {
             }
         }
         Some("tasks") => {
-            let run = args.get("run").context("Use fern tasks --run <run>")?;
+            let run = args.get("run").context("Use heldout tasks --run <run>")?;
             ensure_daemon().await?;
-            let agent = std::env::var_os("FERN_AGENT").is_some();
-            let rows = fern::local::request("tasks", json!({"run":run,"agent":agent})).await?;
+            let agent = std::env::var_os("HELDOUT_AGENT").is_some();
+            let rows = heldout::local::request("tasks", json!({"run":run,"agent":agent})).await?;
             for row in rows.as_array().context("Invalid task list")? {
                 println!("{row}");
             }
@@ -265,7 +268,7 @@ async fn run() -> Result<i32> {
         Some(name @ ("status" | "stop" | "logout"))
             if args.positional.len() > 1 || !args.flags.is_empty() || !args.rest.is_empty() =>
         {
-            bail!("Use fern {name}.")
+            bail!("Use heldout {name}.")
         }
         Some("status") => commands::status().await?,
         Some("failures") => commands::failures().await?,
@@ -273,10 +276,12 @@ async fn run() -> Result<i32> {
             let workspace = if args.positional.get(2).is_some_and(|v| v == "all") {
                 None
             } else {
-                Some(fern::local::workspace_id(&env::current_dir()?)?)
+                Some(heldout::local::workspace_id(&env::current_dir()?)?)
             };
-            let totals =
-                fern::impact::inspect(&fern::state_dir().join("fern.db"), workspace.as_deref())?;
+            let totals = heldout::impact::inspect(
+                &heldout::state_dir().join("heldout.db"),
+                workspace.as_deref(),
+            )?;
             println!("{}", serde_json::to_string_pretty(&totals)?);
         }
         Some("history" | "memory") => {
@@ -295,9 +300,9 @@ async fn run() -> Result<i32> {
                     (area, op),
                     ("ledger", "search" | "export") | ("memory", "list" | "recall")
                 ),
-                "Use fern history [search|export] or fern memory [list|recall]."
+                "Use heldout history [search|export] or heldout memory [list|recall]."
             );
-            let workspace = fern::local::workspace_id(&env::current_dir()?)?;
+            let workspace = heldout::local::workspace_id(&env::current_dir()?)?;
             ensure_daemon().await?;
             let mut request = json!({"op":op,"profile_id":"local","workspace_id":workspace});
             if op != "list" {
@@ -316,7 +321,7 @@ async fn run() -> Result<i32> {
                 request["after"] = args.get("after").unwrap_or("0").parse::<u64>()?.into();
             }
             loop {
-                let data = fern::local::request(area, request.clone()).await?;
+                let data = heldout::local::request(area, request.clone()).await?;
                 if op != "export" {
                     println!("{}", serde_json::to_string_pretty(&data)?);
                     break;
@@ -342,7 +347,7 @@ async fn run() -> Result<i32> {
         Some("daemon") => match &args.positional[1..] {
             [] => daemon::run().await?,
             [s] if s == "stop" => transport::stop().await?,
-            _ => bail!("fern daemon [stop]"),
+            _ => bail!("heldout daemon [stop]"),
         },
         Some("models") => match &args.positional[1..] {
             [s] if s == "check" && args.flags.is_empty() && args.rest.is_empty() => {
@@ -361,25 +366,25 @@ async fn run() -> Result<i32> {
         Some("logout") => println!(
             "{}",
             match account::logout().await? {
-                true => "Signed out. Run fern login to sign in again.",
+                true => "Signed out. Run heldout login to sign in again.",
                 false => "Not signed in.",
             }
         ),
         Some("hook") => {
-            let run = args.get("run").context("fern hook --run <run>")?;
+            let run = args.get("run").context("heldout hook --run <run>")?;
             transport::hook(run, args.get("agent")).await?
         }
         Some("statusline") => transport::statusline().await?,
         Some("mcp") => {
             transport::relay(
-                args.get("run").context("fern mcp --run <run>")?,
+                args.get("run").context("heldout mcp --run <run>")?,
                 args.get("agent"),
                 args.get("worker-cwd"),
                 args.has("claude-channel"),
             )
             .await?
         }
-        Some(s) => bail!("no command {s}. Run fern help."),
+        Some(s) => bail!("no command {s}. Run heldout help."),
     }
     Ok(0)
 }
@@ -397,8 +402,8 @@ fn exit_code(result: Result<i32>) -> std::process::ExitCode {
             // Nobody may read the errors either.
             let _ = writeln!(
                 io::stderr(),
-                "fern: {}",
-                message.strip_prefix("fern: ").unwrap_or(&message)
+                "heldout: {}",
+                message.strip_prefix("heldout: ").unwrap_or(&message)
             );
             std::process::ExitCode::FAILURE
         }
@@ -438,11 +443,11 @@ mod tests {
     fn desktop_prefers_override_then_executable_sibling_then_path() {
         use std::fs;
         let dir = tempfile::tempdir().unwrap();
-        let fern = dir.path().join("fern");
-        let sibling = dir.path().join("fern-desktop");
-        let command = |bin| desktop_command(dir.path(), false, bin, Some(&fern));
+        let heldout = dir.path().join("heldout");
+        let sibling = dir.path().join("heldout-desktop");
+        let command = |bin| desktop_command(dir.path(), false, bin, Some(&heldout));
         fs::write(&sibling, "").unwrap();
-        assert_eq!(command(None).as_std().get_program(), "fern-desktop");
+        assert_eq!(command(None).as_std().get_program(), "heldout-desktop");
         fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(command(None).as_std().get_program(), sibling.as_os_str());
         let custom = command(Some("/my build/desktop".into()));
@@ -450,7 +455,7 @@ mod tests {
     }
     #[test]
     fn unknown_flags_fail_before_consuming_a_command() {
-        for flag in ["--widget", "--no-garden", "-x"] {
+        for flag in ["--widget", "--no-chat", "-x"] {
             let error = Args::parse([flag, "desktop"].map(str::to_owned))
                 .err()
                 .unwrap();
@@ -466,7 +471,7 @@ mod tests {
         let words = HELP.split(|c: char| c != '-' && !c.is_ascii_alphanumeric());
         for flag in words.filter(|word| word.len() > 2 && word.starts_with("--")) {
             let known = Args::parse(["mcp", flag, "value"].map(str::to_owned));
-            assert!(known.is_ok(), "fern --help offers {flag}");
+            assert!(known.is_ok(), "heldout --help offers {flag}");
         }
     }
     #[test]

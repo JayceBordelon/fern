@@ -23,10 +23,10 @@ fn standalone_commands() {
     };
     assert_eq!(cli(&["--version"], true).trim(), env!("CARGO_PKG_VERSION"));
     let help = cli(&["help"], true);
-    assert!(help.contains("fern models check") && help.contains("--no-orchestrator"));
+    assert!(help.contains("heldout models check") && help.contains("--no-orchestrator"));
     assert!(!help.contains("--full"));
     let usage = cli(&["models", "check", "--help"], true);
-    assert!(usage.starts_with("Usage: fern models check\n"));
+    assert!(usage.starts_with("Usage: heldout models check\n"));
     assert!(usage.contains("catalog") && usage.contains("partial results"));
     assert_eq!(cli(&["models", "-h"], true), usage);
     for args in [
@@ -34,14 +34,14 @@ fn standalone_commands() {
         &["models", "list"],
         &["models", "check", "extra"],
     ] {
-        assert_eq!(cli(args, false), format!("fern: {usage}"));
+        assert_eq!(cli(args, false), format!("heldout: {usage}"));
     }
     assert!(cli(&["removed"], false).contains("no command"));
     cli(&["pref", "codex", "gpt-6.3-astra"], true);
     assert!(cli(&["pref"], true).contains("gpt-6.3-astra"));
     cli(&["pref", "--clear"], true);
     cli(&["pref", "agy", "gemini-4-argon"], false);
-    let input = json!({"tool_name":"mcp__fern__milestones","agent_id":"w1","tool_input":{"done":2,"total":4}});
+    let input = json!({"tool_name":"mcp__heldout__milestones","agent_id":"w1","tool_input":{"done":2,"total":4}});
     let (code, output, _) = home.run(&["hook", "--run", "r1"], &input.to_string());
     assert_eq!(code, Some(0));
     let reply: Value = serde_json::from_str(&output).unwrap();
@@ -49,7 +49,7 @@ fn standalone_commands() {
         reply["hookSpecificOutput"]["updatedInput"],
         json!({"agent":"w1","done":2,"total":4})
     );
-    assert!(!home.path("fern.db").exists());
+    assert!(!home.path("heldout.db").exists());
 }
 
 struct Terminal {

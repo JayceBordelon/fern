@@ -374,7 +374,7 @@ impl Decoder {
             next["status"] = "inProgress".into();
         }
         // Workers report a model of their own.
-        if !matches!(name, "Agent" | "Task") && !name.starts_with(activity::FERN) {
+        if !matches!(name, "Agent" | "Task") && !name.starts_with(activity::HELDOUT) {
             activity::merge(&mut next, json!({"model":model}));
         }
         // The first stream block often precedes the arguments.
@@ -403,14 +403,14 @@ impl Decoder {
         let content = &block["content"];
         let text = content.as_str().or_else(|| content[0]["text"].as_str());
         let code = content["error_code"].as_str();
-        let fern = tool.item["text"]
+        let heldout = tool.item["text"]
             .as_str()
-            .is_some_and(|name| name.starts_with(activity::FERN));
+            .is_some_and(|name| name.starts_with(activity::HELDOUT));
         if code.is_some() || block["is_error"] == true {
             let message = code.or(text).unwrap_or_default();
             activity::merge(&mut tool.item, activity::failure(message));
-        } else if fern {
-            activity::merge(&mut tool.item, activity::fern_reply(content));
+        } else if heldout {
+            activity::merge(&mut tool.item, activity::heldout_reply(content));
         }
         if !tool.item["text"].is_null() {
             out.push(json!({"type":"item","item":tool.item}));
@@ -779,7 +779,7 @@ mod tests {
         ));
         let agent = json!({"description":"Audit login","subagent_type":"Explore"});
         let links = json!({"title":"Check links"});
-        let start = "mcp__fern__worker_start";
+        let start = "mcp__heldout__worker_start";
         let events = d.push(&assistant(
             "m",
             json!([call("a", "Agent", agent), call("b", start, links)]),
@@ -855,9 +855,9 @@ mod tests {
     #[test]
     fn tools_the_api_runs_settle_from_the_reply_itself() {
         let mut d = Decoder::default();
-        let search = |id: &str| json!({"type":"server_tool_use","id":id,"name":"web_search","input":{"query":"fern"}});
+        let search = |id: &str| json!({"type":"server_tool_use","id":id,"name":"web_search","input":{"query":"heldout"}});
         let found = json!({"type":"web_search_tool_result","tool_use_id":"a","content":[
-            {"type":"web_search_result","title":"Fern","url":"https://example.org","encrypted_content":"PRIVATE"}]});
+            {"type":"web_search_result","title":"Heldout","url":"https://example.org","encrypted_content":"PRIVATE"}]});
         let limit = json!({"type":"web_search_tool_result","tool_use_id":"b","content":
             {"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}});
         let events = d.push(&assistant(
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(events[2]["item"]["status"], "failed");
         assert_eq!(events[2]["item"]["error"], "Limit reached");
         assert_eq!(events[3]["item"]["status"], "completed");
-        assert_eq!(events[3]["item"]["sources"][0]["title"], "Fern");
+        assert_eq!(events[3]["item"]["sources"][0]["title"], "Heldout");
         assert!(!format!("{events:?}").contains("PRIVATE"));
     }
 

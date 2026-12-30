@@ -1,0 +1,12 @@
+# Heldout sets ZDOTDIR for its agents, so zsh reads this under the name of each of its startup files.
+# It runs the user's own file, then puts the guard back in front of what that file and
+# /etc/zprofile did to PATH.
+_heldout_guard=$ZDOTDIR
+_heldout_file=${${(%):-%x}:t}
+ZDOTDIR=${HELDOUT_ZDOTDIR:-$HOME}
+[[ ! -r $ZDOTDIR/$_heldout_file ]] || source "$ZDOTDIR/$_heldout_file"
+# A .zshenv can move the other files.
+[[ $ZDOTDIR == ${HELDOUT_ZDOTDIR:-$HOME} ]] || HELDOUT_ZDOTDIR=$ZDOTDIR
+ZDOTDIR=$_heldout_guard
+[[ $PATH == $ZDOTDIR/bin:* ]] || PATH=$ZDOTDIR/bin:$PATH
+unset _heldout_guard _heldout_file

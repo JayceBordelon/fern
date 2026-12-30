@@ -1,4 +1,4 @@
-//! Public details of one agent, joined to the live Fern worker roster.
+//! Public details of one agent, joined to the live Heldout worker roster.
 use super::*;
 
 #[derive(Default)]

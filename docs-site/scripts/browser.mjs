@@ -9,7 +9,7 @@ export {serve} from "./serve.mjs"
 
 // A browser on the private pipe, so nothing opens a debugging port on a shared Mac.
 export async function open({width = 1280, height = 900, reduce = false, scheme = "dark", scripts = true, chrome = findChromium()} = {}) {
-  const root = mkdtempSync(join(tmpdir(),"fern-site-"))
+  const root = mkdtempSync(join(tmpdir(),"heldout-site-"))
   const child = spawn(chrome,["--headless","--disable-background-networking","--disable-sync","--no-first-run",
     "--use-mock-keychain","--user-data-dir="+join(root,"profile"),"--disable-extensions","--hide-scrollbars",
     "--remote-debugging-pipe","about:blank"],

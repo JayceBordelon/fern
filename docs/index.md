@@ -9,9 +9,9 @@ Heldout is a desktop app for Claude Code, Codex and Antigravity. You talk to one
 
 | System | File in the [latest release](https://github.com/JayceBordelon/heldout/releases/latest) |
 |---|---|
-| Mac with Apple silicon, M1 or later | `Fern-Desktop-arm64.dmg` |
-| Mac with an Intel processor | `Fern-Desktop-x64.dmg` |
-| Linux x64 | `Fern-Desktop-linux-x64.tar.gz` |
+| Mac with Apple silicon, M1 or later | `Heldout-Desktop-arm64.dmg` |
+| Mac with an Intel processor | `Heldout-Desktop-x64.dmg` |
+| Linux x64 | `Heldout-Desktop-linux-x64.tar.gz` |
 
 The Mac files need macOS 13.3 or later. There is no app for Windows or for Linux on arm64. On Apple silicon, the x64 app runs only through Rosetta, which macOS 28 keeps only for some older games, and its start screen links the arm64 file.
 
@@ -19,12 +19,12 @@ An agent can run every step except signing in, entering your password and approv
 
 ### macOS
 
-First check for `/Applications/Fern Desktop.app` or a `fern` command you installed earlier. If you have either, follow [Upgrade](#upgrade), which brings you back to these steps.
+First check for `/Applications/Heldout.app` or a `heldout` command you installed earlier. If you have either, follow [Upgrade](#upgrade), which brings you back to these steps.
 
 The first line picks the file for your Mac's chip.
 
 ```sh
-[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && file=Fern-Desktop-arm64.dmg || file=Fern-Desktop-x64.dmg
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && file=Heldout-Desktop-arm64.dmg || file=Heldout-Desktop-x64.dmg
 cd "$(mktemp -d)"
 curl -fLO "https://github.com/JayceBordelon/heldout/releases/latest/download/$file"
 curl -fLO https://github.com/JayceBordelon/heldout/releases/latest/download/SHA256SUMS
@@ -39,14 +39,14 @@ cp "$(ls -t ~/Downloads/"${file%.dmg}"*.dmg | head -1)" "$file"
 
 Go on only if the last line prints `OK`. If it doesn't, the file is incomplete or from another release, so use the `curl` line.
 
-Open the disk image and drag **Fern Desktop** to **Applications**, or do the same in the terminal:
+Open the disk image and drag **Heldout** to **Applications**, or do the same in the terminal:
 
 ```sh
 mkdir mounted
-hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mounted" Fern-Desktop-*.dmg
-ditto "mounted/Fern Desktop.app" "/Applications/Fern Desktop.app"
+hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mounted" Heldout-Desktop-*.dmg
+ditto "mounted/Heldout.app" "/Applications/Heldout.app"
 hdiutil detach "$PWD/mounted"
-plutil -extract CFBundleShortVersionString raw "/Applications/Fern Desktop.app/Contents/Info.plist"
+plutil -extract CFBundleShortVersionString raw "/Applications/Heldout.app/Contents/Info.plist"
 ```
 
 The last line prints the installed version. A copy downloaded with `curl` then opens right away. Heldout isn't signed with an Apple Developer ID, so macOS blocks the first launch of a copy downloaded in a browser:
@@ -59,32 +59,32 @@ Each new version downloaded in a browser needs this again. If macOS says the app
 
 ### Linux
 
-First check for `~/.local/bin/fern`. If it's there, follow [Upgrade](#upgrade), which brings you back to these steps.
+First check for `~/.local/bin/heldout`. If it's there, follow [Upgrade](#upgrade), which brings you back to these steps.
 
 The app runs on x64, where `uname -m` prints `x86_64`. It needs GTK 3 and WebKitGTK 4.1 and is built on Ubuntu 24.04, where `sudo apt install libwebkit2gtk-4.1-0` adds both.
 
 ```sh
 cd "$(mktemp -d)"
-curl -fLO https://github.com/JayceBordelon/heldout/releases/latest/download/Fern-Desktop-linux-x64.tar.gz
+curl -fLO https://github.com/JayceBordelon/heldout/releases/latest/download/Heldout-Desktop-linux-x64.tar.gz
 curl -fLO https://github.com/JayceBordelon/heldout/releases/latest/download/SHA256SUMS
-grep ' Fern-Desktop-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -
+grep ' Heldout-Desktop-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -
 ```
 
 If a browser already downloaded the file, replace the first `curl` line with this one, which copies the newest one from your downloads folder:
 
 ```sh
-cp "$(ls -t "$(xdg-user-dir DOWNLOAD)"/Fern-Desktop-linux-x64*.tar.gz | head -1)" Fern-Desktop-linux-x64.tar.gz
+cp "$(ls -t "$(xdg-user-dir DOWNLOAD)"/Heldout-Desktop-linux-x64*.tar.gz | head -1)" Heldout-Desktop-linux-x64.tar.gz
 ```
 
 Go on only if the last line prints `OK`. If it doesn't, the file is incomplete or from another release, so use the `curl` line.
 
 ```sh
 mkdir -p ~/.local
-tar -xzf Fern-Desktop-linux-x64.tar.gz -C ~/.local
-~/.local/bin/fern --version
+tar -xzf Heldout-Desktop-linux-x64.tar.gz -C ~/.local
+~/.local/bin/heldout --version
 ```
 
-The last line prints the installed version. Then open **Fern Desktop** from your app menu. Its menu entry needs `~/.local/bin` on your `PATH`. If it doesn't open, `ldd ~/.local/bin/fern-desktop | grep 'not found'` names any missing library.
+The last line prints the installed version. Then open **Heldout** from your app menu. Its menu entry needs `~/.local/bin` on your `PATH`. If it doesn't open, `ldd ~/.local/bin/heldout-desktop | grep 'not found'` names any missing library.
 
 ### Provider clients
 
@@ -111,44 +111,34 @@ Heldout keeps [one chat open](app.md#one-open-chat), so closing the window loses
 
 ## Upgrade
 
-1. Finish active work, choose **Stop Heldout** in **Settings**, then quit. The daemon stays stopped until you open Heldout again. In a terminal, quit the app and run `fern stop` instead. The app [brings `fern`](config.md#command-line).
-2. Back up `fern.db` and, if they exist, `fern.db-wal` and `fern.db-shm` ([where they are](config.md#where-things-live)). You need them to go back. Your [notes](learning.md#notes-are-files) are files in a folder of their own.
-3. On a Mac, move the old app out of **Applications** and keep it, in case you want to go back.
+1. Finish active work, choose **Stop Heldout** in **Settings**, then quit. The daemon stays stopped until you open Heldout again. In a terminal, quit the app and run `heldout stop` instead. The app [brings `heldout`](config.md#command-line).
+2. To keep a backup, copy `heldout.db` and, if they exist, `heldout.db-wal` and `heldout.db-shm` ([where they are](config.md#where-things-live)). Your [notes](learning.md#notes-are-files) are files in a folder of their own.
+3. On a Mac, delete the old app from **Applications**.
 4. Install the new version with the steps above.
-5. Update a standalone `fern` command too. Run `curl -fsSL https://fern-agent.com/install | sh`, or `brew upgrade fern` if it came from Homebrew. On Linux, the app has already replaced the one in `~/.local/bin`.
+5. Update a standalone `heldout` command too. Run `curl -fsSL https://heldout.app/install | sh`, or `brew upgrade heldout` if it came from Homebrew. On Linux, the app has already replaced the one in `~/.local/bin`.
 
-If a compatible older daemon is still busy, the new window opens its session so you can answer waiting agents. If the older daemon lacks the private API, finish its agents and run `fern stop` with the older CLI before reopening the app.
+If the daemon of the last version is still busy, the new window opens its session so you can answer waiting agents.
 
 The [changelog](../CHANGELOG.md) says when an upgrade changes your data.
-
-### Go back
-
-An older version may open the newer database, but it ignores what the newer version added. Restore the backup you made before the upgrade. Anything newer is missing from it. Version 1.1.0 and older read notes from the database only, so it has those from before they became files.
-
-1. If you chose **Also with the lid closed** in Settings, choose another option, because an older version may not remove the [Mac service](app.md#keep-awake).
-2. Stop Heldout and quit, as in step 1 of the upgrade.
-3. Move `fern.db`, `fern.db-wal` and `fern.db-shm` to another folder, whichever exist. Then copy the backup to their place.
-4. On a Mac, delete the new app and put back the one you kept. On Linux, unpack the archive of [the older release](https://github.com/JayceBordelon/heldout/releases) as you did the new one.
-5. For a standalone `fern`, name the version: `curl -fsSL https://fern-agent.com/install | FERN_VERSION=1.0.2 sh`.
 
 ## Remove
 
 1. If you chose **Also with the lid closed** in Settings, choose another option, so that the [Mac service](app.md#keep-awake) removes itself. If you delete Heldout first, sleep works as usual, and the idle service stays until you delete Heldout's state folder.
 2. Finish active work, choose **Stop Heldout** in **Settings**, then quit.
-3. On a Mac, delete **Fern Desktop** from **Applications**. On Linux, run:
+3. On a Mac, delete **Heldout** from **Applications**. On Linux, run:
 
 ```sh
-rm ~/.local/bin/fern ~/.local/bin/fern-desktop
-rm ~/.local/share/applications/fern-desktop.desktop ~/.local/share/icons/hicolor/512x512/apps/fern-desktop.png
+rm ~/.local/bin/heldout ~/.local/bin/heldout-desktop
+rm ~/.local/share/applications/heldout-desktop.desktop ~/.local/share/icons/hicolor/scalable/apps/heldout-desktop.svg
 ```
 
-Your settings and history [stay on your computer](config.md#where-things-live). So does `~/Fern/workspace`, which can hold agent changes you haven't merged.
+Your settings and history [stay on your computer](config.md#where-things-live). So does `~/Heldout/workspace`, which can hold agent changes you haven't merged.
 
 ## Guides
 
 - [How Heldout learns](learning.md): what it remembers and how to undo it.
 - [The app](app.md): the chat, approvals, agents, viewer and Settings.
-- [How it works](https://fern-agent.com/docs/how-it-works/): an interactive diagram of the processes.
+- [How it works](https://heldout.app/docs/how-it-works/): an interactive diagram of the processes.
 - [Tasks and models](multi-model.md): tasks, acceptance, model choice and file access.
 - [Agent messages](messages.md): questions, delivery and the client protocol.
 - [Configuration](config.md): files, limits and the command line.

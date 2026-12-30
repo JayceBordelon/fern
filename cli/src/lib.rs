@@ -42,12 +42,12 @@ pub fn configure_ports() -> anyhow::Result<()> {
             Err(e) => Err(e.into()),
         }
     };
-    let http = port("FERN_HTTP_PORT", 4319)?;
-    let logs = port("FERN_OTLP_PORT", 4318)?;
-    anyhow::ensure!(http != logs, "Fern's HTTP and OTLP ports must differ.");
+    let http = port("HELDOUT_HTTP_PORT", 4319)?;
+    let logs = port("HELDOUT_OTLP_PORT", 4318)?;
+    anyhow::ensure!(http != logs, "Heldout's HTTP and OTLP ports must differ.");
     anyhow::ensure!(
         PORTS.set(Ports::new(http, logs)).is_ok(),
-        "Fern ports already configured."
+        "Heldout ports already configured."
     );
     Ok(())
 }
@@ -117,8 +117,8 @@ pub fn memory_dir() -> PathBuf {
     #[cfg(test)]
     return state_dir().join("memory");
     #[cfg(not(test))]
-    env("FERN_MEMORY")
-        .or_else(|| Some(env("FERN_HOME")?.join("memory")))
+    env("HELDOUT_MEMORY")
+        .or_else(|| Some(env("HELDOUT_HOME")?.join("memory")))
         .unwrap_or_else(|| home().join(".heldout/memory"))
 }
 /// The same folder, made when there is none yet.
@@ -147,11 +147,11 @@ fn env(name: &str) -> Option<PathBuf> {
 }
 #[cfg(not(test))]
 fn home() -> PathBuf {
-    env("HOME").expect("fern: HOME is not set")
+    env("HOME").expect("heldout: HOME is not set")
 }
 #[cfg(not(test))]
 fn dir(xdg: &str, default: &str) -> PathBuf {
-    if let Some(dir) = env("FERN_HOME") {
+    if let Some(dir) = env("HELDOUT_HOME") {
         return dir;
     }
     env(xdg)
@@ -163,7 +163,7 @@ fn dir(xdg: &str, default: &str) -> PathBuf {
                 default
             })
         })
-        .join("fern")
+        .join("heldout")
 }
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -173,7 +173,7 @@ pub fn client() -> &'static reqwest::Client {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(5))
             .build()
-            .expect("fern: HTTP client")
+            .expect("heldout: HTTP client")
     })
 }
 

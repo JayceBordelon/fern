@@ -1,6 +1,6 @@
-# Fern Desktop
+# Heldout app
 
-The Tauri client of the `fern` daemon, for macOS and Linux. Using it is covered in the [app guide](../docs/app.md).
+The Tauri client of the `heldout` daemon, for macOS and Linux. Using it is covered in the [app guide](../docs/app.md).
 
 ## How the daemon talks to each client
 
@@ -12,7 +12,7 @@ The daemon runs the Orchestrator's client (`cli/src/lead.rs` and `cli/src/lead/`
 | Claude Code | [Streaming output](https://code.claude.com/docs/en/agent-sdk/streaming-output), one process kept across turns |
 | Antigravity | [Headless replies](https://antigravity.google/docs/cli/headless/), resumed by conversation ID |
 
-- The app starts its bundled `fern` as the daemon. It checks the private API and desktop sockets in the same `FERN_HOME` before opening a session.
+- The app starts its bundled `heldout` as the daemon. It checks the private API and desktop sockets in the same `HELDOUT_HOME` before opening a session.
 - During an [update](../docs/index.md), a busy older daemon can serve the window if it supports both sockets and the same protocol.
 - Launched from Finder or a menu, the app finds clients on `PATH`, in `~/.local/bin`, `~/.cargo/bin`, Homebrew folders and nvm, never in a temporary folder or the folder it started in.
 
@@ -20,13 +20,9 @@ The daemon runs the Orchestrator's client (`cli/src/lead.rs` and `cli/src/lead/`
 
 From the repository root, use Rust 1.90 or newer, a C compiler, Node 22.15 or newer and npm. Stream fixtures also need Python 3.
 
-```sh
-npm ci --prefix desktop --ignore-scripts
-```
-
 ### macOS
 
-Install the Xcode Command Line Tools. The first script builds [the page](#the-page) and `desktop/dist/Fern Desktop.app`, the second packages it.
+Install the Xcode Command Line Tools. The first script builds [the page](#the-page) and `desktop/dist/Heldout.app`, the second packages it.
 
 ```sh
 ./desktop/scripts/build-macos.sh
@@ -45,10 +41,10 @@ Use a graphical session with the GTK 3 and WebKitGTK 4.1 development packages an
 cargo fetch --locked
 cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
 ./desktop/scripts/build-linux.sh
-./desktop/dist/linux/bin/fern-desktop
+./desktop/dist/linux/bin/heldout-desktop
 ```
 
-The script stages both executables, a desktop entry and an icon in `desktop/dist/linux`. The entry expects `fern-desktop` on `PATH`. Releases ship it prebuilt as `Fern-Desktop-linux-x64.tar.gz`.
+The script stages both executables, a desktop entry and an icon in `desktop/dist/linux`. The entry expects `heldout-desktop` on `PATH`. Releases ship it prebuilt as `Heldout-Desktop-linux-x64.tar.gz`.
 
 ## The page
 
@@ -78,7 +74,7 @@ The script stages both executables, a desktop entry and an icon in `desktop/dist
 | Check its types, build, rules and tests, and those of the preview | `./scripts/ci desktop-page` |
 | Run it in the real shell with stand-in clients | [The automated run](tests/chat-evaluation.md#automated-run) |
 
-- `dev.sh` starts the engine it built, which would share the folder and the ports of an installed Fern. Set `FERN_HOME`, `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to keep them apart.
+- `dev.sh` starts the engine it built, which would share the folder and the ports of an installed Heldout. Set `HELDOUT_HOME`, `HELDOUT_HTTP_PORT` and `HELDOUT_OTLP_PORT` to keep them apart.
 - In development Vite sends the content security policy of `tauri.conf.json` plus what reloading needs. No build contains it.
 
 To add a command to the bridge:
@@ -95,7 +91,7 @@ Run from the repository root. The Linux staging test uses a synthetic executable
 ./scripts/ci desktop-check
 ```
 
-It runs Clippy, `npm test`, the Linux staging test and the app's Rust tests. `./scripts/check desktop NAME` runs one Rust test, and `./scripts/ci lint` checks the formatting.
+It runs Clippy, the Linux staging test and the app's Rust tests. `./scripts/check desktop NAME` runs one Rust test, and `./scripts/ci lint` checks the formatting.
 
 - [Desktop tests](tests/chat-evaluation.md): simulated webview runs, live checks and memory evaluation.
 - [Regression log](tests/regressions.md): individual cases.

@@ -34,12 +34,12 @@ impl Hub {
         message.replies = referred.iter().map(|(_, q)| q.asked).collect();
         let note = crate::prompts::fill(
             include_str!("../../../prompts/questions-replied.txt"),
-            &[("FERN_QUESTIONS", &names)],
+            &[("HELDOUT_QUESTIONS", &names)],
         );
         if !wire.is_empty() {
             wire += "\n\n";
         }
-        wire += &format!("<fern source=\"questions\">\n{note}\n</fern>");
+        wire += &format!("<heldout source=\"questions\">\n{note}\n</heldout>");
         Ok(wire)
     }
 
@@ -61,7 +61,7 @@ impl Hub {
         let request = json!({"op":"open","query":message.text,"stage":"chat"});
         let found = self.app.notes(&self.session.run, request).await;
         let found = found
-            .inspect_err(|error| eprintln!("fern: could not read the notes: {error:#}"))
+            .inspect_err(|error| eprintln!("heldout: could not read the notes: {error:#}"))
             .ok()?;
         let (text, notes) = crate::daemon::notes::given(&found["items"], wire)?;
         let line = format!(
@@ -85,7 +85,7 @@ impl Hub {
                 .end_referrals(&self.session.run, message.replies)
                 .await;
             if let Err(error) = ended {
-                eprintln!("fern: could not mark the user's questions as replied to: {error:#}");
+                eprintln!("heldout: could not mark the user's questions as replied to: {error:#}");
             }
         }
         // It can hold a lasting correction.
