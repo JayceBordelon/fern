@@ -1,4 +1,4 @@
-//! The one session of Fern Desktop: its route, its conversation and the messages that wait. The text
+//! The one session of the Heldout app: its route, its conversation and the messages that wait. The text
 //! stays in this database. It is read only for the private socket, never for HTTP, a report or sync.
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -450,11 +450,11 @@ mod tests {
     #[tokio::test]
     async fn a_session_outlives_its_store_and_a_restart_leaves_it_closed_and_whole() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = Store::open(&path).await?;
         assert_eq!(store.session(session("a")).await?, new(session("a")));
         let changed = Session {
-            workspace: Some("/orchid".into()),
+            workspace: Some("/atlas".into()),
             thread: Some(uuid::Uuid::from_u128(7)),
             draft: "half a sent".into(),
             ..session("a")

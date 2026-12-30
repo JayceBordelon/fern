@@ -651,7 +651,7 @@ impl Rubric {
     }
 
     /// The agent works on, or a new one takes over. Every grade so far was about the work before, so
-    /// it has to be given again: a fix for one criterion can break another, and Fern cannot know what
+    /// it has to be given again: a fix for one criterion can break another, and Heldout cannot know what
     /// a criterion covers. Confirmed fails become the reason of a return.
     pub fn work(&mut self, from: Return) {
         let failed: Vec<_> = self
@@ -686,7 +686,7 @@ impl Rubric {
     }
 
     /// What still has to change, for the agent that goes on with its work. Nothing in it says why
-    /// Fern sends it. Empty without a confirmed fail.
+    /// Heldout sends it. Empty without a confirmed fail.
     pub fn follow_up(&self) -> String {
         points(self.failed().iter().filter_map(|c| c.follow_up.as_deref()))
     }
@@ -706,13 +706,13 @@ impl Rubric {
         let text = match fresh {
             true => crate::prompts::fill(
                 include_str!("../../prompts/earlier-work-fresh.txt"),
-                &[("FERN_OPEN", &open)],
+                &[("HELDOUT_OPEN", &open)],
             ),
             false => crate::prompts::fill(
                 include_str!("../../prompts/earlier-work.txt"),
                 &[
-                    ("FERN_BRANCH", &branch.unwrap_or_default()),
-                    ("FERN_OPEN", &open),
+                    ("HELDOUT_BRANCH", &branch.unwrap_or_default()),
+                    ("HELDOUT_OPEN", &open),
                 ],
             ),
         };
@@ -791,7 +791,7 @@ impl Rubric {
                 )
             } else {
                 format!(
-                    "{failed} failed on both looks. Once the rest is graded, write to {} with worker_send if its approach is sound, or call task_retry, with fresh if it is not. Fern adds your follow_up texts and says nothing about grading. Neither should you.",
+                    "{failed} failed on both looks. Once the rest is graded, write to {} with worker_send if its approach is sound, or call task_retry, with fresh if it is not. Heldout adds your follow_up texts and says nothing about grading. Neither should you.",
                     task.claimed_by.as_deref().unwrap_or("its agent")
                 )
             });

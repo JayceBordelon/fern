@@ -13,7 +13,7 @@ test.each<[string, (page: Page) => unknown, unknown]>([
   ["working", ({ session }) => [session.conversation.status.get().label, session.composer.text.get()], ["Writing…", "Also check that webhooks keep their order"]],
   ["rebooted", ({ notes, app }) => [notes(), app.agents.outline.get()!.paused], [["The daemon restarted. It interrupted 3 agents: w4, w5, w6."], "Waiting for your next message"]],
   ["foreign", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Start a new chat"]],
-  ["unreadable", ({ state }) => /fern\.db was damaged/.test(state().receipt), true],
+  ["unreadable", ({ state }) => /heldout\.db was damaged/.test(state().receipt), true],
   ["stuck", ({ session }) => [session.conversation.status.get().silent, /^No update from Claude Code for 1m 4s/.test(session.conversation.status.get().metrics)], [true, true]],
   ["lost", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Restart Claude Code", "Start a new chat"]],
   ["compacting", ({ session }) => session.conversation.status.get().label, "Compacting context…"],
@@ -204,9 +204,9 @@ test("Stop pauses what waited, a held key stops only once, and Resume sends in o
 })
 
 test("The chat names the notes that went along and those a model saved, in their own words", async () => {
-  const { daemon, notes, wait } = await openPage("finished"), saved = "The Orchestrator saved a note: “Fern uses npm”. Edit, pause or delete it in Settings, Personalization."
-  const along = "Notes that went along with this message: “Fern uses npm”, “Reply in German”"
-  for (const text of [along, saved, "Fern was stopped."]) daemon.store({ type: "note", text })
+  const { daemon, notes, wait } = await openPage("finished"), saved = "The Orchestrator saved a note: “Heldout uses npm”. Edit, pause or delete it in Settings, Personalization."
+  const along = "Notes that went along with this message: “Heldout uses npm”, “Reply in German”"
+  for (const text of [along, saved, "Heldout was stopped."]) daemon.store({ type: "note", text })
   await wait()
   expect(notes().slice(-3)).toEqual([along, saved, "Heldout was stopped."])
 })
@@ -323,7 +323,7 @@ test("The list of MCP servers belongs to the running client process", async () =
 })
 
 test("A window that cannot open says why and can try again, and one that waits says for what", async () => {
-  const { daemon, state, wait, send, text, sent, said } = await openPage("working", { before: (daemon) => void (daemon.refuse.open = fault("offline", "The Fern daemon did not start.")) })
+  const { daemon, state, wait, send, text, sent, said } = await openPage("working", { before: (daemon) => void (daemon.refuse.open = fault("offline", "The Heldout daemon did not start.")) })
   expect(state().blocked).toMatchObject({ message: "The Heldout daemon did not start.", offers: [{ label: "Try again" }] })
   daemon.refuse = {}
   daemon.busy = true
@@ -345,7 +345,7 @@ test.each<[string, (page: Page) => void, string[]]>([
   const page = await openPage("finished"), { daemon, bridge, chat, type, state, wait, sent } = page
   const opened = () => bridge.calls.filter(({ name }) => name === "session_open").length
   daemon.drop()
-  chat("trouble", { message: "Fern is stopped.", offer: [] })
+  chat("trouble", { message: "Heldout is stopped.", offer: [] })
   type("Go on")
   await wait(1000)
   expect([state().blocked!.message, state().receipt, opened()]).toEqual(["Heldout is stopped.", "", 1])
@@ -396,9 +396,9 @@ test("Launching the app again in another folder moves only an empty session", as
       await wait()
       expect([daemon.workspace, state().receipt]).toEqual([home, ""])
     }
-    bridge.emit("launched-again", "/orchid")
+    bridge.emit("launched-again", "/atlas")
     await wait()
-    expect([daemon.workspace, state().receipt]).toEqual(moved ? ["/orchid", ""] : [home, "This session runs in " + home + ". Start a new chat to change the folder."])
+    expect([daemon.workspace, state().receipt]).toEqual(moved ? ["/atlas", ""] : [home, "This session runs in " + home + ". Start a new chat to change the folder."])
   }
 })
 
@@ -463,7 +463,7 @@ test("A ! runs a command only at the start of what the user typed", async () => 
     return [state().mode, state().hint]
   }
   for (const plain of ["Hello !ls", " !ls", ""]) expect(field(plain)).toEqual(["plain", ""])
-  expect(field("!ls")).toEqual(["command", "Enter runs this on your computer, in orchid. The Orchestrator gets the output."])
+  expect(field("!ls")).toEqual(["command", "Enter runs this on your computer, in atlas. The Orchestrator gets the output."])
   for (const nothing of ["!", "!  "]) {
     expect(field(nothing)).toEqual(["command", "Type a shell command after the !"])
     await send(nothing)
@@ -503,9 +503,9 @@ test("The conversation shows a command once, however the daemon answers, and a r
   await wait(1100)
   const ids = sent("command").map(({ id }) => id)
   expect([ids.length > 1, new Set(ids).size, entries().filter((entry) => entry instanceof Command).length, text()]).toEqual([true, 1, 1, ""])
-  daemon.refuse.command = fault("window", "Only the window of Fern Desktop can run a command.")
+  daemon.refuse.command = fault("window", "Only the window of Heldout can run a command.")
   await send("!ls")
-  expect([text(), state().error]).toEqual(["!ls", "Only the window of Heldout Desktop can run a command."])
+  expect([text(), state().error]).toEqual(["!ls", "Only the window of Heldout can run a command."])
 })
 
 test("A handoff keeps its card and then its result, once, until the person sends or dismisses it", async () => {

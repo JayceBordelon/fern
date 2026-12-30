@@ -10,7 +10,7 @@ const SOL: &str = "gpt-6.2-sol";
 
 /// The clients of these tests. Codex has used 20% of its quota.
 pub(super) fn clients(home: &std::path::Path) {
-    let claude = STUB.replacen("\necho", "\necho \"$*\" > \"$FERN_AGENT.args\"\necho", 1);
+    let claude = STUB.replacen("\necho", "\necho \"$*\" > \"$HELDOUT_AGENT.args\"\necho", 1);
     fs::write(home.join("claude"), claude).unwrap();
     let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex.sh");
     std::os::unix::fs::symlink(codex, home.join("codex")).unwrap();
@@ -84,7 +84,7 @@ isolated_test!(a_refusal_says_why_and_what_can_start_instead, async {
             "in",
             Some("gemini-4-argon"),
             None,
-            "gemini-4-argon: turned off in Fern".into(),
+            "gemini-4-argon: turned off in Heldout".into(),
             open_codex,
         ),
         (

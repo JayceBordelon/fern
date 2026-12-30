@@ -1,4 +1,4 @@
-//! The failures that `routing_guide`, `fern failures` and the quota check use. A row names no run, so
+//! The failures that `routing_guide`, `heldout failures` and the quota check use. A row names no run, so
 //! it outlives the run it came from. Nothing here is ever sent.
 use super::*;
 use serde_json::json;
@@ -63,7 +63,7 @@ impl Store {
             while let Some(row) = rows.next()? {
                 match read(row) {
                     Ok(failure) => failures.push(failure),
-                    Err(error) => eprintln!("fern: skipped a broken failure record: {error}"),
+                    Err(error) => eprintln!("heldout: skipped a broken failure record: {error}"),
                 }
             }
             Ok(failures)
@@ -101,7 +101,7 @@ mod tests {
         const NOW: i64 = 1_800_000_000_000;
         const DAY: i64 = 86_400_000;
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let failure = |at: i64, blame: &str| json!({"model":"gpt-6-luna","task":"quick","at":at,"blame":blame});
         let mut closed = failure(NOW - 20 * DAY, "worker");
         closed["quotaUntil"] = (NOW + DAY).into();

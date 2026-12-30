@@ -204,10 +204,10 @@ h1#_top { margin: 0; line-height: 40px; letter-spacing: -0.025em }
 @container (width < 620px) { .drawing > svg:first-child { display: none } }
 
 /* The architecture diagram on the page How it works, which sizes itself. Its script gives the frame a source. Until then only the link is there. */
-.fern-diagram { margin-top: var(--space-xl) }
-.fern-diagram iframe { display: block; width: 100%; max-width: none; height: 40rem; border: 0; background: none }
-.fern-diagram iframe:not([src]) { display: none }
-.fern-diagram p { margin-top: var(--space-m); font-size: var(--ui) }
+.heldout-diagram { margin-top: var(--space-xl) }
+.heldout-diagram iframe { display: block; width: 100%; max-width: none; height: 40rem; border: 0; background: none }
+.heldout-diagram iframe:not([src]) { display: none }
+.heldout-diagram p { margin-top: var(--space-m); font-size: var(--ui) }
 
 /* Below the text. */
 footer .meta { margin-top: 56px }

@@ -208,7 +208,7 @@ isolated_test!(open_children_and_start_limits, async {
     go("w2");
     until(&app, "r", "t2", "state", "done").await;
     let notes = inbox(&app, "r").await;
-    let told = notes.iter().filter(|m| m["from"] == "fern").count();
+    let told = notes.iter().filter(|m| m["from"] == "heldout").count();
     assert_eq!(told, 1, "{notes:?}");
     // It is tried again without any change, because the count begins again every day.
     assert!(app.dispatch().await.unwrap());
@@ -406,7 +406,7 @@ isolated_test!(
             .await
             .unwrap();
         // A branch left behind by an earlier daemon is never reused.
-        git(".", &["branch", "fern/r/w1"]).await.unwrap();
+        git(".", &["branch", "heldout/r/w1"]).await.unwrap();
         let app = open(":memory:").await;
         let _lead = connect(&app, "r");
         let mut restricted = read_only("hold-for-go restricted");
@@ -453,7 +453,7 @@ isolated_test!(
             .await
             .unwrap();
         let branch = edit["tasks"][0]["workspace"]["branch"].as_str().unwrap();
-        assert!(branch.starts_with("fern/r/w"), "{edit}");
+        assert!(branch.starts_with("heldout/r/w"), "{edit}");
     }
 );
 
@@ -461,7 +461,7 @@ isolated_test!(a_restart_ends_what_was_working_and_keeps_the_queue, async {
     // The client of `w2` never gets as far as naming a session.
     stub(&STUB.replace(
             "echo '{\"type\":\"system\",\"subtype\":\"init\"",
-            "[ \"$FERN_AGENT\" = w2 ] && exec /bin/sleep 30\necho '{\"type\":\"system\",\"subtype\":\"init\"",
+            "[ \"$HELDOUT_AGENT\" = w2 ] && exec /bin/sleep 30\necho '{\"type\":\"system\",\"subtype\":\"init\"",
         ));
     limits(json!({"running":4}));
     let app = open("queue.db").await;
@@ -694,8 +694,8 @@ isolated_test!(queueing_tools_stop_at_the_depth_limit, async {
     worker(&app, "r", "w1", "task_queue", child).await.unwrap();
     for (id, offered) in [("w1", true), ("w2", false)] {
         let mut headers = HeaderMap::new();
-        headers.insert("x-fern-run", "r".parse().unwrap());
-        headers.insert("x-fern-agent", id.parse().unwrap());
+        headers.insert("x-heldout-run", "r".parse().unwrap());
+        headers.insert("x-heldout-agent", id.parse().unwrap());
         let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
         let response = dispatch(app.clone(), headers, message).await;
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -782,7 +782,7 @@ isolated_test!(
             1,
             "only the marker of the run"
         );
-        let branch = ["rev-parse", "--verify", "refs/heads/fern/r/w1"];
+        let branch = ["rev-parse", "--verify", "refs/heads/heldout/r/w1"];
         crate::failures::git(".", &branch).await.unwrap();
         // The app finds the branch there.
         let repository = |id: &str| app.workers.worktrees("r")[id]["repo"].clone();
@@ -900,12 +900,12 @@ isolated_test!(an_agent_without_its_folder_takes_no_message, async {
     stub(
         r#"#!/bin/sh
 if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
-for last; do [ "$last" = --resume ] && : > "$FERN_HOME/launched"; done
+for last; do [ "$last" = --resume ] && : > "$HELDOUT_HOME/launched"; done
 echo '{"type":"system","subtype":"init","session_id":"test-session"}'
 IFS= read -r record || exit 2
-echo "$record" >> "$FERN_HOME/$FERN_AGENT.read"
+echo "$record" >> "$HELDOUT_HOME/$HELDOUT_AGENT.read"
 printf '{"isReplay":true,%s\n' "${record#?}"
-case "$record" in *hold-for-go*) while [ ! -f "$FERN_HOME/$FERN_AGENT.go" ]; do /bin/sleep 0.02; done ;; esac
+case "$record" in *hold-for-go*) while [ ! -f "$HELDOUT_HOME/$HELDOUT_AGENT.go" ]; do /bin/sleep 0.02; done ;; esac
 echo '{"type":"result","result":"done"}'
 "#,
     );
@@ -939,7 +939,7 @@ echo '{"type":"result","result":"done"}'
     // Gone with its branch before the message, and gone under a process that still runs.
     for id in ["w1", "w3"] {
         fs::remove_dir_all(folder(id)).unwrap();
-        crate::failures::git(".", &["update-ref", "-d", "refs/heads/fern/r/w1"])
+        crate::failures::git(".", &["update-ref", "-d", "refs/heads/heldout/r/w1"])
             .await
             .unwrap();
         refused(id, send(id).await.unwrap());
@@ -951,7 +951,7 @@ echo '{"type":"result","result":"done"}'
     let sent = send("w2");
     soon("the write", || app.log.try_lock().is_err()).await;
     fs::remove_dir_all(folder("w2")).unwrap();
-    crate::failures::git(".", &["update-ref", "-d", "refs/heads/fern/r/w2"])
+    crate::failures::git(".", &["update-ref", "-d", "refs/heads/heldout/r/w2"])
         .await
         .unwrap();
     ledger.execute_batch("ROLLBACK").unwrap();
@@ -1048,7 +1048,7 @@ isolated_test!(writer_dependencies_are_held_until_released, async {
     // The one who accepts it reads it in the reply and gets no message.
     let reply = accept(&app, "r", "t1").await["next"].to_string();
     assert!(
-        reply.contains("t2") && reply.contains("fern/r/w1"),
+        reply.contains("t2") && reply.contains("heldout/r/w1"),
         "{reply}"
     );
     // A whole pass starts everything that can start.
@@ -1088,8 +1088,11 @@ isolated_test!(
         let first = &early["tasks"][0];
         assert_eq!(first["reason"], "Held for review", "{early}");
         let note = early["note"].as_str().unwrap();
-        assert!(note.contains("until you merge fern/r/w1 from t1"), "{note}");
-        git(".", &["merge", "--ff-only", "fern/r/w1"])
+        assert!(
+            note.contains("until you merge heldout/r/w1 from t1"),
+            "{note}"
+        );
+        git(".", &["merge", "--ff-only", "heldout/r/w1"])
             .await
             .unwrap();
         let late = lead(&app, "r", "task_queue", after()).await.unwrap();
@@ -1104,7 +1107,7 @@ isolated_test!(
 fn slow_checkouts() {
     use std::os::unix::fs::PermissionsExt;
     let hook = ".git/hooks/post-checkout";
-    let wait = "#!/bin/sh\necho >> \"$FERN_HOME/checking\"\nwhile [ ! -f \"$FERN_HOME/checkout\" ]; do /bin/sleep .02; done\n";
+    let wait = "#!/bin/sh\necho >> \"$HELDOUT_HOME/checking\"\nwhile [ ! -f \"$HELDOUT_HOME/checkout\" ]; do /bin/sleep .02; done\n";
     fs::write(hook, wait).unwrap();
     fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -1159,7 +1162,7 @@ isolated_test!(a_slow_checkout_holds_up_no_other_agent, async {
 /// `checkout`. Git has the worktree locked meanwhile.
 async fn slow_file() {
     use crate::failures::git;
-    let filter = "echo $$ >> \"$FERN_HOME/writing\"; while [ ! -f \"$FERN_HOME/checkout\" ]; do /bin/sleep .02; done; /bin/cat";
+    let filter = "echo $$ >> \"$HELDOUT_HOME/writing\"; while [ ! -f \"$HELDOUT_HOME/checkout\" ]; do /bin/sleep .02; done; /bin/cat";
     git(".", &["config", "filter.slow.smudge", filter])
         .await
         .unwrap();
@@ -1230,7 +1233,7 @@ isolated_test!(
             .unwrap();
         ended(writer_two).await;
         nothing("w2").await;
-        let branches = Path::new(".git/refs/heads/fern/r");
+        let branches = Path::new(".git/refs/heads/heldout/r");
         let left = || fs::read_dir(branches).is_ok_and(|mut left| left.next().is_some());
         soon("the end of its branch", || !left()).await;
 
@@ -1303,10 +1306,10 @@ isolated_test!(the_programs_of_an_agent_end_with_its_task, async {
         "  *hold-for-go*)",
         r#"  *serve*)
     for PROGRAM in own system; do
-      export PROGRAM PROGRAM_FILE="$FERN_HOME/$FERN_AGENT.$PROGRAM"
+      export PROGRAM PROGRAM_FILE="$HELDOUT_HOME/$HELDOUT_AGENT.$PROGRAM"
       "$FIXTURE_BIN" --exact daemon::integration::queue::a_program_that_outlives_its_parent >/dev/null 2>&1 &
     done
-    while [ ! -f "$FERN_HOME/$FERN_AGENT.go" ]; do /bin/sleep 0.02; done
+    while [ ! -f "$HELDOUT_HOME/$HELDOUT_AGENT.go" ]; do /bin/sleep 0.02; done
     echo '{"type":"result","result":"served"}' ;;
   *hold-for-go*)"#,
     ));
@@ -1347,7 +1350,7 @@ isolated_test!(the_programs_of_an_agent_end_with_its_task, async {
             let folder = crate::workspace::run_dir("r").unwrap().join(&id);
             let mut other = tokio::process::Command::new("/bin/sh")
                 .args(["-c", "/bin/sh -c '/bin/sleep 60; :' \"$0\"; :"])
-                .arg(format!("FERN_OWNER={owner}"))
+                .arg(format!("HELDOUT_OWNER={owner}"))
                 .current_dir(&folder)
                 .kill_on_drop(true)
                 .process_group(0)
@@ -1562,7 +1565,7 @@ isolated_test!(a_failed_launch_after_a_retry_keeps_the_new_route, async {
     let hook = ".git/hooks/post-checkout";
     fs::write(
         hook,
-        "#!/bin/sh\n[ -f \"$FERN_HOME/hooked\" ] && exit 0\n: > \"$FERN_HOME/hooked\"\nexit 1\n",
+        "#!/bin/sh\n[ -f \"$HELDOUT_HOME/hooked\" ] && exit 0\n: > \"$HELDOUT_HOME/hooked\"\nexit 1\n",
     )
     .unwrap();
     fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1571,7 +1574,7 @@ isolated_test!(a_failed_launch_after_a_retry_keeps_the_new_route, async {
     lead(&app, "r", "task_retry", retry).await.unwrap();
     let task = until(&app, "r", "t1", "state", "in_progress").await;
     assert!(
-        Path::new(&env::var("FERN_HOME").unwrap())
+        Path::new(&env::var("HELDOUT_HOME").unwrap())
             .join("hooked")
             .exists()
     );
@@ -1599,7 +1602,7 @@ isolated_test!(
         assert_eq!(app.clean_folders("r").await.removed, 1);
         // The folder comes back at the second try, so the first one never chooses a route.
         let hook = ".git/hooks/post-checkout";
-        let once = "#!/bin/sh\n[ -f \"$FERN_HOME/hooked\" ] && exit 0\n: > \"$FERN_HOME/hooked\"\nexit 1\n";
+        let once = "#!/bin/sh\n[ -f \"$HELDOUT_HOME/hooked\" ] && exit 0\n: > \"$HELDOUT_HOME/hooked\"\nexit 1\n";
         fs::write(hook, once).unwrap();
         fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
         let retry = json!({"task":"t2","prompt":"hold-for-go","model":"claude-opus-5-5"});
@@ -1758,7 +1761,7 @@ isolated_test!(only_an_answer_to_the_asker_clears_a_referral, async {
 isolated_test!(child_results_reach_the_parent_capped_and_framed, async {
     stub(&STUB.replace(
         "  *hold-for-go*)",
-        "  *verbose*)\n    while [ ! -f \"$FERN_AGENT.go\" ]; do /bin/sleep 0.02; done\n    big=x; i=0; while [ $i -lt 15 ]; do big=$big$big; i=$((i+1)); done\n    \
+        "  *verbose*)\n    while [ ! -f \"$HELDOUT_AGENT.go\" ]; do /bin/sleep 0.02; done\n    big=x; i=0; while [ $i -lt 15 ]; do big=$big$big; i=$((i+1)); done\n    \
          printf '{\"type\":\"result\",\"result\":\"%s\"}\\n' \"$big\" ;;\n  *hold-for-go*)",
     ));
     let app = open(":memory:").await;
@@ -1856,7 +1859,7 @@ isolated_test!(a_requeued_launch_leaves_no_resume_record, async {
     // Only the client of `w2` gets as far as naming a session.
     stub(&STUB.replace(
         "echo '{\"type\":\"system\",\"subtype\":\"init\"",
-        "echo \"$FERN_AGENT\" >> launched\n[ \"$FERN_AGENT\" = w2 ] || exit 1\necho '{\"type\":\"system\",\"subtype\":\"init\"",
+        "echo \"$HELDOUT_AGENT\" >> launched\n[ \"$HELDOUT_AGENT\" = w2 ] || exit 1\necho '{\"type\":\"system\",\"subtype\":\"init\"",
     ));
     let app = open("requeued.db").await;
     let connection = connect(&app, "r");
@@ -1942,7 +1945,7 @@ isolated_test!(two_runs_share_nothing_through_a_restart, async {
             (&rows[0]["task"], &rows[0]["worker"]),
             (&json!("t1"), &json!("w1"))
         );
-        assert_eq!(rows[0]["workspace"]["branch"], format!("fern/{run}/w1"));
+        assert_eq!(rows[0]["workspace"]["branch"], format!("heldout/{run}/w1"));
         *path = rows[0]["workspace"]["path"].as_str().unwrap().to_owned();
         session(&app, run, "w1").await;
     }
@@ -1962,8 +1965,8 @@ isolated_test!(two_runs_share_nothing_through_a_restart, async {
     let message = json!({"message":"only a"});
     worker(&app, "a", "w1", "commit", message).await.unwrap();
     let subject = async |branch: &str| git(".", &["log", "-1", "--format=%s", branch]).await;
-    assert_eq!(subject("fern/a/w1").await.unwrap().trim(), "only a");
-    assert_eq!(subject("fern/b/w1").await.unwrap().trim(), "fixture");
+    assert_eq!(subject("heldout/a/w1").await.unwrap().trim(), "only a");
+    assert_eq!(subject("heldout/b/w1").await.unwrap().trim(), "fixture");
     assert!(!Path::new(&paths[1]).join("only-a").exists());
 
     // A peer message and a broadcast reach their own run only.
@@ -2097,7 +2100,7 @@ isolated_test!(
         // Every launch says where it really is.
         stub(&STUB.replace(
             "resumed=\n",
-            "pwd -P >> \"$FERN_HOME/launched-in\"\nresumed=\n",
+            "pwd -P >> \"$HELDOUT_HOME/launched-in\"\nresumed=\n",
         ));
         limits(json!({"running":40,"running_total":40,"children":40}));
         let app = open(":memory:").await;
@@ -2136,7 +2139,7 @@ isolated_test!(
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         flip.join().unwrap();
-        let log = Path::new(&env::var("FERN_HOME").unwrap()).join("launched-in");
+        let log = Path::new(&env::var("HELDOUT_HOME").unwrap()).join("launched-in");
         let outside = outside.path().canonicalize().unwrap();
         let escaped: Vec<_> = fs::read_to_string(log)
             .unwrap()
@@ -2329,7 +2332,7 @@ isolated_test!(
         repo().await;
         stub(&STUB.replace(
             "resumed=\n",
-            "/bin/cat draft > \"$FERN_HOME/$FERN_AGENT.draft\"\nresumed=\n",
+            "/bin/cat draft > \"$HELDOUT_HOME/$HELDOUT_AGENT.draft\"\nresumed=\n",
         ));
         let app = open(":memory:").await;
         let _lead = connect(&app, "r");
@@ -2344,7 +2347,7 @@ isolated_test!(
         worker(&app, "r", "w1", "task_queue", json!({"tasks":children}))
             .await
             .unwrap();
-        let home = env::var("FERN_HOME").unwrap();
+        let home = env::var("HELDOUT_HOME").unwrap();
         for (kind, id) in kinds.iter().zip(["w2", "w3", "w4", "w5"]) {
             let seen = Path::new(&home).join(format!("{id}.draft"));
             soon(kind, || {
@@ -2359,7 +2362,7 @@ isolated_test!(a_restricted_writer_child_works_in_its_own_worktree, async {
     repo().await;
     stub(&STUB.replace(
         "resumed=\n",
-        "pwd -P >> \"$FERN_HOME/$FERN_AGENT.pwd\"\nresumed=\n",
+        "pwd -P >> \"$HELDOUT_HOME/$HELDOUT_AGENT.pwd\"\nresumed=\n",
     ));
     let app = open(":memory:").await;
     let _lead = connect(&app, "r");
@@ -2385,7 +2388,7 @@ isolated_test!(a_restricted_writer_child_works_in_its_own_worktree, async {
         .unwrap();
     assert_eq!(status["access"]["full"], false);
     assert_eq!(status["workspace"]["path"], own.to_str().unwrap());
-    let started = Path::new(&env::var("FERN_HOME").unwrap()).join("w2.pwd");
+    let started = Path::new(&env::var("HELDOUT_HOME").unwrap()).join("w2.pwd");
     assert_eq!(
         fs::read_to_string(started).unwrap().trim(),
         own.to_str().unwrap()
@@ -2407,7 +2410,7 @@ isolated_test!(
         let app = open(":memory:").await;
         let _lead = connect(&app, "r");
         let outside = restricted(&app).await;
-        // What takes the place of the folder, and what Fern says about it.
+        // What takes the place of the folder, and what Heldout says about it.
         type Replace<'a> = &'a dyn Fn(&str);
         let link = |name: &str| std::os::unix::fs::symlink(outside.path(), name).unwrap();
         let pipe = |name: &str| {
@@ -2541,7 +2544,7 @@ isolated_test!(a_late_task_starts_the_next_day_by_itself, async {
     assert_eq!(passes_in(0).await, 0);
     let late = queue(&app, "r", vec![task("hold-for-go late")]).await;
     assert_eq!(late[0]["reason"], "Start limit reached");
-    // The limit stays closed, so Fern looks once a minute and no more.
+    // The limit stays closed, so Heldout looks once a minute and no more.
     passes_in(0).await;
     let quiet = [
         passes_in(59).await,

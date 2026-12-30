@@ -16,7 +16,7 @@ fn request(args: &Value, emit: &impl Fn(Value)) {
 // Codex already deduplicates completed items and checks the current thread and turn.
 pub(super) fn completed(item: &Value, emit: &impl Fn(Value)) {
     if item["type"] == "mcpToolCall"
-        && item["server"] == "fern"
+        && item["server"] == "heldout"
         && item["tool"] == "show"
         && item["status"] == "completed"
         && item["error"].is_null()

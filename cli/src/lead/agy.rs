@@ -24,16 +24,16 @@ struct Activity {
     item: Value,
 }
 
-/// The Fern tool and the arguments in a call. Eager tools take direct parameters. The lazy wrapper
+/// The Heldout tool and the arguments in a call. Eager tools take direct parameters. The lazy wrapper
 /// nests them under Arguments.
-fn fern<'a>(name: &str, input: &'a Value) -> Option<(String, &'a Value)> {
-    if name == "call_mcp_tool" && input["ServerName"] == "fern" {
+fn heldout<'a>(name: &str, input: &'a Value) -> Option<(String, &'a Value)> {
+    if name == "call_mcp_tool" && input["ServerName"] == "heldout" {
         return Some((input["ToolName"].as_str()?.into(), &input["Arguments"]));
     }
-    Some((name.strip_prefix("mcp_fern_")?.into(), input))
+    Some((name.strip_prefix("mcp_heldout_")?.into(), input))
 }
 
-/// The arguments of a finished call of this Fern tool.
+/// The arguments of a finished call of this Heldout tool.
 pub(crate) fn called(row: &Value, tool: &str) -> Option<Value> {
     let step = &row["step_update"];
     let call = &step["tool_info"];
@@ -46,7 +46,7 @@ pub(crate) fn called(row: &Value, tool: &str) -> Option<Value> {
         Value::String(text) => serde_json::from_str(text).ok()?,
         value => value.clone(),
     };
-    let (name, args) = fern(call["name"].as_str()?, &input)?;
+    let (name, args) = heldout(call["name"].as_str()?, &input)?;
     (made && name == tool).then(|| args.clone())
 }
 
@@ -165,7 +165,7 @@ impl Decoder {
         let mut input = parsed.as_ref().unwrap_or(&tool["parameters"]);
         row.agents = agents["subagents"].as_array().map_or(row.agents, Vec::len);
         row.name = match name {
-            Some("call_mcp_tool") if input.is_null() && row.name.starts_with(activity::FERN) => {
+            Some("call_mcp_tool") if input.is_null() && row.name.starts_with(activity::HELDOUT) => {
                 row.name.clone()
             }
             Some(name) => name.into(),
@@ -174,10 +174,10 @@ impl Decoder {
             None if step["step_type"] == "tool" => "Tool".into(),
             None => "Subagent".into(),
         };
-        if let Some((method, args)) = fern(&row.name, input)
+        if let Some((method, args)) = heldout(&row.name, input)
             && method == "worker_send"
         {
-            row.name = format!("{}{method}", activity::FERN);
+            row.name = format!("{}{method}", activity::HELDOUT);
             input = args;
         }
         let mut next = row.item.clone();
@@ -189,8 +189,8 @@ impl Decoder {
         let workers = activity::workers(&agents["subagents"]);
         activity::merge(&mut next, json!({"worker":workers}));
         activity::merge(&mut next, activity::sources(&tool["output"]));
-        if row.name.starts_with(activity::FERN) {
-            activity::merge(&mut next, activity::fern_reply(&tool["output"]));
+        if row.name.starts_with(activity::HELDOUT) {
+            activity::merge(&mut next, activity::heldout_reply(&tool["output"]));
         }
         next["status"] = status.into();
         for error in [&tool["error"], &agents["error"]] {
@@ -394,7 +394,7 @@ mod tests {
     fn any_fragment_boundary_preserves_the_answer() {
         // Apply events the same way as the transcript. A final fragment can
         // coincidentally start with the whole prefix, e.g. "a" then "apple".
-        for text in ["aapple", "🌱🌱🌱\n", "hehello", "  x\n  x\n", "abcabcabc"] {
+        for text in ["aapple", "🧭🧭🧭\n", "hehello", "  x\n  x\n", "abcabcabc"] {
             for (offset, _) in text.char_indices() {
                 let (first, last) = text.split_at(offset);
                 let mut d = start();
@@ -538,17 +538,17 @@ mod tests {
     }
 
     #[test]
-    fn eager_fern_calls_identify_the_worker_and_use_direct_parameters() {
+    fn eager_heldout_calls_identify_the_worker_and_use_direct_parameters() {
         let step = |name: &str, input: Value| {
             json!({"event":"step_update","step_update":{"step_type":"tool","step_index":2,
             "state":"DONE","tool_name":name,"tool_info":{"name":name,"parameters":input,
             "output":r#"{"worker":"w1","status":"working"}"#}}})
         };
         let send = start().push(&step(
-            "mcp_fern_worker_send",
+            "mcp_heldout_worker_send",
             json!({"worker":"w1","message":"Go"}),
         ));
-        assert_eq!(send[0]["item"]["text"], "mcp__fern__worker_send");
+        assert_eq!(send[0]["item"]["text"], "mcp__heldout__worker_send");
         assert_eq!(send[0]["item"]["target"], "Go");
         assert_eq!(send[0]["item"]["worker"], "w1");
         let other = start().push(&step("mcp_other_worker_send", json!({})));
@@ -559,7 +559,7 @@ mod tests {
     fn a_successful_turn_keeps_a_rejected_task_failed() {
         let mut d = start();
         let mut row = json!({"event":"step_update","step_update":{
-            "step_index":2,"step_type":"tool","state":"ACTIVE","tool_name":"mcp_fern_task_queue",
+            "step_index":2,"step_type":"tool","state":"ACTIVE","tool_name":"mcp_heldout_task_queue",
             "tool_info":{"parameters":{"tasks":[{"title":"Pine"}]}}
         }});
         d.push(&row);
@@ -575,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn fern_calls_keep_their_names_and_worker_across_sparse_updates() {
+    fn heldout_calls_keep_their_names_and_worker_across_sparse_updates() {
         let step = |server: &str, tool: &str, args: Value| {
             json!({"event":"step_update","step_update":{"step_type":"tool","step_index":1,
             "state":"ACTIVE","tool_name":"call_mcp_tool","tool_info":{"parameters":{
@@ -584,8 +584,8 @@ mod tests {
         };
         let mut d = start();
         let send = json!({"worker":"w1","message":"Hello"});
-        let opened = d.push(&step("fern", "worker_send", send));
-        assert_eq!(opened[0]["item"]["text"], "mcp__fern__worker_send");
+        let opened = d.push(&step("heldout", "worker_send", send));
+        assert_eq!(opened[0]["item"]["text"], "mcp__heldout__worker_send");
         assert_eq!(opened[0]["item"]["target"], "Hello");
         let done = d.push(&json!({"event":"step_update","step_update":{
             "step_type":"tool","step_index":1,"state":"DONE","tool_name":"call_mcp_tool",

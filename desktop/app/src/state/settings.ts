@@ -5,7 +5,7 @@ import { pageTimers, type Timers } from "../lib/clock"
 import { Store } from "./store"
 
 export type Appearance = "system" | "light" | "dark"
-const appearanceKey = "fern.appearance.v1"
+const appearanceKey = "heldout.appearance.v1"
 
 function storedAppearance(): Appearance {
   // The bare word, without quotes.

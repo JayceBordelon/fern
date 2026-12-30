@@ -20,9 +20,9 @@ const FILES: &[(&str, &str)] = &[
 ];
 /// What names a startup file, where the user's own value waits for ours, and ours in the guard.
 const STARTUP: [(&str, &str, &str); 3] = [
-    ("ZDOTDIR", "FERN_ZDOTDIR", ""),
-    ("BASH_ENV", "FERN_BASH_ENV", "bash"),
-    ("CLAUDE_ENV_FILE", "FERN_CLAUDE_ENV_FILE", "claude"),
+    ("ZDOTDIR", "HELDOUT_ZDOTDIR", ""),
+    ("BASH_ENV", "HELDOUT_BASH_ENV", "bash"),
+    ("CLAUDE_ENV_FILE", "HELDOUT_CLAUDE_ENV_FILE", "claude"),
 ];
 
 /// Writes what is missing or from another version. A rename keeps it whole for running agents.
@@ -44,12 +44,12 @@ fn install(dir: &Path) -> Result<()> {
 }
 
 /// Guards one client and what it starts. The files of the user's shell still run. `shared` is a
-/// folder that the client's own sandbox can read, if that leaves out Fern's.
+/// folder that the client's own sandbox can read, if that leaves out Heldout's.
 pub(super) fn apply(command: &mut Command, shared: Option<&Path>) -> Result<()> {
     let dir = shared
         .map_or_else(crate::state_dir, Path::to_owned)
         .join("guard");
-    install(&dir).context("fern: could not write the guard against pattern kills")?;
+    install(&dir).context("heldout: could not write the guard against pattern kills")?;
     for (name, kept, file) in STARTUP {
         // Under another agent the variable already names a guard.
         let own = env::var_os(kept).or_else(|| env::var_os(name));
@@ -68,7 +68,7 @@ pub(super) fn apply(command: &mut Command, shared: Option<&Path>) -> Result<()> 
 /// # Safety
 /// No other thread may run.
 pub(crate) unsafe fn leave() -> Result<()> {
-    let (Some(dir), Some(_)) = (env::var_os("ZDOTDIR"), env::var_os("FERN_ZDOTDIR")) else {
+    let (Some(dir), Some(_)) = (env::var_os("ZDOTDIR"), env::var_os("HELDOUT_ZDOTDIR")) else {
         return Ok(());
     };
     let bin = Path::new(&dir).join("bin");
@@ -100,7 +100,7 @@ mod tests {
     const CALL: &str = r#"for name in pkill killall; do
     found=$(/usr/bin/which "$name")
     case $found in
-        "$ZDOTDIR"/bin/*|"$STANDIN"/*) "$name" -f fern-no-such-program; echo "$name $?" ;;
+        "$ZDOTDIR"/bin/*|"$STANDIN"/*) "$name" -f heldout-no-such-program; echo "$name $?" ;;
         *) echo "$name would be $found" ;;
     esac
 done
@@ -123,7 +123,7 @@ echo "profile $PROFILE""#;
         home
     }
 
-    /// The command Fern starts an agent with. The client is beside the stand-ins, so they come
+    /// The command Heldout starts an agent with. The client is beside the stand-ins, so they come
     /// before the system's programs on PATH.
     fn agent(harness: &str, home: &Path) -> Prepared {
         let exe = home.join("bin").join(harness);
@@ -141,7 +141,7 @@ echo "profile $PROFILE""#;
                 command.env(name, value);
             }
         }
-        command.env("HOME", home).env("FERN_ZDOTDIR", "");
+        command.env("HOME", home).env("HELDOUT_ZDOTDIR", "");
         command.env("STANDIN", standin).stdin(Stdio::null());
         command.output().unwrap()
     }
@@ -177,7 +177,7 @@ echo "profile $PROFILE""#;
                     let told = String::from_utf8_lossy(&out.stderr);
                     for name in ["pkill", "killall"] {
                         assert!(
-                            told.contains(&format!("fern: {name} did not run")),
+                            told.contains(&format!("heldout: {name} did not run")),
                             "{case}"
                         );
                     }
@@ -248,7 +248,7 @@ echo "profile $PROFILE""#;
             let kept = command
                 .as_std()
                 .get_envs()
-                .find(|(name, _)| *name == "FERN_ZDOTDIR");
+                .find(|(name, _)| *name == "HELDOUT_ZDOTDIR");
             assert_eq!(kept.unwrap().1, Some(own.unwrap_or_default()));
             unsafe { leave().unwrap() };
             for (name, value) in names.iter().zip(before) {

@@ -39,11 +39,11 @@ fn recall(origin: &Path) -> Result<Option<String>> {
     let mut repo = String::new();
     let read = copy::open_file(origin)
         .and_then(|file| Ok(file.take(libc::PATH_MAX as u64).read_to_string(&mut repo)?));
-    // It is empty if Fern stopped before it wrote the path.
+    // It is empty if Heldout stopped before it wrote the path.
     let path = repo.is_empty() || repo.starts_with('/') && !repo.contains('\n');
     ensure!(
         read.is_ok() && path,
-        "{} was not written by Fern.",
+        "{} was not written by Heldout.",
         origin.display()
     );
     Ok(Some(repo))
@@ -71,7 +71,7 @@ fn name(path: &Path) -> &str {
 
 fn branch(dir: &Path) -> String {
     format!(
-        "fern/{}/{}",
+        "heldout/{}/{}",
         dir.parent().map(name).unwrap_or_default(),
         name(dir)
     )
@@ -289,7 +289,7 @@ pub(super) async fn abandon(repo: &str, dir: &Path) -> Result<()> {
 pub(crate) fn worktree(cwd: &Path) -> Result<&Path> {
     cwd.ancestors()
         .find(|dir| is_worker(name(dir)) && dir.parent().is_some_and(managed))
-        .context("Not a worktree that Fern created.")
+        .context("Not a worktree that Heldout created.")
 }
 
 /// Brings back the folder that held `cwd`, at the same path and from its branch. The caller keeps
@@ -325,7 +325,7 @@ pub(crate) struct Folder {
 }
 
 /// The folders of all agents in `root`, and garbage that an interrupted pass left. A folder that
-/// was set aside when Fern stopped gets its name back.
+/// was set aside when Heldout stopped gets its name back.
 pub(crate) fn folders(root: &Path) -> Result<(Vec<Folder>, Vec<PathBuf>)> {
     let (mut folders, mut rest) = (Vec::new(), Vec::new());
     for run in fs::read_dir(root.join("runs"))? {
@@ -376,7 +376,7 @@ pub(crate) fn delete(paths: Vec<PathBuf>) -> tokio::sync::oneshot::Receiver<()> 
             if let Err(e) = fs::remove_dir_all(&path)
                 && e.kind() != ErrorKind::NotFound
             {
-                eprintln!("fern: could not delete {}: {e}", path.display());
+                eprintln!("heldout: could not delete {}: {e}", path.display());
             }
         }
         let _ = done.send(());

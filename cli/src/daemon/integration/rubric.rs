@@ -18,14 +18,14 @@ macro_rules! isolated_test {
     ($name:ident, $body:expr) => {
         #[tokio::test]
         async fn $name() {
-            if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
+            if env::var("HELDOUT_ISOLATED").as_deref() != Ok("1") {
                 let test = concat!("daemon::integration::rubric::", stringify!($name));
                 let printed = isolated(test);
                 assert!(!printed.contains(PRIVATE), "{printed}");
                 return;
             }
-            assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
-            let saves = "\nprintf '%s\\n' \"$record\" >> \"$FERN_AGENT.prompts\"\nprintf '%s\\n' \"$@\" >> \"$FERN_AGENT.args\"\nreplay \"$record\"\n";
+            assert_eq!(env::var_os("PATH"), env::var_os("HELDOUT_HOME"));
+            let saves = "\nprintf '%s\\n' \"$record\" >> \"$HELDOUT_AGENT.prompts\"\nprintf '%s\\n' \"$@\" >> \"$HELDOUT_AGENT.args\"\nreplay \"$record\"\n";
             let claude = STUB.replacen("\nreplay \"$record\"\n", saves, 1);
             assert_ne!(claude, STUB);
             fs::write("claude", claude).unwrap();
@@ -114,10 +114,10 @@ isolated_test!(
         until(&app, "r", "t1", "state", "done").await;
         use std::os::unix::fs::PermissionsExt;
         let hook = ".git/hooks/post-checkout";
-        let wait = "#!/bin/sh\n: > \"$FERN_HOME/preparing\"\nwhile [ ! -f \"$FERN_HOME/go-on\" ]; do /bin/sleep .02; done\n";
+        let wait = "#!/bin/sh\n: > \"$HELDOUT_HOME/preparing\"\nwhile [ ! -f \"$HELDOUT_HOME/go-on\" ]; do /bin/sleep .02; done\n";
         fs::write(hook, wait).unwrap();
         fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
-        let home = std::path::Path::new(&env::var("FERN_HOME").unwrap()).to_owned();
+        let home = std::path::Path::new(&env::var("HELDOUT_HOME").unwrap()).to_owned();
 
         // The first call also starts what is ready, so it answers only after the checkout.
         let withdraw = async {
@@ -259,7 +259,7 @@ isolated_test!(work_goes_on_with_exactly_what_has_to_change, async {
         "C2 failed on both looks",
         "worker_send if its approach is sound",
         "task_retry, with fresh if it is not",
-        "Fern adds your follow_up",
+        "Heldout adds your follow_up",
     ];
     has(reply["next"].as_str().unwrap(), &next, &[]);
     assert_eq!(seen(&app, "t1").await["state"], "failed");
@@ -356,7 +356,7 @@ isolated_test!(
         let told = turn(run.join("w3/w3.prompts").to_str().unwrap(), 1).await;
         let parts = [
             "again",
-            "Earlier work on this task exists. It is on branch fern/r/w1.",
+            "Earlier work on this task exists. It is on branch heldout/r/w1.",
             FIX,
         ];
         let none = ["holds.", "it is fine", "look", "C2", "attempt", "fail"];
@@ -405,8 +405,13 @@ isolated_test!(
         let earlier = "Earlier work on this task exists.";
         // The choice holds for one agent. The one after it goes on with the work again.
         for (n, fresh, says, none) in [
-            (2, true, gone, [earlier, "fern/r/w1"]),
-            (3, false, "It is on branch fern/r/w2.", [gone, "fern/r/w1"]),
+            (2, true, gone, [earlier, "heldout/r/w1"]),
+            (
+                3,
+                false,
+                "It is on branch heldout/r/w2.",
+                [gone, "heldout/r/w1"],
+            ),
         ] {
             let retry = json!({"task":"t1","fresh":fresh});
             let next = lead(&app, "r", "task_retry", retry).await.unwrap();
@@ -847,7 +852,7 @@ isolated_test!(each_agent_leaves_one_row_with_how_its_work_went, async {
         rows.collect::<rusqlite::Result<_>>().unwrap()
     };
     let how = "SELECT concat_ws(' ', task_id, attempt, result, follow_ups, failed_areas) FROM task_attempts
-        WHERE prompt_version = '".to_owned() + env!("FERN_PROMPT_VERSION") + "' AND role = 'implementer'
+        WHERE prompt_version = '".to_owned() + env!("HELDOUT_PROMPT_VERSION") + "' AND role = 'implementer'
         AND model = 'claude-sonnet-5-5' AND effort = 'medium' AND finished_ms >= started_ms
         ORDER BY task_id, attempt";
     let went = [
@@ -868,7 +873,7 @@ isolated_test!(each_agent_leaves_one_row_with_how_its_work_went, async {
         &[],
     );
 
-    // Turned off, Fern forgets them and writes no more.
+    // Turned off, Heldout forgets them and writes no more.
     let config = || fs::read_to_string(crate::config_dir().join("config.json")).unwrap();
     for (on, tasks) in [(false, vec![]), (true, vec!["t6"])] {
         let answer = app.keep_results(json!({ "on": on })).await.unwrap();
@@ -923,8 +928,8 @@ isolated_test!(a_wrong_criterion_is_corrected_and_blames_nobody, async {
 /// Asks the daemon as an agent does and returns every word of its answer.
 async fn hears(app: &App, agent: &str, method: &str, params: Value) -> String {
     let mut headers = HeaderMap::new();
-    headers.insert("x-fern-run", "r".parse().unwrap());
-    headers.insert("x-fern-agent", agent.parse().unwrap());
+    headers.insert("x-heldout-run", "r".parse().unwrap());
+    headers.insert("x-heldout-agent", agent.parse().unwrap());
     let asked = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
     let reply = tokio::spawn(dispatch(app.clone(), headers, asked));
     let body = reply.await.unwrap().into_body();

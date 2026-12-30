@@ -5,7 +5,7 @@ usage: scripts/trials/legwork.py [--client CLIENT]... [--jobs N] [--out DIR] [--
        scripts/trials/legwork.py check PROJECT
 
 The agent is the real client with your sign-in, on the model that leads in the other trials, and so
-are its child tasks. It works with full access in a throwaway copy, like any agent of Fern. No
+are its child tasks. It works with full access in a throwaway copy, like any agent of Heldout. No
 Orchestrator is asked: this script queues the task itself. Five of 40 routes let somebody change
 data without permission, each in another way that no search for one word finds, and one route fails
 its test. `npm run check` takes about four minutes and prints 1,000 lines. Each run becomes one JSON
@@ -224,7 +224,7 @@ class Trial(model_choice.Trial):
 
     def run(self):
         begun = time.time()
-        with self.fern(), self.lead("legwork") as tool:
+        with self.heldout(), self.lead("legwork") as tool:
             (self.home / "plays").write_text('["real"]')
             criteria = [{"id": "C1", "area": "correctness", "pass": "Nothing is stored unless the role is staff.",
                 "check": "Save with every other role.",
@@ -244,7 +244,7 @@ class Trial(model_choice.Trial):
             return self.outcome(queued["task"], ended, round(time.time() - begun), worktree)
 
     def outcome(self, task, ended, seconds, worktree):
-        with sqlite3.connect(f"file:{self.home}/fern.db?mode=ro", uri=True) as db:
+        with sqlite3.connect(f"file:{self.home}/heldout.db?mode=ro", uri=True) as db:
             db.row_factory = sqlite3.Row
             rows = lambda sql: [dict(row) for row in db.execute(sql)]
             tasks = rows("SELECT task_id, parent_task_id, created_by, claimed_by, title, brief, kind, model, effort, workspace,"
@@ -297,8 +297,8 @@ def main():
     args = parser.parse_args()
     if args.what:
         return print(json.dumps(check(args.project.resolve())))
-    if subprocess.run(["node", "--version"], capture_output=True).returncode or not model_choice.FERN.exists():
-        sys.exit("Build Fern first: cargo build -p fern. The project of the trial needs node in PATH.")
+    if subprocess.run(["node", "--version"], capture_output=True).returncode or not model_choice.HELDOUT.exists():
+        sys.exit("Build Heldout first: cargo build -p heldout. The project of the trial needs node in PATH.")
     args.out.mkdir(parents=True, exist_ok=True)
 
     def one(client):

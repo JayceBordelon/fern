@@ -89,6 +89,6 @@ export const prepare = ({ answers, signedOut, first = false, waiting, raced = fa
   if (busy || waiting?.hold === "busy") host.begin({ id: "endless", from: "user", text: "Go on." })
   if (live) host.later(2500, () => host.row("file", { seq: 1, agent_id: "w2", path: "src/queue/claim.ts" }))
   // The window remembers the last file of a chat.
-  localStorage.removeItem("fern.viewer.v1." + host.run)
+  localStorage.removeItem("heldout.viewer.v1." + host.run)
   return writing ? { narrow: () => true } : {}
 }

@@ -107,7 +107,7 @@ impl Hub {
             let id = id.clone();
             move |mut event: Value| {
                 (event["run"], event["id"]) = (run.clone().into(), id.clone().into());
-                let _ = events.send((FERN, event));
+                let _ = events.send((HELDOUT, event));
             }
         };
         tokio::spawn(attend(
@@ -174,7 +174,7 @@ impl Hub {
             while !self.commands.is_empty()
                 && let Some((number, event)) = heard.recv().await
             {
-                if number == FERN {
+                if number == HELDOUT {
                     self.ran(event).await;
                 }
             }
@@ -281,7 +281,7 @@ impl Hub {
         }
         let run = &self.session.run;
         if let Err(error) = self.app.store.session_told(run, commands).await {
-            eprintln!("fern: could not mark the result of a command as read: {error:#}");
+            eprintln!("heldout: could not mark the result of a command as read: {error:#}");
         }
     }
 
@@ -289,7 +289,7 @@ impl Hub {
     pub(super) async fn recall_commands(&mut self) {
         let untold = self.app.store.session_commands(&self.session.run).await;
         let untold = untold.unwrap_or_else(|error| {
-            eprintln!("fern: could not read the commands of the session: {error:#}");
+            eprintln!("heldout: could not read the commands of the session: {error:#}");
             Vec::new()
         });
         for (seq, mut row) in untold {
@@ -318,7 +318,7 @@ fn result(row: &Value) -> String {
     }
     let mut end = match row["status"].as_str() {
         Some("stopped") => "The user stopped it.".to_owned(),
-        Some("interrupted") => "It was cut off when the Fern daemon stopped.".to_owned(),
+        Some("interrupted") => "It was cut off when the Heldout daemon stopped.".to_owned(),
         _ => format!("Exit code: {}", row["code"]),
     };
     if let Some(reason) = row["reason"].as_str() {
@@ -332,7 +332,7 @@ fn result(row: &Value) -> String {
             "The end of its output. The first {cut} characters are left out here. All of it is in {file}."
         ),
         (Some(cut), None) => format!(
-            "The end of its output. The first {cut} characters are left out, and Fern could not keep them."
+            "The end of its output. The first {cut} characters are left out, and Heldout could not keep them."
         ),
     };
     let note = if output.is_empty() {
@@ -343,13 +343,16 @@ fn result(row: &Value) -> String {
     let body = crate::prompts::fill(
         include_str!("../../../prompts/command-result.txt"),
         &[
-            ("FERN_COMMAND", &named),
-            ("FERN_END", &end),
-            ("FERN_OUTPUT_NOTE", &note),
-            ("FERN_OUTPUT", output),
+            ("HELDOUT_COMMAND", &named),
+            ("HELDOUT_END", &end),
+            ("HELDOUT_OUTPUT_NOTE", &note),
+            ("HELDOUT_OUTPUT", output),
         ],
     );
-    format!("<fern source=\"command\">\n{}\n</fern>", body.trim_end())
+    format!(
+        "<heldout source=\"command\">\n{}\n</heldout>",
+        body.trim_end()
+    )
 }
 
 // ---- the process
@@ -495,7 +498,7 @@ async fn create(path: &Path) -> Option<File> {
     };
     let created: std::io::Result<File> = created.await;
     if let Err(error) = &created {
-        eprintln!("fern: could not keep the output of a command: {error}");
+        eprintln!("heldout: could not keep the output of a command: {error}");
     }
     created.ok()
 }
@@ -676,7 +679,7 @@ mod tests {
             (b"\x1b(B\x1b[?25l\x1b=a\x1b[Kb", "ab"),
             (b"10%\r20%\r\nend\r\n", "10%\n20%\nend\n"),
             (b"a\tx\x07", "a\tx"),
-            ("Größe 🌿".as_bytes(), "Größe 🌿"),
+            ("Größe 🧭".as_bytes(), "Größe 🧭"),
             (b"a\xffb\xc3", "a\u{fffd}b"),
             (b"\xf0\x9f\x8c.", "\u{fffd}."),
             (b"\x00a\x9b", "a\u{fffd}"),

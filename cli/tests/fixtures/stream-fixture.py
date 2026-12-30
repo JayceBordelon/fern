@@ -61,7 +61,7 @@ total_usage = {}
 def send(data):
     # Always split a multibyte character across writes when present.
     buf = (json.dumps(data, ensure_ascii=False) + "\n").encode()
-    middle = max(1, buf.find("🌿".encode()) + 1)
+    middle = max(1, buf.find("🧭".encode()) + 1)
     os.write(1, buf[:middle])
     os.write(1, buf[middle:])
 
@@ -78,7 +78,7 @@ def read(content):
 
 PROPOSAL = dict(server="fixture", operation="get_issue", resource="abc", arguments={"id":"abc"})
 
-SERVER = "fern"
+SERVER = "heldout"
 HANDOFF = f"mcp__{SERVER}__handoff"
 SHOW = f"mcp__{SERVER}__show"
 RECORDED = Path(__file__).resolve().with_name("agy-tools.jsonl")
@@ -119,7 +119,7 @@ CHECK = "I’ll check how `slugify` handles whitespace and run the three slug te
 TEST = "python3 -m unittest tests.test_slug"
 OUTPUT = "Ran 3 tests in 0.012s\n\nOK\n"
 CODE = 'def slugify(title):\n    return "-".join(title.lower().split())'
-ANSWER = f"""### Slug tests passed 🌿
+ANSWER = f"""### Slug tests passed 🧭
 
 **All 3 cases passed.** In `src/slug.py`, `split()` trims the ends and groups consecutive spaces.
 
@@ -129,8 +129,8 @@ ANSWER = f"""### Slug tests passed 🌿
 
 | Title | Slug |
 | --- | --- |
-| `Red Fern` | `red-fern` |
-| `  Red   Fern  ` | `red-fern` |
+| `Red Heldout` | `red-heldout` |
+| `  Red   Heldout  ` | `red-heldout` |
 | Only spaces | `""` |
 
 No files changed."""
@@ -292,17 +292,17 @@ def agy_demo():
     message(5, ANSWER, 896, 160)
     send(dict(event="result", result=dict(status="SUCCESS", conversation_id=thread, response=ANSWER)))
 
-# An Orchestrator and its agent, who use Fern's own tools as a real client does.
+# An Orchestrator and its agent, who use Heldout's own tools as a real client does.
 JOB = "Change the greeting in greeting.txt. Ask for the name first."
 
-class Fern:
-    """The relay to Fern's tools, started from what Fern put into the arguments."""
+class Heldout:
+    """The relay to Heldout's tools, started from what Heldout put into the arguments."""
     def __init__(self):
         if driver == "codex":
-            own = dict(arg.split("=", 1) for arg in sys.argv if arg.startswith("mcp_servers.fern."))
-            command, args = (json.loads(own["mcp_servers.fern."+key]) for key in ("command", "args"))
+            own = dict(arg.split("=", 1) for arg in sys.argv if arg.startswith("mcp_servers.heldout."))
+            command, args = (json.loads(own["mcp_servers.heldout."+key]) for key in ("command", "args"))
         else:
-            server = json.loads(sys.argv[sys.argv.index("--mcp-config")+1])["mcpServers"]["fern"]
+            server = json.loads(sys.argv[sys.argv.index("--mcp-config")+1])["mcpServers"]["heldout"]
             command, args = server["command"], server["args"]
         self.relay = subprocess.Popen([command, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     def __call__(self, name, **arguments):
@@ -310,29 +310,29 @@ class Fern:
         print(json.dumps(call), file=self.relay.stdin, flush=True)
         result = json.loads(self.relay.stdout.readline())["result"]
         assert not result.get("isError"), result
-fern = None
+heldout = None
 
 def lead(value):
     """What the Orchestrator does with a message, and what it says then. None if it is not for a crew."""
-    global fern
+    global heldout
     wrote = re.search(r"^(w\d+) · .* · (question|done).* · #(\d+)", value, re.M)
     reply = re.match(r"> .* (w\d+) asks \(#(\d+)\)\n(?:> .*\n)+\n(.*)", value)
     if not (value == "crew" or wrote or reply):
         return None
-    fern = fern or Fern()
+    heldout = heldout or Heldout()
     if value == "crew":
         named = {"id": "C1", "area": "correctness", "pass": "The greeting names the person.",
                  "check": "Read greeting.txt.", "basis": dict(kind="task", text="Change the greeting")}
-        fern("task_queue", tasks=[dict(title="Fix the greeting", prompt=JOB, kind="implement",
+        heldout("task_queue", tasks=[dict(title="Fix the greeting", prompt=JOB, kind="implement",
                                        model="claude-sonnet-5-6", workspace="own", criteria=[named])])
         return "An agent fixes the greeting."
     if reply:
-        fern("worker_send", worker=reply[1], re=int(reply[2]), message=reply[3])
+        heldout("worker_send", worker=reply[1], re=int(reply[2]), message=reply[3])
         return "The agent has your answer."
     if wrote[2] == "question":
-        fern("refer_to_user", agent=wrote[1], seq=int(wrote[3]))
+        heldout("refer_to_user", agent=wrote[1], seq=int(wrote[3]))
         return "The agent needs a name from you."
-    fern("task_grade", task="t1", grades=[dict(id="C1", result="pass", evidence="greeting.txt names Ada")])
+    heldout("task_grade", task="t1", grades=[dict(id="C1", result="pass", evidence="greeting.txt names Ada")])
     return "The greeting is fixed."
 
 for line in sys.stdin:
@@ -353,7 +353,7 @@ for line in sys.stdin:
             Path("lost").unlink()
             send({"id":rid,"error":{"code":-32600,"message":f"no rollout found for thread id {p['threadId']}"}})
         elif method in ("thread/start","thread/resume"):
-            items = [{"id":"saved","type":"agentMessage","text":"Resumed fixture 🌿"}] if method.endswith("resume") else []
+            items = [{"id":"saved","type":"agentMessage","text":"Resumed fixture 🧭"}] if method.endswith("resume") else []
             reply({"thread":{"id":thread,"turns":[{"items":items}]},"sandbox":{"type":"workspaceWrite"}})
         elif method == "mcpServerStatus/list":
             if p.get("cursor") == "2":
@@ -448,7 +448,7 @@ for line in sys.stdin:
                 done(value)
             elif value == "Use uv instead of pip.":
                 done("I will use uv.")
-            elif value.startswith("Handoff update from Fern: "):
+            elif value.startswith("Handoff update from Heldout: "):
                 done("Read the handoff update.")
             elif (said := lead(value)) is not None:
                 done(said)
@@ -482,7 +482,7 @@ for line in sys.stdin:
             elif value == "fail":
                 event("turn/completed",turn={"id":str(turn),"status":"failed","error":{"message":"Fixture turn failed"}})
             else:
-                event("item/agentMessage/delta",itemId=str(turn),delta="Checking 🌿")
+                event("item/agentMessage/delta",itemId=str(turn),delta="Checking 🧭")
                 if value != "hold":
                     send({"method":"mcpServer/elicitation/request","id":"ask","params":{"threadId":thread,
                         "serverName":"computer-use","mode":"form","message":"Fixture only. Allow one simulated action?",
@@ -499,7 +499,7 @@ for line in sys.stdin:
             if not waiting:
                 done("All ten requests answered once.")
         elif rid == "ask":
-            done("**Fixture "+request["result"]["action"]+"** 🌿")
+            done("**Fixture "+request["result"]["action"]+"** 🧭")
         elif method == "turn/interrupt":
             reply({})
             if review:
@@ -752,15 +752,15 @@ for line in sys.stdin:
         reached = {"mcp_servers":[{"name":SERVER,"status":"connected"}]} if value == "approve" else {}
         send({"type":"system","subtype":"init","session_id":thread,**reached})
         if JOB in value:
-            fern = Fern()
+            heldout = Heldout()
             Path("greeting.txt").write_text("Good morning\n")
-            fern("tell_parent", kind="question", text="Which name goes into the greeting?")
+            heldout("tell_parent", kind="question", text="Which name goes into the greeting?")
             finish("I wait for the name.")
             continue
         if "The name is Ada." in value:
-            fern = fern or Fern()
+            heldout = heldout or Heldout()
             Path("greeting.txt").write_text("Good morning, Ada\n")
-            fern("task_done", summary="The greeting names Ada.")
+            heldout("task_done", summary="The greeting names Ada.")
             finish("Done.")
             continue
         if value == "behind":
@@ -772,7 +772,7 @@ for line in sys.stdin:
         if value == "notify":
             finish("Scheduled")
             notification()
-            name = "mcp__fern__roles_list"
+            name = "mcp__heldout__roles_list"
             send(dict(type="control_request",request_id="roles",request=dict(
                 subtype="can_use_tool",tool_name=name,input={})))
             assert answer("roles") == "allow"
@@ -791,7 +791,7 @@ for line in sys.stdin:
             tool = hold()
             finish(f"{os.getpid()} {tool.pid}")
             continue
-        if value.startswith('<fern source="workers">'):
+        if value.startswith('<heldout source="workers">'):
             assert tool.poll() is None
             finish(f"{os.getpid()} {tool.pid}")
             continue
@@ -811,7 +811,7 @@ for line in sys.stdin:
                 ("worker_start", dict(title="Check", task="Read", prompt="Test")),
             ]:
                 send(dict(type="control_request", request_id=tool, request=dict(
-                    subtype="can_use_tool", tool_name=f"mcp__fern__{tool}", input=args)))
+                    subtype="can_use_tool", tool_name=f"mcp__heldout__{tool}", input=args)))
                 reply = json.loads(sys.stdin.readline())["response"]
                 assert reply["request_id"] == tool
                 assert reply["response"] == dict(behavior="allow", updatedInput=args)
@@ -834,7 +834,7 @@ for line in sys.stdin:
             if value == "late-steer":
                 send(dict(type="assistant",message=dict(id="m",content=[dict(type="text",text="First answer")])))
             extra = json.loads(sys.stdin.readline())
-            # Fern can add a note about questions below it.
+            # Heldout can add a note about questions below it.
             assert read(extra["message"]["content"]).split("\n")[0] == "more"
             # Neither a tool result nor an agent's user row is a receipt.
             send(dict(type="user",message=dict(content=[dict(type="tool_result",tool_use_id="t")])))
@@ -983,11 +983,11 @@ for line in sys.stdin:
                 "delta":{"type":"text_delta","text":str(tool.pid)}}})
             tool.wait()
             break
-        for part in ("Claude ","**fixture**"," 🌿"):
+        for part in ("Claude ","**fixture**"," 🧭"):
             send({"type":"stream_event","event":{"type":"content_block_delta","index":0,
                 "delta":{"type":"text_delta","text":part}}})
             pause(80)
-        finish("Claude **fixture** 🌿")
+        finish("Claude **fixture** 🧭")
         continue
     else:
         assert request["event"] == "user" and request["message"]["content"]
@@ -1033,9 +1033,9 @@ for line in sys.stdin:
                 "conversation_id":thread,"text_delta":str(tool.pid),"state":"ACTIVE"}})
             tool.wait()
             break
-        for state,part in (("ACTIVE","Antigravity "),("ACTIVE","**fixture**"),("DONE"," 🌿")):
+        for state,part in (("ACTIVE","Antigravity "),("ACTIVE","**fixture**"),("DONE"," 🧭")):
             send({"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response",
                 "conversation_id":thread,"text_delta":part,"state":state}})
             pause(80)
-        send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":"Antigravity **fixture** 🌿"}})
+        send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":"Antigravity **fixture** 🧭"}})
         break

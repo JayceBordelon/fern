@@ -99,7 +99,7 @@ describe("Settings", () => {
     night.dispatchEvent(new Event("change"))
     expect(shown()).toBe("dark")
     mode.set("light")
-    expect([shown(), localStorage.getItem("fern.appearance.v1"), followAppearance(root, night as never).get()]).toEqual(["light", "light", "light"])
+    expect([shown(), localStorage.getItem("heldout.appearance.v1"), followAppearance(root, night as never).get()]).toEqual(["light", "light", "light"])
   })
 })
 
@@ -183,7 +183,7 @@ describe("Connections", () => {
     const { client, check } = setup(), secret = { url: "CANARY", command: "CANARY", env: { TOKEN: "CANARY" } }
     await check("claude", { servers: [
       server("archived", "disabled"), server("<b>notes</b>", "constructor"), server("plugin:slack:slack"), server("unreachable", "failed"), server("workspace", "unchecked"),
-      server("project_docs", "approval"), server("claude.ai Gmail", "auth"), server("personal", "denied"), server("fern"), { name: { CANARY: 1 } },
+      server("project_docs", "approval"), server("claude.ai Gmail", "auth"), server("personal", "denied"), server("heldout"), { name: { CANARY: 1 } },
     ].map((one) => ({ ...one, ...secret })) })
     expect(client("claude")).toMatchObject({ summary: "4 require action", also: "1 connected", tone: "act" })
     expect(client("claude").rows.map(({ label, source, text, tone, step }) => [label, source, text, tone, !!step])).toEqual([

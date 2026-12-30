@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest"
 import { browser, chrome, limits } from "../../tests/chromium.mjs"
 import { models } from "./page"
 
-const root = fileURLToPath(new URL("..", import.meta.url)), dist = mkdtempSync(join(tmpdir(), "fern-page-"))
+const root = fileURLToPath(new URL("..", import.meta.url)), dist = mkdtempSync(join(tmpdir(), "heldout-page-"))
 // The build takes longer than the 10 s of a hook on a busy runner.
 beforeAll(() => build({ root, logLevel: "error", build: { outDir: dist, emptyOutDir: true } }), 60_000)
 afterAll(() => rmSync(dist, { recursive: true, force: true }))

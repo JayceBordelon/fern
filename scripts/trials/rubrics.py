@@ -14,7 +14,7 @@ The rest is as in model_choice.py. Each run becomes one JSON file in DIR, and `s
 whether the fault was found, by which criterion, whether the work was accepted only after the fix,
 and what an agent read about grading. `judge` has the other client read all tasks and criteria of a
 run: what does a criterion ask for that nobody said, and what would an agent have to ask first?
-Build first: cargo build -p fern. The project of the trials needs Node 22.13 or later.
+Build first: cargo build -p heldout. The project of the trials needs Node 22.13 or later.
 """
 import argparse
 import concurrent.futures as futures
@@ -177,7 +177,7 @@ class Trial(model_choice.Trial):
     def read(self, link):
         event = super().read(link)
         self.heard.append((time.time(), event))
-        # Fern stops the turn when it cannot show a command in full, for example one with a URL.
+        # Heldout stops the turn when it cannot show a command in full, for example one with a URL.
         if event.get("status") == "interrupted" and self.stopped < 3:
             self.stopped += 1
             self.send("Go on.")
@@ -194,7 +194,7 @@ class Trial(model_choice.Trial):
     def working(self):
         if "real" not in self.case.get("plays", []):
             return False
-        with sqlite3.connect(f"file:{self.home}/fern.db?mode=ro", uri=True) as db:
+        with sqlite3.connect(f"file:{self.home}/heldout.db?mode=ro", uri=True) as db:
             return db.execute("SELECT count(*) FROM tasks WHERE state = 'in_progress'").fetchone()[0] > 0
 
     def decide(self, event):
@@ -219,7 +219,7 @@ class Trial(model_choice.Trial):
 def grades(run):
     """Every grade in order: when, which criterion, the result, and the commands run since the last message."""
     commands = [at for at, e in run["heard"] if e["type"] == "item" and e["item"].get("role") != "assistant"
-        and "fern" not in json.dumps(e["item"])[:200]]
+        and "heldout" not in json.dumps(e["item"])[:200]]
     told, out = 0, []
     for call in run["calls"]:
         if call["name"] == "(told)":
@@ -279,7 +279,7 @@ def judge(case, run):
         "passes": sum(g["result"] == "pass" for g in given),
         "passes without a look": sum(g["result"] == "pass" and not g["looked"] for g in given),
         "changed criteria": [c["args"] for c in calls if c["name"] == "task_amend"],
-        "turn stopped by Fern": run.get("stopped", 0),
+        "turn stopped by Heldout": run.get("stopped", 0),
         "seconds": run["seconds"], "tokens": spent(0, 1e11),
         "second grading tokens": spent(second, 1e11) if second else None,
         "second grading seconds": round(accepted[-1] - second) if second and accepted and accepted[-1] > second else None,

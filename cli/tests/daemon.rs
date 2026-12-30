@@ -1,6 +1,6 @@
 //! A real daemon, a real Orchestrator relay and stub clients, each its own process.
 #![cfg(unix)]
-use fern::local::{Frames, Session};
+use heldout::local::{Frames, Session};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -18,18 +18,18 @@ use std::{
 /// Names a session, takes the task and works until a file lets it finish or fail. A resumed one answers.
 const CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
-echo $$ >> "$FERN_HOME/$FERN_AGENT.pids"
-printf '%s' "$FERN_WORKER_TOKEN" > "$FERN_HOME/$FERN_AGENT.token"
-printf '%s\n' "$*" > "$FERN_HOME/$FERN_AGENT.args"
-echo '{"type":"system","subtype":"init","session_id":"s-'"$FERN_AGENT"'"}'
+echo $$ >> "$HELDOUT_HOME/$HELDOUT_AGENT.pids"
+printf '%s' "$HELDOUT_WORKER_TOKEN" > "$HELDOUT_HOME/$HELDOUT_AGENT.token"
+printf '%s\n' "$*" > "$HELDOUT_HOME/$HELDOUT_AGENT.args"
+echo '{"type":"system","subtype":"init","session_id":"s-'"$HELDOUT_AGENT"'"}'
 IFS= read -r record || exit 2
-: > "$FERN_HOME/$FERN_AGENT.read"
+: > "$HELDOUT_HOME/$HELDOUT_AGENT.read"
 printf '{"isReplay":true,%s\n' "${record#?}"
 for last; do [ "$last" = --resume ] && { echo '{"type":"result","result":"went on"}'; exit 0; }; done
-while [ ! -f "$FERN_HOME/go" ]; do
+while [ ! -f "$HELDOUT_HOME/go" ]; do
   # The daemon of a test is killed, so only the folder says that the test is over.
-  [ -d "$FERN_HOME" ] || exit 1
-  [ -f "$FERN_HOME/$FERN_AGENT.fail" ] && { echo '{"type":"result","result":"no tests ran","is_error":true}'; exit 1; }
+  [ -d "$HELDOUT_HOME" ] || exit 1
+  [ -f "$HELDOUT_HOME/$HELDOUT_AGENT.fail" ] && { echo '{"type":"result","result":"no tests ran","is_error":true}'; exit 1; }
   /bin/sleep 0.02
 done
 echo '{"type":"result","result":"finished"}'
@@ -37,13 +37,13 @@ echo '{"type":"result","result":"finished"}'
 
 /// Holds sleep off on Linux. A Mac has the real `caffeinate`.
 const INHIBIT: &str = r#"#!/bin/sh
-echo $$ >> "$FERN_HOME/inhibit.pids"
+echo $$ >> "$HELDOUT_HOME/inhibit.pids"
 exec cat
 "#;
 
 /// The server is asked about a sign-in once a day, so this one never reaches the network.
 const SIGNED_IN: &str =
-    r#"{"email":"fern@example.org","refresh_token":"r","checked_ms":4102444800000}"#;
+    r#"{"email":"heldout@example.org","refresh_token":"r","checked_ms":4102444800000}"#;
 
 struct Home {
     dir: tempfile::TempDir,
@@ -53,7 +53,10 @@ struct Home {
 impl Home {
     fn new() -> Self {
         // The path of a private socket must stay short.
-        let dir = tempfile::Builder::new().prefix("fern-").tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("heldout-")
+            .tempdir()
+            .unwrap();
         for (name, script) in [("claude", CLAUDE), ("systemd-inhibit", INHIBIT)] {
             let path = dir.path().join(name);
             fs::write(&path, script).unwrap();
@@ -74,8 +77,7 @@ impl Home {
         );
         fs::create_dir(home.path("chat")).unwrap();
         symlink(fixture, home.path("chat/claude")).unwrap();
-        let chat =
-            r#"[ -n "$FERN_AGENT" ] || [ "$1" = auth ] || exec "$FERN_HOME/chat/claude" "$@""#;
+        let chat = r#"[ -n "$HELDOUT_AGENT" ] || [ "$1" = auth ] || exec "$HELDOUT_HOME/chat/claude" "$@""#;
         let script = CLAUDE.replacen('\n', &format!("\n{chat}\n"), 1);
         fs::write(home.path("claude"), script).unwrap();
         home
@@ -96,7 +98,12 @@ impl Home {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let who = ["-c", "user.name=Fern", "-c", "user.email=fern@example.org"];
+        let who = [
+            "-c",
+            "user.name=Heldout",
+            "-c",
+            "user.email=heldout@example.org",
+        ];
         let run = Command::new("git")
             .args(who)
             .args(args)
@@ -115,8 +122,8 @@ impl Home {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    fn fern(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fern"));
+    fn heldout(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_heldout"));
         command
             .args(args)
             .env_clear()
@@ -125,15 +132,15 @@ impl Home {
                 format!("{}:/usr/bin:/bin", self.dir.path().display()),
             )
             .env("HOME", self.dir.path())
-            .env("FERN_HOME", self.dir.path())
-            .env("FERN_HTTP_PORT", self.ports[0].to_string())
-            .env("FERN_OTLP_PORT", self.ports[1].to_string())
+            .env("HELDOUT_HOME", self.dir.path())
+            .env("HELDOUT_HTTP_PORT", self.ports[0].to_string())
+            .env("HELDOUT_OTLP_PORT", self.ports[1].to_string())
             .current_dir(self.dir.path());
         command
     }
 
     fn daemon(&self) -> Process {
-        self.started(self.fern(&["daemon"]))
+        self.started(self.heldout(&["daemon"]))
     }
 
     fn api(&self) -> reqwest::Client {
@@ -228,14 +235,14 @@ struct Lead {
 
 impl Lead {
     fn connect(home: &Home, run: &str) -> Self {
-        Self::relay(home.fern(&["mcp", "--run", run]))
+        Self::relay(home.heldout(&["mcp", "--run", run]))
     }
 
     /// The tools of a running agent, over the relay its own client would start.
     fn agent(home: &Home, run: &str, id: &str) -> Self {
         let token = fs::read_to_string(home.path(&format!("{id}.token"))).unwrap();
-        let mut command = home.fern(&["mcp", "--run", run, "--agent", id]);
-        command.env("FERN_WORKER_TOKEN", token);
+        let mut command = home.heldout(&["mcp", "--run", run, "--agent", id]);
+        command.env("HELDOUT_WORKER_TOKEN", token);
         Self::relay(command)
     }
 
@@ -385,33 +392,33 @@ fn a_killed_daemon_leaves_no_agent_running_and_starts_none_again() {
 /// What the app does when its connection to the daemon ends, after each way a daemon can end.
 #[tokio::test]
 async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
-    if env::var_os("TEST_FERN_STOPPED").is_none() {
+    if env::var_os("TEST_HELDOUT_STOPPED").is_none() {
         let home = Home::new();
         let mut test = Command::new(env::current_exe().unwrap());
-        let vars = home.fern(&[]);
+        let vars = home.heldout(&[]);
         test.env_clear();
         test.envs(
             vars.get_envs()
                 .filter_map(|(name, value)| Some((name, value?))),
         );
-        test.env("TEST_FERN_STOPPED", "1");
+        test.env("TEST_HELDOUT_STOPPED", "1");
         test.args([
             "--exact",
             "the_app_starts_a_daemon_again_unless_the_user_stopped_it",
         ]);
         let ended = test.output().unwrap();
         // The app's daemon is no child of the test.
-        home.fern(&["stop"]).output().unwrap();
+        home.heldout(&["stop"]).output().unwrap();
         assert!(ended.status.success(), "{ended:?}");
         return;
     }
-    fern::configure_ports().unwrap();
-    let home = fern::state_dir();
+    heldout::configure_ports().unwrap();
+    let home = heldout::state_dir();
     let engine = home.join("engine");
     let script = format!(
         "#!/bin/sh\necho $$ > {}\nexec {} \"$@\"\n",
         home.join("daemon.pid").display(),
-        env!("CARGO_BIN_EXE_fern")
+        env!("CARGO_BIN_EXE_heldout")
     );
     fs::write(&engine, script).unwrap();
     fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
@@ -422,22 +429,22 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
     // A busy computer can need more than one try.
     let start = async || {
         for _ in 0..3 {
-            if let Ok(ready) = fern::transport::ensure_desktop_daemon(&engine, &path).await {
+            if let Ok(ready) = heldout::transport::ensure_desktop_daemon(&engine, &path).await {
                 return ready;
             }
-            if fern::transport::stopped() {
+            if heldout::transport::stopped() {
                 break;
             }
         }
         false
     };
     let stop = || {
-        let url = format!("{}/stop", fern::daemon_url());
-        fern::local::http()
+        let url = format!("{}/stop", heldout::daemon_url());
+        heldout::local::http()
             .post(url)
-            .header("x-fern-stop", "1")
+            .header("x-heldout-stop", "1")
             .header(
-                "x-fern-home",
+                "x-heldout-home",
                 home.canonicalize().unwrap().to_str().unwrap(),
             )
     };
@@ -451,22 +458,22 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
             drop(std::os::unix::net::UnixListener::bind(&api).unwrap());
             fs::set_permissions(&api, fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let desktop = fern::transport::ensure_desktop_daemon(&engine, &path)
+        let desktop = heldout::transport::ensure_desktop_daemon(&engine, &path)
             .await
             .unwrap_err();
-        let cli = fern::transport::stop().await.unwrap_err();
+        let cli = heldout::transport::stop().await.unwrap_err();
         fs::rename(&hidden, &api).unwrap();
         assert_eq!(desktop.to_string(), cli.to_string());
-        assert!(desktop.to_string().contains("older Fern"));
-        assert!(desktop.to_string().contains("fern stop"));
-        assert!(fern::local::ready().await);
+        assert!(desktop.to_string().contains("older Heldout"));
+        assert!(desktop.to_string().contains("heldout stop"));
+        assert!(heldout::local::ready().await);
     }
     for (end, again) in [
         ("killed", true),
         ("replaced by an update", true),
         ("stopped over HTTP", false),
-        ("fern stop", false),
-        ("fern stop, but it had crashed", false),
+        ("heldout stop", false),
+        ("heldout stop, but it had crashed", false),
     ] {
         assert!(start().await, "before {end}");
         let session = Session::new(&home);
@@ -476,29 +483,29 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
             // SAFETY: this only sends a signal to the daemon that this test started.
             assert_eq!(unsafe { libc::kill(pid.trim().parse().unwrap(), 9) }, 0);
         };
-        let fern = || {
-            let mut fern = Command::new(env!("CARGO_BIN_EXE_fern"));
-            assert!(fern.arg("stop").status().unwrap().success());
+        let heldout = || {
+            let mut heldout = Command::new(env!("CARGO_BIN_EXE_heldout"));
+            assert!(heldout.arg("stop").status().unwrap().success());
         };
         match end {
             "killed" => kill(),
             "replaced by an update" => {
-                let idle = stop().header("x-fern-if-idle", fern::VERSION);
+                let idle = stop().header("x-heldout-if-idle", heldout::VERSION);
                 idle.send().await.unwrap();
             }
             "stopped over HTTP" => {
                 stop().send().await.unwrap();
             }
-            "fern stop" => fern(),
+            "heldout stop" => heldout(),
             _ => {
                 kill();
-                fern();
+                heldout();
             }
         }
         while frames.next().await.is_some() {}
         // The last answers of a daemon on its way out do not count.
-        while fern::local::http()
-            .get(format!("{}/health", fern::daemon_url()))
+        while heldout::local::http()
+            .get(format!("{}/health", heldout::daemon_url()))
             .send()
             .await
             .is_ok()
@@ -507,8 +514,8 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
             assert!(api.exists(), "restart with a stale socket");
         }
         assert_eq!(start().await, again, "{end}");
-        assert_eq!(fern::transport::stopped(), !again, "{end}");
-        fern::transport::clear_stopped();
+        assert_eq!(heldout::transport::stopped(), !again, "{end}");
+        heldout::transport::clear_stopped();
     }
 }
 
@@ -518,9 +525,9 @@ async fn only_the_daemon_of_its_own_folder_stops() {
     let (home, other) = (Home::new(), Home::new());
     let mut daemon = home.daemon();
     let [http, otlp] = home.ports.map(|port| port.to_string());
-    let ports = [("FERN_HTTP_PORT", &http), ("FERN_OTLP_PORT", &otlp)];
+    let ports = [("HELDOUT_HTTP_PORT", &http), ("HELDOUT_OTLP_PORT", &otlp)];
     for args in [&["stop"][..], &["daemon", "stop"]] {
-        let refused = other.fern(args).envs(ports).output().unwrap();
+        let refused = other.heldout(args).envs(ports).output().unwrap();
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
         let error = String::from_utf8(refused.stderr).unwrap();
         let folder = other.dir.path().canonicalize().unwrap();
@@ -532,17 +539,17 @@ async fn only_the_daemon_of_its_own_folder_stops() {
     let update = home
         .api()
         .post(format!("http://127.0.0.1:{http}/stop"))
-        .header("x-fern-stop", "1")
-        .header("x-fern-if-idle", fern::VERSION)
-        .header("x-fern-home", other.dir.path().to_str().unwrap());
+        .header("x-heldout-stop", "1")
+        .header("x-heldout-if-idle", heldout::VERSION)
+        .header("x-heldout-home", other.dir.path().to_str().unwrap());
     assert_eq!(update.send().await.unwrap().status(), 421);
     assert!(daemon.0.try_wait().unwrap().is_none());
 
     // The same folder under another name is the same folder.
     let link = other.path("link");
     symlink(home.dir.path(), &link).unwrap();
-    let mut stop = home.fern(&["stop"]);
-    let stopped = stop.env("FERN_HOME", &link).output().unwrap();
+    let mut stop = home.heldout(&["stop"]);
+    let stopped = stop.env("HELDOUT_HOME", &link).output().unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
     assert!(daemon.0.wait().unwrap().success());
 }
@@ -562,16 +569,16 @@ fn a_daemon_that_starts_during_a_shutdown_waits_for_its_end() {
         let status = lead.call("worker_status", json!({"worker":"w1"}));
         (!status["session"].is_null()).then_some(())
     });
-    let stop = home.fern(&["daemon", "stop"]).output().unwrap();
+    let stop = home.heldout(&["daemon", "stop"]).output().unwrap();
     assert!(stop.status.success(), "{stop:?}");
     assert!(old.0.try_wait().unwrap().is_none(), "the shutdown is over");
 
-    let _new = Process(home.fern(&["daemon"]).spawn().unwrap());
+    let _new = Process(home.heldout(&["daemon"]).spawn().unwrap());
     soon("its port", || {
         std::net::TcpStream::connect(("127.0.0.1", home.ports[0])).ok()
     });
-    // Whoever starts Fern meanwhile gets the new daemon and no error.
-    let mut client = home.fern(&["tasks", "--run", "r"]);
+    // Whoever starts Heldout meanwhile gets the new daemon and no error.
+    let mut client = home.heldout(&["tasks", "--run", "r"]);
     let client = client.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let health = format!("http://127.0.0.1:{}/health", home.ports[0]);
     // The private socket appears after the lock is free. Check the first health response.
@@ -675,7 +682,7 @@ fn a_chosen_model_reaches_the_client_and_only_its_queuer_changes_it() {
     let refresh = Command::new("/usr/bin/curl")
         .arg("--unix-socket")
         .arg(home.path("ipc/api.sock"))
-        .args(["-sf", "-X", "POST", "-H", "x-fern-refresh: 1"])
+        .args(["-sf", "-X", "POST", "-H", "x-heldout-refresh: 1"])
         .arg(format!("http://127.0.0.1:{}/usage/refresh", home.ports[0]))
         .output();
     assert!(refresh.unwrap().status.success());
@@ -903,7 +910,7 @@ async fn a_turn_goes_on_without_a_window_and_the_next_window_shows_all_of_it() {
     assert_eq!((&turn["tok_in"], &turn["tok_out"]), (&json!(7), &json!(3)));
 
     // A failed write to it is reported once, not for every event.
-    let db = rusqlite::Connection::open(home.path("fern.db")).unwrap();
+    let db = rusqlite::Connection::open(home.path("heldout.db")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN new.source = 'desktop'
         BEGIN SELECT raise(ABORT, 'refused'); END";
@@ -953,8 +960,8 @@ async fn a_daemon_goes_on_without_the_run_whose_shell_started_it() {
     symlink(home.path("chat/claude"), home.path("agy")).unwrap();
     let shell = home.path("run");
     fs::create_dir_all(shell.join("tmp")).unwrap();
-    let mut daemon = home.fern(&["daemon"]);
-    daemon.current_dir(&shell).env("FERN_RUN", "gone");
+    let mut daemon = home.heldout(&["daemon"]);
+    daemon.current_dir(&shell).env("HELDOUT_RUN", "gone");
     for name in ["TMPDIR", "CLAUDE_CODE_TMPDIR"] {
         daemon.env(name, shell.join("tmp"));
     }
@@ -980,7 +987,7 @@ fn a_daemon_outlives_the_folder_it_was_started_in() {
     let home = Home::new();
     let start = home.path("start");
     fs::create_dir(&start).unwrap();
-    let mut daemon = home.fern(&["daemon"]);
+    let mut daemon = home.heldout(&["daemon"]);
     daemon.current_dir(&start);
     let _daemon = home.started(daemon);
     fs::remove_dir(&start).unwrap();
@@ -993,11 +1000,11 @@ fn a_daemon_outlives_the_folder_it_was_started_in() {
 }
 
 #[test]
-fn a_relative_folder_for_fern_is_the_one_where_the_daemon_was_started() {
+fn a_relative_folder_for_heldout_is_the_one_where_the_daemon_was_started() {
     let home = Home::new();
     let relative = |args: &[&str]| {
-        let mut command = home.fern(args);
-        command.env("FERN_HOME", ".");
+        let mut command = home.heldout(args);
+        command.env("HELDOUT_HOME", ".");
         command
     };
     let _daemon = home.started(relative(&["daemon"]));
@@ -1008,11 +1015,11 @@ fn a_relative_folder_for_fern_is_the_one_where_the_daemon_was_started() {
 #[tokio::test]
 async fn a_damaged_database_does_not_keep_the_session_from_opening() {
     let home = Home::with_chat();
-    fs::write(home.path("fern.db"), "no database".repeat(1000)).unwrap();
+    fs::write(home.path("heldout.db"), "no database".repeat(1000)).unwrap();
     let _daemon = home.daemon();
     let mut window = Window::open(&home).await;
     let note = window.rows()[0]["text"].as_str().unwrap();
-    let aside = home.path("fern.db.broken-1");
+    let aside = home.path("heldout.db.broken-1");
     assert!(note.contains(aside.to_str().unwrap()), "{note}");
     assert_eq!(
         aside.metadata().unwrap().permissions().mode() & 0o777,
@@ -1042,7 +1049,7 @@ async fn what_the_session_refuses_changes_nothing() {
         let refused = session.call(&json!({"op":op,"id":"m1","text":"!ls"})).await;
         assert_eq!(refused.unwrap_err()["code"], "signed_out", "{op}");
     }
-    let relay = home.fern(&["mcp", "--run", "r"]).output().unwrap();
+    let relay = home.heldout(&["mcp", "--run", "r"]).output().unwrap();
     let said = String::from_utf8(relay.stderr).unwrap();
     assert!(said.contains("Sign in with Google first."), "{said}");
     fs::write(home.path("session.json"), SIGNED_IN).unwrap();
@@ -1152,12 +1159,12 @@ async fn a_handoff_and_its_result_stay_until_the_user_sends_or_dismisses_it() {
     let update = home
         .api()
         .post(format!("http://127.0.0.1:{}/stop", home.ports[0]))
-        .header("x-fern-stop", "1")
+        .header("x-heldout-stop", "1")
         .header(
-            "x-fern-home",
+            "x-heldout-home",
             home.dir.path().canonicalize().unwrap().to_str().unwrap(),
         )
-        .header("x-fern-if-idle", fern::VERSION);
+        .header("x-heldout-if-idle", heldout::VERSION);
     assert_eq!(update.send().await.unwrap().status(), 409);
     let refused = window.call(json!({"op":"restart"})).await.unwrap_err();
     assert_eq!(refused["message"], "A handoff is running. Stop it first.");
@@ -1572,7 +1579,7 @@ async fn the_queue_goes_on_while_the_client_of_the_session_is_idle() {
     lead.until("t1", "in_progress");
     drop(lead);
     let scratch = home
-        .path("Fern/workspace/runs")
+        .path("Heldout/workspace/runs")
         .join(&run)
         .join("tmp/notes");
     fs::write(&scratch, "").unwrap();
@@ -1640,11 +1647,11 @@ async fn the_session_goes_on_after_its_client_its_session_file_or_the_daemon_is_
         let mut daemon = home.daemon();
         let mut window = Window::open(&home).await;
         let ok = Ok(json!({}));
-        let folder = home.path("orchid");
+        let folder = home.path("atlas");
         fs::create_dir(&folder).unwrap();
         let route = json!({"op":"route","model":model,"workspace":folder});
         assert_eq!(window.call(route).await, ok, "{client}");
-        let db = rusqlite::Connection::open(home.path("fern.db")).unwrap();
+        let db = rusqlite::Connection::open(home.path("heldout.db")).unwrap();
         let process = || -> i32 {
             let state = "SELECT state ->> '$.process[0]' FROM sessions";
             db.query_row(state, [], |row| row.get(0)).unwrap()
@@ -1721,7 +1728,7 @@ async fn the_session_goes_on_after_its_client_its_session_file_or_the_daemon_is_
         let trouble = window.until("trouble").await;
         assert_eq!(trouble["offer"], json!(["restart"]));
         assert!(
-            trouble["message"].as_str().unwrap().contains("orchid"),
+            trouble["message"].as_str().unwrap().contains("atlas"),
             "{trouble}"
         );
         let send = json!({"op":"send","id":"m5","text":"Saw five"});
@@ -1770,7 +1777,7 @@ async fn restart_waits_for_what_runs_and_then_opens_an_empty_session() {
     let mut window = Window::open(&home).await;
     let ok = Ok(json!({}));
     let run = window.first["run"].as_str().unwrap().to_owned();
-    let snapshot = format!("refs/fern/{run}");
+    let snapshot = format!("refs/heldout/{run}");
     let route = json!({"op":"route","model":"claude-sonnet-5-6","effort":"low"});
     assert_eq!(window.call(route).await, ok);
 
@@ -1790,14 +1797,14 @@ async fn restart_waits_for_what_runs_and_then_opens_an_empty_session() {
     assert_eq!(refused(&window).await, message);
     assert_eq!(window.call(json!({"op":"remove","id":"m2"})).await, ok);
 
-    // Claude Code never reported the end of this subagent, which is no agent of Fern.
+    // Claude Code never reported the end of this subagent, which is no agent of Heldout.
     let start = json!({"hook_event_name":"SubagentStart","session_id":"s","agent_id":"a1",
         "agent_type":"Explore"});
-    let mut hook = home.fern(&["hook", "--run", &run]);
+    let mut hook = home.heldout(&["hook", "--run", &run]);
     let mut hook = hook.stdin(Stdio::piped()).spawn().unwrap();
     write!(hook.stdin.take().unwrap(), "{start}").unwrap();
     assert!(hook.wait().unwrap().success());
-    let db = rusqlite::Connection::open(home.path("fern.db")).unwrap();
+    let db = rusqlite::Connection::open(home.path("heldout.db")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     let count = |rows: &str| -> i64 {
         let count = format!("SELECT count(*) FROM {rows} = ?1");
@@ -1870,7 +1877,7 @@ async fn restart_waits_for_what_runs_and_then_opens_an_empty_session() {
     assert!(note.starts_with(removed), "{note}");
     assert!(!folder("w1").exists() && folder("w2").join("left").exists());
     soon("the client to end", || (!alive(process)).then_some(()));
-    assert_eq!(home.git(&["for-each-ref", "refs/fern"]), "");
+    assert_eq!(home.git(&["for-each-ref", "refs/heldout"]), "");
     soon("the computer to sleep", || {
         let state = home.awake(Some("open")).1;
         state.starts_with("Nothing is running.").then_some(())
@@ -1926,7 +1933,10 @@ async fn restart_waits_for_what_runs_and_then_opens_an_empty_session() {
     let trouble = window.until("trouble").await;
     assert_eq!(trouble["offer"], json!(["restart"]));
     let text = trouble["message"].as_str().unwrap();
-    assert!(text.contains("stays in fern.db for 30 more days"), "{text}");
+    assert!(
+        text.contains("stays in heldout.db for 30 more days"),
+        "{text}"
+    );
     let send = json!({"op":"send","id":"n2","text":"Saw it"});
     assert_eq!(window.call(send).await.unwrap_err()["code"], "store");
     let draft = json!({"op":"draft","text":"Typed here"});
@@ -2016,7 +2026,7 @@ async fn a_window_learns_what_the_client_reaches_and_what_the_user_allowed() {
         window.send("m1", ask).await;
         let tools = window.until("tools").await;
         assert_eq!(tools["servers"]["harness"], client, "{tools}");
-        assert_eq!(tools["servers"]["servers"][0]["name"], "fern", "{tools}");
+        assert_eq!(tools["servers"]["servers"][0]["name"], "heldout", "{tools}");
         if client == "codex" {
             // The list of tools can come after it.
             let early = window.seen.iter().find(|e| e["type"] == "approval");
@@ -2068,14 +2078,14 @@ struct App {
     _program: Process,
 }
 
-const BESIDE: &str = "bin/fern-desktop";
+const BESIDE: &str = "bin/heldout-desktop";
 
 impl Home {
     /// With programs that a command can run, and a shell file that alone names their folder.
     fn with_app() -> Self {
         let home = Self::with_chat();
         fs::create_dir(home.path("bin")).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_fern"), home.path("bin/fern")).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_heldout"), home.path("bin/heldout")).unwrap();
         fs::copy(env::current_exe().unwrap(), home.path(BESIDE)).unwrap();
         fs::create_dir(home.path("tools")).unwrap();
         let rc = format!(
@@ -2090,8 +2100,8 @@ impl Home {
 
     /// The short PATH of an app that starts from the Finder, and the user's own shell.
     fn app_daemon(&self) -> Process {
-        let own = self.fern(&["daemon"]);
-        let mut daemon = Command::new(self.path("bin/fern"));
+        let own = self.heldout(&["daemon"]);
+        let mut daemon = Command::new(self.path("bin/heldout"));
         let shells = ["/bin/zsh", "/bin/bash"];
         let shell = shells.iter().find(|shell| Path::new(shell).exists());
         daemon
@@ -2110,8 +2120,8 @@ impl Home {
         let folder = self.path(name);
         let program = command
             .args(["--exact", "passes_everything_on", "--ignored"])
-            .env("FERN_TEST_WINDOW", &folder)
-            .env("FERN_TEST_DAEMON", self.path("ipc/desktop.sock"))
+            .env("HELDOUT_TEST_WINDOW", &folder)
+            .env("HELDOUT_TEST_DAEMON", self.path("ipc/desktop.sock"))
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -2128,8 +2138,8 @@ impl Home {
 #[test]
 #[ignore = "The program of the app in the tests of commands."]
 fn passes_everything_on() {
-    let folder = PathBuf::from(env::var_os("FERN_TEST_WINDOW").unwrap()).join("ipc");
-    let daemon = env::var_os("FERN_TEST_DAEMON").unwrap();
+    let folder = PathBuf::from(env::var_os("HELDOUT_TEST_WINDOW").unwrap()).join("ipc");
+    let daemon = env::var_os("HELDOUT_TEST_DAEMON").unwrap();
     fs::create_dir_all(&folder).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     // Nobody else ends the one that an agent started.
@@ -2222,8 +2232,8 @@ async fn only_the_window_of_the_app_starts_a_command() {
 
     // An agent without a sandbox starts the program of the app itself.
     let app = format!(
-        "[ -z \"$FERN_AGENT\" ] || FERN_TEST_WINDOW=\"$FERN_HOME/w\" FERN_TEST_DAEMON=\"$FERN_HOME/ipc/desktop.sock\" \\
-        \"$FERN_HOME/{BESIDE}\" --exact passes_everything_on --ignored > /dev/null 2>&1 < /dev/null &"
+        "[ -z \"$HELDOUT_AGENT\" ] || HELDOUT_TEST_WINDOW=\"$HELDOUT_HOME/w\" HELDOUT_TEST_DAEMON=\"$HELDOUT_HOME/ipc/desktop.sock\" \\
+        \"$HELDOUT_HOME/{BESIDE}\" --exact passes_everything_on --ignored > /dev/null 2>&1 < /dev/null &"
     );
     let script = fs::read_to_string(home.path("claude")).unwrap();
     fs::write(

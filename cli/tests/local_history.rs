@@ -1,6 +1,6 @@
 //! Disposable performance and restart probes. No daemon, live home or provider accounts.
 use anyhow::Result;
-use fern::store::Store;
+use heldout::store::Store;
 use serde_json::json;
 use std::time::Instant;
 
@@ -8,10 +8,10 @@ use std::time::Instant;
 #[ignore = "run explicitly to measure a 100k-event fixture"]
 async fn history_growth_and_replay() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let db = home.path().join("fern.db");
+    let db = home.path().join("heldout.db");
     let store = Store::open(&db).await?;
     let started = Instant::now();
-    let now = fern::now_ms();
+    let now = heldout::now_ms();
     let count = 100_000i64;
     for offset in (0..count).step_by(250) {
         let msgs = (offset..offset + 250)

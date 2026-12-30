@@ -47,7 +47,7 @@ function labelCells({ children: [head, ...rows] }) {
   }
 }
 
-export function remarkFernDocs() {
+export function remarkHeldoutDocs() {
   return (tree) => {
     if (Array.isArray(tree.children)) {
       const firstH1 = tree.children.findIndex(

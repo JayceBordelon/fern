@@ -184,8 +184,8 @@
       "https://platform.claude.com/docs/en/models/overview.md"
     ],
     "known": {
-      "claude-fable-5": "Fern routes the newer Fable 5.1 and 5.2 releases.",
-      "claude-haiku-4-5": "Claude Code uses this older Haiku in a thinking example. Fern routes Haiku 5.5.",
+      "claude-fable-5": "Heldout routes the newer Fable 5.1 and 5.2 releases.",
+      "claude-haiku-4-5": "Claude Code uses this older Haiku in a thinking example. Heldout routes Haiku 5.5.",
       "claude-opus-4-1": "Claude Code redirects this retired Opus ID to its current alias.",
       "claude-opus-4-6": "Older Opus used in Claude Code context and provider examples.",
       "claude-opus-4-7": "Older Opus used in Claude Code provider overrides.",
@@ -204,10 +204,10 @@
       "gpt-5.4": "Retired from Codex with ChatGPT sign-in.",
       "gpt-5.4-mini": "Retired from Codex with ChatGPT sign-in.",
       "gpt-5.5": "Retired from Codex with ChatGPT sign-in.",
-      "gpt-6-astra": "Fern routes Astra 6.2 and 6.3.",
-      "gpt-6-sol": "Fern routes Sol 6.2.",
-      "gpt-6.1-sol": "Fern routes Sol 6.2.",
-      "gpt-6.1-terra": "Fern's Codex lineup covers Astra, Sol and Luna."
+      "gpt-6-astra": "Heldout routes Astra 6.2 and 6.3.",
+      "gpt-6-sol": "Heldout routes Sol 6.2.",
+      "gpt-6.1-sol": "Heldout routes Sol 6.2.",
+      "gpt-6.1-terra": "Heldout's Codex lineup covers Astra, Sol and Luna."
     },
     "capability": [
       "https://arena.ai/leaderboard/chat/text/industry-writing-and-literature-and-language",

@@ -121,7 +121,7 @@ impl Daemon {
         let cleaned = workspace::clean(dir, &mut rest, self).await;
         let why = cleaned.as_ref().err().map(ToString::to_string);
         if let Err(error) = self.explain_folder(run, id, why).await {
-            eprintln!("fern: could not save why the folder of {id} stays: {error}");
+            eprintln!("heldout: could not save why the folder of {id} stays: {error}");
         }
         (rest, cleaned)
     }
@@ -156,7 +156,7 @@ impl Daemon {
         let _ = workspace::delete(rest).await;
         for folders in folders.chunk_by(|a, b| a.run == b.run) {
             let run = &folders[0].run;
-            // Another Fern can use the same workspace, and only that one knows if its agents work.
+            // Another Heldout can use the same workspace, and only that one knows if its agents work.
             let (_, agents, _) = self.store.replay_start(Some(run.clone())).await?;
             let tasks = self.store.tasks(Some(run.clone())).await?;
             for workspace::Folder { id, dir, .. } in folders {
@@ -196,7 +196,7 @@ impl Daemon {
         let folders = match self.list_folders().await {
             Ok((folders, _)) => folders,
             Err(error) => {
-                eprintln!("fern: could not list the folders of {run}: {error}");
+                eprintln!("heldout: could not list the folders of {run}: {error}");
                 return found;
             }
         };

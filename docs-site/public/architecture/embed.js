@@ -2,8 +2,8 @@
 // The page owns the theme and the address. The frame sizes itself to its content and reports each step it takes.
 // It runs right below the frame, without defer, so the text that follows does not jump once the frame is there.
 (() => {
-  const frame = document.querySelector("iframe[data-fern-diagram]");
-  const open = document.querySelector("a[data-fern-diagram-open]");
+  const frame = document.querySelector("iframe[data-heldout-diagram]");
+  const open = document.querySelector("a[data-heldout-diagram-open]");
   if (!frame || !open) return;
 
   const SRC = "/docs/architecture/";
@@ -29,9 +29,9 @@
   addEventListener("message", e => {
     if (e.source !== frame.contentWindow || e.origin !== location.origin) return;
     const msg = e.data || {};
-    if (msg.type === "fern-diagram-height") frame.style.height = Math.max(0, msg.height) + "px";
-    if (msg.type === "fern-diagram-ready") send({type: "fern-diagram-theme", theme: theme()});
-    if (msg.type === "fern-diagram-place" && msg.place !== place()) {
+    if (msg.type === "heldout-diagram-height") frame.style.height = Math.max(0, msg.height) + "px";
+    if (msg.type === "heldout-diagram-ready") send({type: "heldout-diagram-theme", theme: theme()});
+    if (msg.type === "heldout-diagram-place" && msg.place !== place()) {
       history.replaceState(history.state, "", location.pathname + location.search + hashFor(msg.place));
       syncLink();
     }
@@ -40,9 +40,9 @@
   // Back and forward, or a typed address, move the diagram to the same step.
   addEventListener("hashchange", () => {
     syncLink();
-    send({type: "fern-diagram-place", place: place()});
+    send({type: "heldout-diagram-place", place: place()});
   });
 
   // Switching the docs theme switches the diagram.
-  new MutationObserver(() => send({type: "fern-diagram-theme", theme: theme()})).observe(root, {attributes: true, attributeFilter: ["data-theme"]});
+  new MutationObserver(() => send({type: "heldout-diagram-theme", theme: theme()})).observe(root, {attributes: true, attributeFilter: ["data-theme"]});
 })();

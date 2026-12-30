@@ -5,7 +5,7 @@ use rusqlite::Row;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Different days on which the user must say the same thing before Fern suggests it. One chat can go
+/// Different days on which the user must say the same thing before Heldout suggests it. One chat can go
 /// on for weeks, so chats say nothing about how often it was said.
 const DAYS: usize = 2;
 

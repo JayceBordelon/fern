@@ -18,7 +18,7 @@ function outcome({ client, server, operation, status, reason, other, tools }: Ha
   switch (reason) {
     case "declined":
       if (typeof texts.declined !== "string") throw new Error("Missing handoff declined prompt.")
-      return texts.declined.replace("FERN_CALL", () => call)
+      return texts.declined.replace("HELDOUT_CALL", () => call)
     case "busy": return "Too many requests were already waiting, so " + call + " did not run."
     case "unreported": return tools?.length ?
       name + " does not list " + operation + " on " + server + ", so nothing ran. It lists " + tools.join(", ") + "." :
@@ -39,7 +39,7 @@ export function report(event: HandoffEvent, texts: HandoffTexts) {
   if (!event.reply) return summary
   if (typeof texts.reply !== "string") throw new Error("Missing handoff reply prompt.")
   const quoted = event.reply.split(/\r\n|[\n\r\u2028\u2029]/).map((line) => "> " + line).join("\n")
-  return summary + "\n\n" + texts.reply.replace("FERN_CLIENT", () => nameOf(event.client)) + "\n\n" + quoted
+  return summary + "\n\n" + texts.reply.replace("HELDOUT_CLIENT", () => nameOf(event.client)) + "\n\n" + quoted
 }
 
 // How a request reads before anyone answers it.

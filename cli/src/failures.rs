@@ -146,7 +146,7 @@ fn clean_remote_path(raw: &str) -> String {
     path.strip_suffix(".git").unwrap_or(path).to_owned()
 }
 
-/// A commit with every edit to a tracked file, kept by `refs/fern/<id>`. HEAD if there are none.
+/// A commit with every edit to a tracked file, kept by `refs/heldout/<id>`. HEAD if there are none.
 /// Git works on a copy of the index, so it never locks the user's own.
 pub(crate) async fn capture_head_sha(cwd: &str, id: &str) -> Result<String> {
     let dir = tempfile::tempdir()?;
@@ -160,7 +160,7 @@ pub(crate) async fn capture_head_sha(cwd: &str, id: &str) -> Result<String> {
     if stash.is_empty() {
         return head(cwd).await;
     }
-    let reference = format!("refs/fern/{id}");
+    let reference = format!("refs/heldout/{id}");
     git(cwd, &["update-ref", &reference, &stash]).await?;
     Ok(stash)
 }

@@ -1,7 +1,7 @@
 //! Follow one run on the local daemon for the live part of the session: who works on what and
 //! in which state, and the protocol v1 messages between them.
-use fern::lead::MAX_ROW;
 use futures_util::TryStreamExt;
+use heldout::lead::MAX_ROW;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::{io, time::Duration};
@@ -12,7 +12,7 @@ use tokio_util::{
 };
 
 fn daemon() -> &'static str {
-    fern::daemon_url()
+    heldout::daemon_url()
 }
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -238,7 +238,7 @@ pub struct Live {
 
 impl Live {
     pub fn new() -> Self {
-        let http = fern::local::http();
+        let http = heldout::local::http();
         Self {
             http,
             current: Mutex::new(None),
@@ -408,7 +408,7 @@ mod tests {
             base.as_object_mut().unwrap().extend(more);
             base
         };
-        let long = "é🌿".repeat(50_000) + " end";
+        let long = "é🧭".repeat(50_000) + " end";
         // Each row changes the note `x` from w1 to the lead. `None` drops the message, and an
         // object names what the page gets besides the plain note.
         let rows = [

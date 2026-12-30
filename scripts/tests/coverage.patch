@@ -5,12 +5,12 @@ index 1c6e7e7..8d76d63 100644
 @@ -150,6 +150,9 @@ fn private_home(test: &str) -> (tempfile::TempDir, Vec<(&'static str, OsString)>
      vars.push(("TMPDIR", env::temp_dir().into()));
      vars.push(("FIXTURE_BIN", env::current_exe().unwrap().into()));
-     vars.push(("FERN_ISOLATED", "1".into()));
-+    for name in ["LLVM_PROFILE_FILE", "FERN_BREAK"] {
+     vars.push(("HELDOUT_ISOLATED", "1".into()));
++    for name in ["LLVM_PROFILE_FILE", "HELDOUT_BREAK"] {
 +        if let Some(value) = env::var_os(name) { vars.push((name, value)); }
 +    }
      if test.ends_with("low_disk") {
-         vars.push(("FERN_MIN_FREE_GB", "999999".into()));
+         vars.push(("HELDOUT_MIN_FREE_GB", "999999".into()));
      }
 diff --git a/cli/src/workers/lifecycle.rs b/cli/src/workers/lifecycle.rs
 index 27e3c4a..07fe47e 100644
@@ -20,10 +20,10 @@ index 27e3c4a..07fe47e 100644
          ])
          .current_dir(home.path())
          .env_clear()
-+        .env("LLVM_PROFILE_FILE", env::var_os("LLVM_PROFILE_FILE").unwrap_or_default()).env("FERN_BREAK", env::var_os("FERN_BREAK").unwrap_or_default())
++        .env("LLVM_PROFILE_FILE", env::var_os("LLVM_PROFILE_FILE").unwrap_or_default()).env("HELDOUT_BREAK", env::var_os("HELDOUT_BREAK").unwrap_or_default())
          .env("PATH", home.path())
          .env("HOME", home.path())
-         .env("FERN_HOME", home.path())
+         .env("HELDOUT_HOME", home.path())
 diff --git a/cli/tests/daemon.rs b/cli/tests/daemon.rs
 --- a/cli/tests/daemon.rs
 +++ b/cli/tests/daemon.rs
@@ -31,7 +31,7 @@ diff --git a/cli/tests/daemon.rs b/cli/tests/daemon.rs
          command
              .args(args)
              .env_clear()
-+            .envs(["LLVM_PROFILE_FILE", "FERN_BREAK"].map(|name| (name, env::var_os(name).unwrap_or_default())))
++            .envs(["LLVM_PROFILE_FILE", "HELDOUT_BREAK"].map(|name| (name, env::var_os(name).unwrap_or_default())))
              .env(
                  "PATH",
                  format!("{}:/usr/bin:/bin", self.dir.path().display()),
@@ -47,7 +47,7 @@ index f779b8a..b6c1ee9 100644
 +            .env_clear().env("LLVM_PROFILE_FILE", std::env::var_os("LLVM_PROFILE_FILE").unwrap_or_default())
              .env("PATH", path)
              .env("HOME", &root)
-             .env("FERN_HOME", &root)
+             .env("HELDOUT_HOME", &root)
 diff --git a/cli/tests/throwaway/mod.rs b/cli/tests/throwaway/mod.rs
 --- a/cli/tests/throwaway/mod.rs
 +++ b/cli/tests/throwaway/mod.rs
@@ -55,7 +55,7 @@ diff --git a/cli/tests/throwaway/mod.rs b/cli/tests/throwaway/mod.rs
          command
              .args(args)
              .env_clear()
-+            .envs(["LLVM_PROFILE_FILE", "FERN_BREAK"].map(|name| (name, env::var_os(name).unwrap_or_default())))
++            .envs(["LLVM_PROFILE_FILE", "HELDOUT_BREAK"].map(|name| (name, env::var_os(name).unwrap_or_default())))
              // No other program is on the path, so no real client is asked for its sign-in.
              .env("PATH", self.dir.path())
              .env("HOME", self.dir.path())

@@ -25,7 +25,7 @@ Heldout records each failure: the kind of task, the model, what happened and who
 - **Stored:** on your computer, up to 1,000 records. They survive a restart and [never hold text](account.md#what-stays-on-your-computer). They count for this computer, whoever signs in.
 - **Default:** on.
 - **See it:** **History > Failure history**, counted by agent model and by Orchestrator model.
-- **Undo it:** name the model you want. A record stops counting after 14 days, or the days set in `FERN_FAILURE_WINDOW_DAYS` before the daemon starts.
+- **Undo it:** name the model you want. A record stops counting after 14 days, or the days set in `HELDOUT_FAILURE_WINDOW_DAYS` before the daemon starts.
 
 ### What the Orchestrator sees
 
@@ -97,7 +97,7 @@ Use pnpm instead of npm.
 - Read, edit, copy or delete them with any tool, or put the folder into Git. Changes count at once. If a note changed while you edited it in Personalization, Heldout shows what it says now and asks before it saves yours.
 - A file without the part between the lines counts as your note.
 - No note can grant a permission or skip an approval, and none may hold a password or a key. That also goes for files you write yourself.
-- Such a file isn't used, and neither is one that Heldout can't read, a link, one over about 300 tokens or more than 100 in one place. It stays as it is. Personalization and `fern memory list` name it with the reason.
+- Such a file isn't used, and neither is one that Heldout can't read, a link, one over about 300 tokens or more than 100 in one place. It stays as it is. Personalization and `heldout memory list` name it with the reason.
 - **Reset** leaves files that Heldout can't use, and says how many and why.
 
 ### Suggestions from your corrections

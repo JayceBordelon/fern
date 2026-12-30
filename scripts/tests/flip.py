@@ -15,7 +15,7 @@ def keys(row): return {(f, n) for f, ls in row["lines"].items() for n in ls}
 count = {}
 for row in data.values():
     for key in keys(row): count[key] = count.get(key, 0) + 1
-suspects = {t for t, row in data.items() if t.startswith("fern::") and all(count[k] > 1 for k in keys(row))}
+suspects = {t for t, row in data.items() if t.startswith("heldout::") and all(count[k] > 1 for k in keys(row))}
 flips = []
 for path in files:
     base = subprocess.run(["git", "show", "HEAD:" + path], capture_output=True, text=True, check=True).stdout.split("\n")
@@ -27,7 +27,7 @@ for path in files:
         if line.startswith("#[cfg(test)]") and i + 1 < len(base) and base[i + 1].startswith("mod"): break
         match = IF.match(line)
         if not match or i not in where: continue
-        reached = [t for t, row in data.items() if t.startswith("fern::") and any(f.endswith("/" + path) and i + 1 in ls for f, ls in row["lines"].items())]
+        reached = [t for t, row in data.items() if t.startswith("heldout::") and any(f.endswith("/" + path) and i + 1 in ls for f, ls in row["lines"].items())]
         if not suspects & set(reached): continue
         number = 1000 + len(flips)
         now[where[i]] = f"{match[1]}({match[2]}) != crate::broken({number}){match[3]}"
@@ -42,7 +42,7 @@ def run(number, test):
     home = tempfile.mkdtemp(prefix="b")
     try:
         code = subprocess.run([binary, "--exact", test.split("::", 1)[1]], capture_output=True, timeout=10,
-            env={**os.environ, "FERN_HOME": home, "FERN_BREAK": str(number), "NEXTEST_EXECUTION_MODE": "process-per-test"}).returncode
+            env={**os.environ, "HELDOUT_HOME": home, "HELDOUT_BREAK": str(number), "NEXTEST_EXECUTION_MODE": "process-per-test"}).returncode
     except subprocess.TimeoutExpired: code = -1
     shutil.rmtree(home, ignore_errors=True)
     return code != 0

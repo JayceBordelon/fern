@@ -74,7 +74,7 @@
                     "basis": {
                       "type": "object",
                       "additionalProperties": false,
-                      "description": "Where it comes from. Fern checks it.",
+                      "description": "Where it comes from. Heldout checks it.",
                       "properties": {
                         "kind": {
                           "type": "string",
@@ -124,7 +124,7 @@
   },
   {
     "name": "task_retry",
-    "description": "Give a task to a new agent: one that failed, was interrupted by a restart, has a criterion that failed on both looks, or was reported with report_failure. Fern tells the new agent what still has to change and, unless fresh is set, to continue the earlier work.",
+    "description": "Give a task to a new agent: one that failed, was interrupted by a restart, has a criterion that failed on both looks, or was reported with report_failure. Heldout tells the new agent what still has to change and, unless fresh is set, to continue the earlier work.",
     "inputSchema": {
       "properties": {
         "fresh": {
@@ -145,7 +145,7 @@
   },
   {
     "name": "worker_send",
-    "description": "Message a working or waiting worker, or resume an idle one or one that was interrupted by a restart. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. When its work failed a criterion, Fern adds your follow_up texts to the message, so do not repeat them. Every new turn makes earlier grades outdated. Never mention criteria or grading. Set re when answering a question. Only that closes it, and the reply names questions still open.",
+    "description": "Message a working or waiting worker, or resume an idle one or one that was interrupted by a restart. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. When its work failed a criterion, Heldout adds your follow_up texts to the message, so do not repeat them. Every new turn makes earlier grades outdated. Never mention criteria or grading. Set re when answering a question. Only that closes it, and the reply names questions still open.",
     "inputSchema": {
       "properties": {
         "worker": {

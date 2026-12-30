@@ -7,4 +7,4 @@ Please report a security problem in private, not in a public issue:
 
 Only you and the maintainers can read it. The answer comes in the same report.
 
-Fixes go into the newest release, so check there first. What Fern protects against, and what it does not, is under [Who can read your data](docs/account.md#who-can-read-your-data).
+Fixes go into the newest release, so check there first. What Heldout protects against, and what it does not, is under [Who can read your data](docs/account.md#who-can-read-your-data).

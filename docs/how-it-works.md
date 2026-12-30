@@ -5,9 +5,9 @@ description: How Heldout's app, agents and daemon pass messages, with an interac
 
 Every agent runs as its own process, and a daemon on your computer carries the messages between them. The diagram shows how, step by step.
 
-<div class="fern-diagram">
-  <iframe data-fern-diagram title="Heldout architecture diagram: the processes and the messages between them"></iframe>
-  <p><a data-fern-diagram-open href="/docs/architecture/">Open full screen</a></p>
+<div class="heldout-diagram">
+  <iframe data-heldout-diagram title="Heldout architecture diagram: the processes and the messages between them"></iframe>
+  <p><a data-heldout-diagram-open href="/docs/architecture/">Open full screen</a></p>
 </div>
 
 <script src="/docs/architecture/embed.js"></script>

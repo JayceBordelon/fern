@@ -95,7 +95,7 @@ function read(harness: Harness, snapshot: Snapshot, previous: View | undefined):
   const problem = state === "ok" ? undefined : Object.hasOwn(problems, state) ? problems[state] : problems.failed
   const servers = new Map<string, ServerRow>()
   for (const server of Array.isArray(snapshot.servers) ? snapshot.servers : []) {
-    if (problem || typeof server?.name !== "string" || server.name === "fern") continue
+    if (problem || typeof server?.name !== "string" || server.name === "heldout") continue
     const { name: id, status, tools } = server, [label, source] = display(harness, server)
     let [text, tone = "", step] = Object.hasOwn(states, status) ? states[status]! : (["Unknown"] as State)
     if (status === "auth") step = clients[harness].login

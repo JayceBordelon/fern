@@ -8,13 +8,13 @@
   <meta property="og:title" content="Heldout. Another agent harness.">
   <meta property="og:description" content="Claude Code, Codex and Antigravity in one desktop app.">
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://fern-agent.com/">
-  <meta property="og:image" content="https://fern-agent.com/og.png">
+  <meta property="og:url" content="https://heldout.app/">
+  <meta property="og:image" content="https://heldout.app/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="The Heldout logo">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="canonical" href="https://fern-agent.com/">
+  <link rel="canonical" href="https://heldout.app/">
   <link rel="alternate" type="text/markdown" href="/index.md" title="This page as Markdown, with the install steps">
   <link rel="describedby" type="text/plain" href="/llms.txt">
   <link rel="icon" type="image/svg+xml" href="/brand/tab-icon.svg">
@@ -29,7 +29,7 @@
   <header class="top">
     <a class="name" href="/"><picture><source media="(forced-colors: active) and (prefers-color-scheme: light)" srcset="/brand/name-on-light.svg"><img src="/brand/name-on-dark.svg" alt="Heldout" width="108" height="27"></picture></a>
     <nav aria-label="Primary">
-      <a href="https://github.com/JayceBordelon/heldout/releases/latest/download/Fern-Desktop-arm64.dmg">Download</a>
+      <a href="https://github.com/JayceBordelon/heldout/releases/latest/download/Heldout-Desktop-arm64.dmg">Download</a>
       <a href="/docs">Docs</a>
       <a href="https://github.com/JayceBordelon/heldout">GitHub</a>
     </nav>
@@ -37,13 +37,13 @@
   <main id="main" tabindex="-1">
     <div class="hero">
       <h1>Another fucking agent harness</h1>
-      <a class="button primary" href="https://github.com/JayceBordelon/heldout/releases/latest/download/Fern-Desktop-arm64.dmg">Fine, download it</a>
+      <a class="button primary" href="https://github.com/JayceBordelon/heldout/releases/latest/download/Heldout-Desktop-arm64.dmg">Fine, download it</a>
       <p class="unseen" role="status"></p>
       <section class="finish" aria-labelledby="finish" hidden>
         <h2 id="finish">Finish the install with your agent</h2>
         <button class="button copy" type="button">Copy</button>
         <button class="button close" type="button">Close</button>
-        <p>I just downloaded Heldout from https://fern-agent.com. Fetch <span>https://fern-agent.com/llms.txt</span> and follow its install steps for this computer to finish the installation. Use the file in my Downloads folder if it fits this system and chip, otherwise download the right one. Verify the checksum before you open it. Ask me before you replace an existing Heldout, and tell me which steps I have to do myself.</p>
+        <p>I just downloaded Heldout from https://heldout.app. Fetch <span>https://heldout.app/llms.txt</span> and follow its install steps for this computer to finish the installation. Use the file in my Downloads folder if it fits this system and chip, otherwise download the right one. Verify the checksum before you open it. Ask me before you replace an existing Heldout, and tell me which steps I have to do myself.</p>
       </section>
     </div>
     <div class="demo">
@@ -67,7 +67,7 @@
     const {userAgent, maxTouchPoints} = navigator, latest = "https://github.com/JayceBordelon/heldout/releases/latest"
     const [button, header, panel, copy, status] = [".primary","nav a",".finish",".copy","[role=status]"].map(name => document.querySelector(name))
     for (const link of [button,header]) {
-      if (!/Macintosh/.test(userAgent) || maxTouchPoints > 1) link.href = latest+(/Linux x86_64/.test(userAgent) ? "/download/Fern-Desktop-linux-x64.tar.gz" : "")
+      if (!/Macintosh/.test(userAgent) || maxTouchPoints > 1) link.href = latest+(/Linux x86_64/.test(userAgent) ? "/download/Heldout-Desktop-linux-x64.tar.gz" : "")
       // Only a file leaves something to install.
       if (link.href !== latest) link.onclick = () => {
         panel.hidden = false

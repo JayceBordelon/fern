@@ -1,4 +1,4 @@
-//! Compare the official harness pages with Fern's routes and known model ids.
+//! Compare the official harness pages with Heldout's routes and known model ids.
 use anyhow::{Context, Result, ensure};
 use futures_util::future::join_all;
 use html5gum::{DefaultEmitter, Token, Tokenizer};
@@ -14,7 +14,7 @@ use tokio::time::{Instant, timeout_at};
 
 const CATALOG_JSON: &str = include_str!("../models.json");
 const TIMEOUT: Duration = Duration::from_secs(6);
-pub const USAGE: &str = "Usage: fern models check
+pub const USAGE: &str = "Usage: heldout models check
 
 List new model ids and their harness pages. Stay silent when the catalog covers them all.
 If a page cannot be read, print partial results and exit with an error.";
@@ -32,9 +32,9 @@ static MODEL_ID: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub async fn check() -> Result<()> {
-    fern::router::check_catalog()?;
+    heldout::router::check_catalog()?;
     let catalog: Value = serde_json::from_str(CATALOG_JSON).context("cli/models.json")?;
-    check_sources(&catalog, TIMEOUT, fern::output::Stdout, io::stderr()).await
+    check_sources(&catalog, TIMEOUT, heldout::output::Stdout, io::stderr()).await
 }
 
 async fn check_sources(
@@ -220,7 +220,7 @@ mod tests {
         serde_json::from_str(CATALOG_JSON).unwrap()
     }
 
-    /// The new ids of these pages, as `fern models check` prints them.
+    /// The new ids of these pages, as `heldout models check` prints them.
     fn report(catalog: &Value, pages: &[(&str, &str)]) -> String {
         let pages: Vec<_> = pages
             .iter()

@@ -162,13 +162,13 @@ test("What the reader opened stays open, and one key opens or closes everything"
 
 test("A partial reply survives a failure, and the same id on the next turn is another message", () => {
   const { live, draw } = setup()
-  draw(say("1", "🌿"))
+  draw(say("1", "🧭"))
   draw(done("failed"))
   expect(live().at(-1)).toMatchObject({ text: "Failed after 1s", prompt: "test" })
   draw(turn("again", { model: "claude-opus-5-6" }))
   draw(say("1", "next"))
   draw(done("interrupted"))
-  expect(texts(live())).toEqual(["test", "🌿", "test", "next"])
+  expect(texts(live())).toEqual(["test", "🧭", "test", "next"])
 })
 
 test("Stored turns arrive newest first and whole, and a late output finds a command that is not on screen yet", () => {

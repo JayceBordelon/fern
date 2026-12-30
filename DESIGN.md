@@ -2,9 +2,9 @@
 
 Read this before changing anything drawn: the app, the website, the docs, the command line or the artwork.
 
-Heldout is the new name of Fern. The website, the docs and [the window of the app](desktop/README.md#the-page) have the look of Heldout. The command line and the artwork of the app keep the look of Fern.
+The website, the docs and [the window of the app](desktop/README.md#the-page) have the new look. The command line and the artwork of the app keep the old one.
 
-## The look of Heldout
+## The look
 
 One dark surface like a terminal, divided by space and thin square lines. No plants, gradients, glow or cards.
 
@@ -46,7 +46,7 @@ Agents stand in a tree, and so do the tasks in the diagrams. Each has a line wit
 - The docs diagrams are text in `docs-site/src/diagrams/`, one version for wide pages and one for phones. [The generator](docs-site/src/diagrams/build.mjs) draws them in dark and light. It holds each alt text and names the pages that differ.
 - The How it works animation plays [one run](docs-site/src/architecture/flows.mjs) in the same tree.
 
-## The look of Fern
+## The look
 
 ### Color
 
@@ -65,7 +65,7 @@ The crew colors pass these [contrast tests](cli/tests/contrast.rs):
 
 - True color where the terminal supports it, else fixed 256-color entries.
 - `NO_COLOR` turns color off, and `FORCE_COLOR` turns it on for redirected output.
-- `FERN_TRUECOLOR` (`1` or `0`) overrides detection from `COLORTERM`, `TERM_PROGRAM` and `TERM`.
+- `HELDOUT_TRUECOLOR` (`1` or `0`) overrides detection from `COLORTERM`, `TERM_PROGRAM` and `TERM`.
 
 #### Plan usage bars
 
@@ -97,4 +97,4 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 ### Artwork
 
 - [The brand exporter](assets/src/build_brand.py) draws the logo from the palette.
-- The fern is the letter f of the name: a curl for the hook, a pair of leaves for the crossbar. Never set another f beside it.
+- The heldout is the letter f of the name: a curl for the hook, a pair of leaves for the crossbar. Never set another f beside it.

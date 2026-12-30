@@ -11,7 +11,7 @@ The Orchestrator, the agent you chat with, can queue tasks. Each task gets its o
 - **No task** is queued for a simple request or anything you ask it to do solo.
 - **Legwork**, such as much reading, searching or a long test run, can go to a small, fast model, from the Orchestrator or from an agent that can queue tasks.
 
-`fern desktop --no-orchestrator` leaves the delegation prompt out of an empty session.
+`heldout desktop --no-orchestrator` leaves the delegation prompt out of an empty session.
 
 ## Tasks
 
@@ -43,7 +43,7 @@ The Orchestrator, the agent you chat with, can queue tasks. Each task gets its o
 | Start limit reached | Today's [starts](config.md#limits) are used up. The Orchestrator asks you in chat before `queue_extend` allows 60 more. The task also starts by itself the next day |
 | Not signed in | Starts within a minute of the next [sign-in](account.md) |
 | Low disk space | Below the [free space minimum](config.md#limits) |
-| Settings cannot be read | `config.json` or `FERN_MIN_FREE_GB` is invalid |
+| Settings cannot be read | `config.json` or `HELDOUT_MIN_FREE_GB` is invalid |
 | Usage lookup failed | Heldout couldn't read your plan usage |
 | A model and why | The [model can't start](#model-choice) |
 | Launch failed | It produced nothing. Gets one more try with the same model and effort |
@@ -161,7 +161,7 @@ The app shows who chose each agent's model. The comparisons in `routing_guide` c
 
 | Task kind | Works in |
 |---|---|
-| `implement`, `implement_hard`, `long_horizon` | Its own git worktree at `runs/<run>/<agent>` on the branch `fern/<run>/<agent>`, from the commit checked out there when it starts |
+| `implement`, `implement_hard`, `long_horizon` | Its own git worktree at `runs/<run>/<agent>` on the branch `heldout/<run>/<agent>`, from the commit checked out there when it starts |
 | Everything else | The directory of whoever queued it, with what is not committed |
 
 - Git gets ten minutes to check a worktree out, because big repositories, filters such as Git LFS and hooks take time. A checkout that takes longer or that nobody needs any more is ended and removed.
@@ -193,9 +193,9 @@ Agents run with full access unless a task sets `full_access: false`.
 
 ### Stopping processes
 
-Agents and the Orchestrator are told to stop only processes they started, by exact PID, because other agents and your programs run on the same computer. When their shell calls `pkill` or `killall` by name, Fern refuses with exit status 126 and says to use the PID instead. `kill <pid>` works as usual.
+Agents and the Orchestrator are told to stop only processes they started, by exact PID, because other agents and your programs run on the same computer. When their shell calls `pkill` or `killall` by name, Heldout refuses with exit status 126 and says to use the PID instead. `kill <pid>` works as usual.
 
-- Fern sets `ZDOTDIR`, `BASH_ENV` and `CLAUDE_ENV_FILE` for what it starts, so an agent's zsh or bash puts the refusal first on `PATH` after your own shell files have run. Your terminal, shell files and client settings stay unchanged.
+- Heldout sets `ZDOTDIR`, `BASH_ENV` and `CLAUDE_ENV_FILE` for what it starts, so an agent's zsh or bash puts the refusal first on `PATH` after your own shell files have run. Your terminal, shell files and client settings stay unchanged.
 - It prevents accidents and is no sandbox. An absolute path such as `/usr/bin/pkill` and `kill` with the output of `pgrep` still work.
 - It also misses a login `sh`, an interactive `bash`, other shells such as fish, programs started without a shell, and an Orchestrator on Codex whose `shell_environment_policy` drops these variables.
 

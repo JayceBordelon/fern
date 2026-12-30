@@ -129,7 +129,7 @@ impl Store {
         let (jobs, inbox) = mpsc::channel(QUEUE_DEPTH);
         let (ready, opened) = oneshot::channel();
         thread::Builder::new()
-            .name("fern-store".to_owned())
+            .name("heldout-store".to_owned())
             .spawn(move || match Db::open(&path, notes) {
                 Ok(db) => {
                     let _ = ready.send(Ok(()));
@@ -159,7 +159,10 @@ impl Store {
             Err(error) => return Err(error),
         };
         let aside = set_aside(path)?;
-        eprintln!("fern: {error:#}. The database is now {}", aside.display());
+        eprintln!(
+            "heldout: {error:#}. The database is now {}",
+            aside.display()
+        );
         Ok((Self::open_with(path, notes).await?, Some(aside)))
     }
 
@@ -192,7 +195,7 @@ impl Store {
                 }
             };
             if let Err(error) = guarded(|| after(db, state)) {
-                eprintln!("fern: could not record how a task went: {error}");
+                eprintln!("heldout: could not record how a task went: {error}");
             }
         }));
         self.jobs.send(job).await.map_err(|_| closed())?;
@@ -613,7 +616,7 @@ impl Db {
         tx.commit()?;
         self.compact()?;
         if let Err(error) = forget_aside(&self.path, now - HISTORY_MS) {
-            eprintln!("fern: could not delete an old database: {error}");
+            eprintln!("heldout: could not delete an old database: {error}");
         }
         Ok(expired)
     }
@@ -954,7 +957,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn open_creates_current_schema_in_wal_mode() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = Store::open(&path).await?;
         assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         let names = table_names(&path)?;
@@ -983,7 +986,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn write_numbers_events_once_and_keeps_agent_titles() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("fern.db")).await?;
+        let store = Store::open(&dir.path().join("heldout.db")).await?;
         let milestone = json!({"milestone": {"run_id": "r", "agent_id": "main", "done": 1, "total": 2, "label": "x"}});
         let first = store
             .write(vec![
@@ -1025,7 +1028,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_failed_write_leaves_no_partial_rows() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("fern.db")).await?;
+        let store = Store::open(&dir.path().join("heldout.db")).await?;
         let failed = store
             .write(vec![run("atomic", 1), json!({"event": "not an object"})])
             .await;
@@ -1038,7 +1041,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn paged_replay_has_a_fixed_boundary_and_one_run() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("fern.db")).await?;
+        let store = Store::open(&dir.path().join("heldout.db")).await?;
         let mut batch = vec![
             run("r", 1),
             run("other", 1),
@@ -1076,7 +1079,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn prune_drops_expired_events_and_unkept_runs() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("fern.db")).await?;
+        let store = Store::open(&dir.path().join("heldout.db")).await?;
         let old = NOW - 25 * 3_600_000;
         store
             .write(vec![
@@ -1107,7 +1110,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_role_stays_in_snapshots_and_survives_records_that_omit_it() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("fern.db")).await?;
+        let store = Store::open(&dir.path().join("heldout.db")).await?;
         let named = |run_id: &str, role: Value| {
             let mut record = agent(run_id, "w1", json!("Edit"), 1);
             record["agent"]["role"] = role;
@@ -1152,7 +1155,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn newer_schema_is_refused_without_edits() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let future = SCHEMA_VERSION + 1;
         Connection::open(&path)?
             .execute_batch(&format!("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = {future};"))?;
@@ -1170,7 +1173,7 @@ mod tests {
         );
         assert_eq!(fs::read(&path)?, before);
         assert_eq!(schema_version(&path)?, future);
-        assert!(!dir.path().join("fern.db-wal").exists());
+        assert!(!dir.path().join("heldout.db-wal").exists());
         Ok(())
     }
 
@@ -1193,7 +1196,7 @@ mod tests {
         }
 
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let names = || -> Vec<String> {
             let files = fs::read_dir(dir.path()).unwrap();
             let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
@@ -1226,9 +1229,9 @@ mod tests {
         let (store, aside) = Store::open_or_replace(&path, "memory".into()).await?;
         assert_eq!(aside, None);
         let all = [
-            "fern.db.broken-1",
-            "fern.db.broken-1-wal",
-            "fern.db.broken-2",
+            "heldout.db.broken-1",
+            "heldout.db.broken-1-wal",
+            "heldout.db.broken-2",
         ];
         for (days, left) in [(29, &all[..]), (31, &[])] {
             store.prune(crate::now_ms() + days * DAY, vec![]).await?;
@@ -1272,7 +1275,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn database_files_are_private_and_regular() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("state").join("fern.db");
+        let path = dir.path().join("state").join("heldout.db");
         let mode = |file: &Path| Ok::<_, std::io::Error>(file.metadata()?.mode() & 0o777);
         let store = Store::open(&path).await?;
         store.write(vec![run("r", 1)]).await?;
@@ -1313,7 +1316,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn erasing_requests_empty_the_write_ahead_log() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = Store::open(&path).await?;
         for (op, erases) in [
             ("list", false),
@@ -1340,7 +1343,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn pruning_returns_every_free_page_to_the_disk() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = Store::open(&path).await?;
         let old = NOW - 2 * DAY;
         store

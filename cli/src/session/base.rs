@@ -40,7 +40,7 @@ pub(super) async fn base(workspace: &Path, run: &str) -> (Option<String>, Untrac
 pub(super) async fn forget(workspace: &Path, run: &str) {
     if let Some(cwd) = workspace.to_str() {
         // Without edits there never was one.
-        let _ = git(cwd, &["update-ref", "-d", &format!("refs/fern/{run}")]).await;
+        let _ = git(cwd, &["update-ref", "-d", &format!("refs/heldout/{run}")]).await;
     }
 }
 
@@ -74,7 +74,12 @@ mod tests {
     use std::{fs, process::Command, time::Instant};
 
     fn run(dir: &Path, args: &[&str]) -> String {
-        let who = ["-c", "user.name=Fern", "-c", "user.email=fern@example.org"];
+        let who = [
+            "-c",
+            "user.name=Heldout",
+            "-c",
+            "user.email=heldout@example.org",
+        ];
         let run = Command::new("git")
             .args(who)
             .args(args)
@@ -176,7 +181,7 @@ mod tests {
             assert_eq!(Some(state(dir)), before, "{name}");
             // Git removes a commit that no name reaches after two weeks.
             if base != head.trim() {
-                let kept = run(dir, &["rev-parse", "refs/fern/r1"]);
+                let kept = run(dir, &["rev-parse", "refs/heldout/r1"]);
                 assert_eq!(kept.trim(), base, "{name}");
             }
         }

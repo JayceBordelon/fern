@@ -224,7 +224,7 @@ impl Store {
                     task.ran_model(),
                     route.and_then(|r| r["effort"].as_str()),
                     task.brief,
-                    env!("FERN_PROMPT_VERSION"),
+                    env!("HELDOUT_PROMPT_VERSION"),
                     base,
                     task.claimed_ms
                 ],
@@ -302,7 +302,7 @@ mod tests {
         const LEFT: &str = "SELECT task_id FROM task_attempts ORDER BY task_id";
         const PROJECTS: &str = "SELECT name || ' ' || coalesce(git_remote, '-') FROM projects";
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = Store::open(&path).await?;
         let now = crate::now_ms();
         let remote = Some("github.com/acme/shop");
@@ -364,7 +364,7 @@ mod tests {
         const SPENT: &str =
             "SELECT json_array(tokens_in, tokens_out, estimated_usd) FROM task_attempts";
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         let store = Store::open(&path).await?;
         let mut task = task("r", "t1", 5);
         store.write_with(Vec::new(), vec![task.clone()]).await?;

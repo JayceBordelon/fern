@@ -37,7 +37,7 @@ fn prompt_version() {
         hash.update(text);
     }
     let version = format!("{:x}", hash.finalize());
-    println!("cargo:rustc-env=FERN_PROMPT_VERSION={}", &version[..6]);
+    println!("cargo:rustc-env=HELDOUT_PROMPT_VERSION={}", &version[..6]);
 }
 
 fn picker(out: &Path) {

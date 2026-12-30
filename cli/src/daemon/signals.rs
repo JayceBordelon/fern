@@ -99,7 +99,7 @@ pub(super) fn only<'a>(args: &'a Value, names: &[&str]) -> Result<&'a Value> {
         .context("Supply the arguments as an object.")?;
     ensure!(
         object.keys().all(|key| names.contains(&key.as_str())),
-        "Supply only {}. Fern already knows which worker you are.",
+        "Supply only {}. Heldout already knows which worker you are.",
         names.join(" and ")
     );
     Ok(args)
@@ -512,14 +512,17 @@ mod tests {
     async fn signal_tools_are_listed_only_to_a_worker_with_a_run() {
         let app = app().await;
         for (headers, shown) in [
-            (vec![("x-fern-run", "r1"), ("x-fern-agent", "w1")], true),
-            (vec![("x-fern-run", "r1")], false),
-            (vec![("x-fern-agent", "w1")], false),
+            (
+                vec![("x-heldout-run", "r1"), ("x-heldout-agent", "w1")],
+                true,
+            ),
+            (vec![("x-heldout-run", "r1")], false),
+            (vec![("x-heldout-agent", "w1")], false),
             (vec![], false),
         ] {
             let names = listed(&app, &headers).await;
-            let lead = headers.contains(&("x-fern-run", "r1"))
-                && !headers.contains(&("x-fern-agent", "w1"));
+            let lead = headers.contains(&("x-heldout-run", "r1"))
+                && !headers.contains(&("x-heldout-agent", "w1"));
             assert_eq!(names.iter().any(|n| n == "worker_wait"), lead);
             for tool in ["say", "worker_state", "tell_parent", "tell_worker"] {
                 assert_eq!(names.iter().any(|n| n == tool), shown, "{tool} {headers:?}");

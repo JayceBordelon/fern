@@ -8,9 +8,9 @@ import {open, serve} from "../scripts/browser.mjs"
 import {ROOT_PAGES} from "../src/plugins/root-pages.mjs"
 
 const REPO = fileURLToPath(new URL("../../",import.meta.url)), SITE = join(REPO,"site")
-const HOME = "https://fern-agent.com", GITHUB = "https://github.com/JayceBordelon/heldout"
-const LATEST = GITHUB+"/releases/latest", FILES = LATEST+"/download/Fern-Desktop-"
-const INSTALL = ["# Heldout\n","Fern-Desktop-linux-x64.tar.gz","Fern-Desktop-arm64.dmg","Fern-Desktop-x64.dmg","SHA256SUMS"]
+const HOME = "https://heldout.app", GITHUB = "https://github.com/JayceBordelon/heldout"
+const LATEST = GITHUB+"/releases/latest", FILES = LATEST+"/download/Heldout-Desktop-"
+const INSTALL = ["# Heldout\n","Heldout-Desktop-linux-x64.tar.gz","Heldout-Desktop-arm64.dmg","Heldout-Desktop-x64.dmg","SHA256SUMS"]
 const MARKDOWN = "text/markdown, text/html, */*", ICON = 'href="/brand/tab-icon.svg"'
 const LOGO = ['src="/brand/name-on-dark.svg" alt="Heldout"',ICON,HOME+"/og.png"]
 const read = (...path) => readFileSync(join(REPO,...path),"utf8")
@@ -167,7 +167,7 @@ test("a download gives every system its own file, then a prompt for the visitor'
       assert.equal(copied,shown)
       prompt = shown
     }
-    const [address] = prompt.match(/https:\/\/fern-agent\.com\/\S+/), steps = await fetch(site.origin+new URL(address).pathname)
+    const [address] = prompt.match(/https:\/\/heldout\.app\/\S+/), steps = await fetch(site.origin+new URL(address).pathname)
     assert.equal(steps.status,200)
     assert.match(await steps.text(),/^### Get the app$/m)
     assert.deepEqual(left,[])
@@ -384,8 +384,8 @@ async function phone(path, scripts, use) {
 
 test("How it works shows the animation, and only the link to its steps where scripts are off",async () => {
   const look = page => page.evaluate(`({
-    animation:document.querySelector(".fern-diagram iframe").checkVisibility(),
-    link:document.querySelector(".fern-diagram a").getBoundingClientRect().bottom < innerHeight
+    animation:document.querySelector(".heldout-diagram iframe").checkVisibility(),
+    link:document.querySelector(".heldout-diagram a").getBoundingClientRect().bottom < innerHeight
   })`)
   assert((await phone("/docs/how-it-works/",true,look)).animation)
   assert.deepEqual(await phone("/docs/how-it-works/",false,look),{animation:false,link:true})

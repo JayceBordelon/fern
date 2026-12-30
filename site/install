@@ -1,15 +1,15 @@
 #!/bin/sh
-# This is the terminal version. The steps for the Fern app are at https://fern-agent.com/llms.txt
-# Installs fern: curl -fsSL https://fern-agent.com/install | sh
-# FERN_VERSION=1.0.1 pins this release. Omit it to install the latest release.
+# This is the terminal version. The steps for the Heldout app are at https://heldout.app/llms.txt
+# Installs heldout: curl -fsSL https://heldout.app/install | sh
+# HELDOUT_VERSION=1.0.1 pins this release. Omit it to install the latest release.
 set -eu
 
 REPO=JayceBordelon/heldout
-ROOT="$HOME/.fern"
+ROOT="$HOME/.heldout"
 BIN="$HOME/.local/bin"
 
 fail() {
-  printf 'fern install: %s\n' "$1" >&2
+  printf 'heldout install: %s\n' "$1" >&2
   exit 1
 }
 
@@ -20,39 +20,39 @@ done
 case "$(uname -s)" in
   Darwin) os=darwin ;;
   Linux) os=linux ;;
-  *) fail "$(uname -s) is not supported. Fern runs on macOS and Linux." ;;
+  *) fail "$(uname -s) is not supported. Heldout runs on macOS and Linux." ;;
 esac
 case "$(uname -m)" in
   arm64 | aarch64) arch=arm64 ;;
   x86_64 | amd64) arch=x64 ;;
-  *) fail "$(uname -m) is not supported. Fern runs on arm64 and x64." ;;
+  *) fail "$(uname -m) is not supported. Heldout runs on arm64 and x64." ;;
 esac
 # A shell under Rosetta reports x64 on Apple silicon.
 if [ "$os-$arch" = darwin-x64 ] && [ "$(sysctl -n sysctl.proc_translated 2> /dev/null || true)" = 1 ]; then
   arch=arm64
 fi
 if [ "$os" = linux ] && ldd --version 2>&1 | grep -qi musl; then
-  fail "musl libc (Alpine and the like) is not supported yet. Fern needs glibc."
+  fail "musl libc (Alpine and the like) is not supported yet. Heldout needs glibc."
 fi
 
-# On Linux the app lives in the same folder and starts only its own fern, never a link.
-if [ -e "$BIN/fern-desktop" ]; then
-  fail "Fern Desktop in $BIN already brings fern, so nothing was changed. To update both, install the app again: https://fern-agent.com/docs/#upgrade"
+# On Linux the app lives in the same folder and starts only its own heldout, never a link.
+if [ -e "$BIN/heldout-desktop" ]; then
+  fail "Heldout in $BIN already brings heldout, so nothing was changed. To update both, install the app again: https://heldout.app/docs/#upgrade"
 fi
 
-if [ -n "${FERN_VERSION:-}" ]; then
-  version=${FERN_VERSION#v}
+if [ -n "${HELDOUT_VERSION:-}" ]; then
+  version=${HELDOUT_VERSION#v}
 else
   latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || fail "could not reach GitHub."
   version=${latest##*/tag/v}
 fi
 case "$version" in
-  '' | */*) fail "could not find a Fern release." ;;
+  '' | */*) fail "could not find a Heldout release." ;;
 esac
 
-asset="fern-$os-$arch.tar.gz"
-# FERN_DOWNLOAD_URL stands in for the release's download folder, for testing a local build.
-base=${FERN_DOWNLOAD_URL:-https://github.com/$REPO/releases/download/v$version}
+asset="heldout-$os-$arch.tar.gz"
+# HELDOUT_DOWNLOAD_URL stands in for the release's download folder, for testing a local build.
+base=${HELDOUT_DOWNLOAD_URL:-https://github.com/$REPO/releases/download/v$version}
 
 dest="$ROOT/versions/$version"
 cleanup() {
@@ -66,7 +66,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-printf 'Downloading fern %s for %s-%s\n' "$version" "$os" "$arch"
+printf 'Downloading heldout %s for %s-%s\n' "$version" "$os" "$arch"
 curl -fsSL "$base/$asset" -o "$tmp/$asset" || fail "could not download $base/$asset"
 curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" || fail "could not download $base/SHA256SUMS"
 
@@ -82,16 +82,16 @@ mkdir -p "$ROOT/versions"
 rm -rf "$dest.new"
 mkdir "$dest.new"
 tar -xzf "$tmp/$asset" -C "$dest.new"
-[ -x "$dest.new/bin/fern" ] || fail "$asset holds no bin/fern."
-# The program is the whole archive. If this version is installed, one rename replaces it, so fern is never missing.
+[ -x "$dest.new/bin/heldout" ] || fail "$asset holds no bin/heldout."
+# The program is the whole archive. If this version is installed, one rename replaces it, so heldout is never missing.
 if [ -d "$dest/bin" ]; then
-  mv -f "$dest.new/bin/fern" "$dest/bin/fern"
+  mv -f "$dest.new/bin/heldout" "$dest/bin/heldout"
 else
   rm -rf "$dest"
   mv "$dest.new" "$dest"
 fi
 
-# Point current at the new version in one rename, so a running fern never sees it missing.
+# Point current at the new version in one rename, so a running heldout never sees it missing.
 ln -sfn "versions/$version" "$ROOT/current.new"
 if [ "$os" = darwin ]; then
   mv -fh "$ROOT/current.new" "$ROOT/current"
@@ -100,14 +100,14 @@ else
 fi
 mkdir -p "$BIN"
 # On macOS ln removes the old link first, so a link that is right stays.
-[ "$(readlink "$BIN/fern" || true)" = "$ROOT/current/bin/fern" ] || ln -sfn "$ROOT/current/bin/fern" "$BIN/fern"
+[ "$(readlink "$BIN/heldout" || true)" = "$ROOT/current/bin/heldout" ] || ln -sfn "$ROOT/current/bin/heldout" "$BIN/heldout"
 
-printf 'Installed fern %s in %s\n' "$version" "$dest"
+printf 'Installed heldout %s in %s\n' "$version" "$dest"
 case ":$PATH:" in
   *":$BIN:"*)
-    found=$(command -v fern 2> /dev/null || true)
-    if [ "$found" != "$BIN/fern" ]; then
-      printf 'Another fern comes first on your PATH: %s. Remove it to use this one.\n' "$found"
+    found=$(command -v heldout 2> /dev/null || true)
+    if [ "$found" != "$BIN/heldout" ]; then
+      printf 'Another heldout comes first on your PATH: %s. Remove it to use this one.\n' "$found"
     fi
     ;;
   *)
@@ -123,4 +123,4 @@ case ":$PATH:" in
     printf '%s is not on your PATH. Add it, then open a new terminal: %s\n' "$BIN" "$add"
     ;;
 esac
-printf 'Run fern to start\n'
+printf 'Run heldout to start\n'

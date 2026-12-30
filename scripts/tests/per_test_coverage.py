@@ -25,8 +25,8 @@ def product(path, line):
 
 def lcov(binary, profile):
     # Integration tests drive the built program, which has a coverage map of its own.
-    program = pathlib.Path(binary).parent.parent / "fern"
-    extra = ["-object", program] if "/fern-" not in binary and "desktop" not in binary and program.exists() else []
+    program = pathlib.Path(binary).parent.parent / "heldout"
+    extra = ["-object", program] if "/heldout-" not in binary and "desktop" not in binary and program.exists() else []
     text = subprocess.run([llvm / "llvm-cov", "export", "-format=lcov", "--skip-expansions", "--skip-functions",
         f"--ignore-filename-regex={SKIP}", f"-instr-profile={profile}", binary, *extra], capture_output=True, text=True, check=True).stdout
     lines, branches, path = {}, {}, ""
@@ -49,7 +49,7 @@ def one(job):
     work = tempfile.mkdtemp(prefix="c")
     try:
         os.mkdir(work + "/home")
-        env = {**os.environ, "LLVM_PROFILE_FILE": work + "/%p-%m.profraw", "FERN_HOME": work + "/home",
+        env = {**os.environ, "LLVM_PROFILE_FILE": work + "/%p-%m.profraw", "HELDOUT_HOME": work + "/home",
             # Each test runs alone here too, so `isolated_test!` may change its environment.
             "NEXTEST_EXECUTION_MODE": "process-per-test"}
         begun = time.time()

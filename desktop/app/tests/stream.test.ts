@@ -29,13 +29,13 @@ test("A suspended webview still reveals pending text without duplicate frames", 
   const paints: string[] = [], cancelled: number[] = []
   const stream = new Stream((_, text) => paints.push(text),
     { now: () => now, requestFrame: () => 7, cancelFrame: id => cancelled.push(id), reducedMotion: () => false })
-  stream.append("answer","Checking 🌿")
+  stream.append("answer","Checking 🧭")
   stream.flushIfStalled()
   expect(paints).toEqual([])
   now=250
   stream.flushIfStalled()
   stream.flushIfStalled()
-  expect(paints).toEqual(["Checking 🌿"])
+  expect(paints).toEqual(["Checking 🧭"])
   expect(cancelled).toEqual([7])
 })
 
@@ -108,7 +108,7 @@ test("An already painted emoji can grow across frames and a flush", () => {
   expect(frames.size).toBe(0)
   stream.append("1", "\udf3f")
   stream.flush()
-  expect(paints.at(-1)).toEqual(["1", "👩🏽‍💻 + 🌿"])
+  expect(paints.at(-1)).toEqual(["1", "👩🏽‍💻 + 🧭"])
   expect(frames.size).toBe(0)
 })
 
@@ -158,7 +158,7 @@ test("A split surrogate pair never paints a lone half or keeps a frame running",
     expect(frames.size).toBe(0)
     stream.append("1", "\udf3f")
     tick()
-    expect(paints).toEqual([["1", "🌿"]])
+    expect(paints).toEqual([["1", "🧭"]])
     expect(frames.size).toBe(0)
   }
 })

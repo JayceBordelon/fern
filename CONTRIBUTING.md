@@ -27,7 +27,7 @@ Claude Code, Codex and Antigravity need their own installs.
 
 | Folder | Holds |
 |---|---|
-| `cli/` | The `fern` binary: command line, relay and daemon |
+| `cli/` | The `heldout` binary: command line, relay and daemon |
 | `desktop/` | The Tauri app |
 | `heldout-app/` | A [preview for the browser](heldout-app/README.md) of the app's window, with scripted chats |
 | `prompts/`, `defaults/` | Text and roles sent to agents |
@@ -59,7 +59,7 @@ Claude Code, Codex and Antigravity need their own installs.
 ## Rust tests
 
 - cargo nextest gives each test its own process and ends it after 30 seconds, with everything it started. The limits are in `.config/nextest.toml`.
-- A test that needs a private `FERN_HOME` and stand-in clients uses `isolated_test!` from `cli/src/daemon/integration.rs`. It changes its own environment, so it fails under plain `cargo test`.
+- A test that needs a private `HELDOUT_HOME` and stand-in clients uses `isolated_test!` from `cli/src/daemon/integration.rs`. It changes its own environment, so it fails under plain `cargo test`.
 - A test that only another test may start is `#[ignore]`, so it never passes by itself.
 - [`scripts/tests/`](scripts/tests/README.md) shows which lines each test reaches and whether a change lost any.
 

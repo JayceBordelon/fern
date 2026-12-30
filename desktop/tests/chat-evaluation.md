@@ -44,7 +44,7 @@ These use your signed-in clients and quota.
 
 ## Webview fixture
 
-It builds the app and its daemon with Python clients. Each launch gets its own Fern home, folder and ports, and no real client starts. It needs cached crates.
+It builds the app and its daemon with Python clients. Each launch gets its own Heldout home, folder and ports, and no real client starts. It needs cached crates.
 
 - Set up the [build prerequisites](../README.md#local-builds) first and run from the repository root.
 - The [standard checks](../README.md#checks) cover Node, Rust and Linux staging.
@@ -57,8 +57,8 @@ macOS:
 
 ```sh
 app=$(python3 desktop/tests/build-fixture.py --self-test)
-"$app/Contents/MacOS/fern-desktop"
-"$app/Contents/MacOS/fern-desktop" --narrow
+"$app/Contents/MacOS/heldout-desktop"
+"$app/Contents/MacOS/heldout-desktop" --narrow
 ```
 
 Linux, in a graphical session or under Xvfb with a session bus:
@@ -73,7 +73,7 @@ Both runs send messages, stop a reply, allow a request, run and stop a command, 
 
 ### Manual walkthrough
 
-On macOS, build without `--self-test`, open **Fern Chat Benchmark** at the printed path and send only synthetic prompts.
+On macOS, build without `--self-test`, open **Heldout Chat Benchmark** at the printed path and send only synthetic prompts.
 
 1. With Codex, send `demo`. Look for Thinking, two plan steps, overlapping read and command calls, one answer, one code block and one table. Then send `/restart` and repeat.
 2. Send `demo` with Claude Code and Antigravity, with `/restart` before each. Check the title, token counts, tool details and Markdown.
@@ -85,7 +85,7 @@ Rebuild with the regular scripts before packaging.
 
 ## Formatting across clients, December 20
 
-All 17 enabled routes got the same prompt at low effort in an empty folder on macOS, with Fern's services and orchestration prompt left out. No tools ran.
+All 17 enabled routes got the same prompt at low effort in an empty folder on macOS, with Heldout's services and orchestration prompt left out. No tools ran.
 
 | Client | Models | Streamed with usage | Exact formatting |
 |---|---|---:|---:|
@@ -93,7 +93,7 @@ All 17 enabled routes got the same prompt at low effort in an empty folder on ma
 | Codex | Astra 6.3 and 6.2, Sol, Luna | 4/4 | 2/4 |
 | Antigravity | Neon, Carbon, Hydrogen, Helium, hosted Opus 5.5 and Sonnet 5.5 | 6/6 | 6/6 |
 
-All showed the heading, divider and JSON block, and 15 the exact label `tools.json:8-9`. The two Codex misses went unattributed. On a second pass Fern showed each model's line range as sent.
+All showed the heading, divider and JSON block, and 15 the exact label `tools.json:8-9`. The two Codex misses went unattributed. On a second pass Heldout showed each model's line range as sent.
 
 <details>
 <summary>The prompt</summary>

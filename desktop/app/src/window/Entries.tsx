@@ -112,7 +112,7 @@ const causes: Record<string, string> = { done: "Result from", question: "Questio
 function Turn({ heading: { model, effort, cause } }: { heading: Heading }) {
   const { agents, session } = useApp(), [open, setOpen] = useState(false), names = useStore(agents.names)
   const used = useValue(session.state, (state) => state.models.find(({ id }) => id === state.model)?.name ?? "")
-  const [first, ...others] = cause.filter(({ from }) => from !== "fern"), task = first && names[first.from]
+  const [first, ...others] = cause.filter(({ from }) => from !== "heldout"), task = first && names[first.from]
   if (first) return (
     <>
       <h2 className="turn">{(first.status === "failed" ? causes["failed"] : causes[first.kind]) ?? "Message from"}{" "}

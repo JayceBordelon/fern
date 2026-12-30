@@ -43,7 +43,7 @@ test("A streamed fence matches a fresh one at every character and keeps its fini
 test("Random input in any language keeps its exact text and characters", () => {
   const pieces = ['"', "'", "`", "```", "~~~", '"""', "'''", "\\", "/*", "*/", "//", "<!--", "-->", '<a b="', "</b>", "<<EOF ", "EOF",
     "{", "}", "[", "]", "(", ")", "$", "${", "#", "@", "--", "=", ":", " ", "\t", "\n", "\n", "\r", "\r\n", "\u2028", "\0", "1.5", "word",
-    "if ", "Error: ", "$ ", "\n$ ", "\n+", "\n-", "\ndiff --git a b", "\n@@ -1 +1 @@", '\n{"a":', "🌿", "👩🏽‍💻", "e\u0301", "<script>run()</script>"]
+    "if ", "Error: ", "$ ", "\n$ ", "\n+", "\n-", "\ndiff --git a b", "\n@@ -1 +1 @@", '\n{"a":', "🧭", "👩🏽‍💻", "e\u0301", "<script>run()</script>"]
   let seed = 7541
   const random = (limit: number) => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) % limit
   for (const { language } of samples) {
@@ -59,7 +59,7 @@ test("Hostile lines of any length cost a bounded number of spans", () => {
   // A pattern that backtracks without a bound would hang on one of these.
   const pieces = ['"', "'", "`", "\\", '\\"', "/*", "<!--", "<a ", '<a b="', "[", "[a](", "(", "{", "a", "a.", "a/", "a-", "a=", "a: ",
     "- ", "1", "1-", "1:", "2026-", " ", "\t", "$", "$(", "&&a ", "<<A ", "#", "@a", " --a", "**", "**a", "a::", "at ", "=/", "=/[",
-    "Error", "Error.", "a=b ", "1 ", "error", "🌿"]
+    "Error", "Error.", "a=b ", "1 ", "error", "🧭"]
   for (const { language } of samples) for (const lead of ["", '"', "1: ", "$ "]) for (const piece of pieces) {
     const source = lead + piece.repeat(5_000), { line } = colorLine(source, startSyntax(language))
     if (lineText(line) !== source || spans([line]) > 2000) expect.fail(language + " " + lead + piece)

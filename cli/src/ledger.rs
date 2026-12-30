@@ -23,7 +23,7 @@ const MAX_WORD: usize = 128;
 /// The workspace of an event that was deleted from the log, although the open session still needs it.
 /// No workspace has this number, and unlike an event without one it is never filed again.
 const HIDDEN: i64 = 0;
-/// The source of Fern's own telemetry. No caller can claim it.
+/// The source of Heldout's own telemetry. No caller can claim it.
 const TELEMETRY: &str = "telemetry";
 
 /// What v10 adds. Every event stored before it was telemetry. Preserve its stored source name.
@@ -84,7 +84,7 @@ pub(crate) fn append_in(tx: &Transaction<'_>, request: &Value) -> Result<Value> 
     word(request, "kind")?;
     ensure!(
         !matches!(word(request, "source")?, TELEMETRY | "message"),
-        "ledger: only Fern records telemetry and agent messages"
+        "ledger: only Heldout records telemetry and agent messages"
     );
     let mut row = Vec::with_capacity(FIELDS.len() + 5);
     for field in FIELDS {
@@ -605,9 +605,9 @@ mod tests {
     #[tokio::test]
     async fn deletion_is_final_and_leaves_no_trace_on_disk() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("fern.db")).await?;
+        let store = Store::open(&dir.path().join("heldout.db")).await?;
         let on_disk = |text: &str| {
-            ["fern.db", "fern.db-wal"].iter().any(|name| {
+            ["heldout.db", "heldout.db-wal"].iter().any(|name| {
                 let bytes = std::fs::read(dir.path().join(name)).unwrap();
                 bytes
                     .windows(text.len())
@@ -726,16 +726,16 @@ mod tests {
     #[tokio::test]
     async fn acknowledged_events_survive_a_crash() -> Result<()> {
         let (running, crashed) = (tempfile::tempdir()?, tempfile::tempdir()?);
-        let store = Store::open(&running.path().join("fern.db")).await?;
+        let store = Store::open(&running.path().join("heldout.db")).await?;
         let last = event("a", "e2", json!({"run_id": "r1"}));
         store.ledger(event("a", "e1", json!({}))).await?;
         let stored = store.ledger(last.clone()).await?;
         // What a killed daemon leaves behind: no close, and the newest writes only in the log.
-        for name in ["fern.db", "fern.db-wal"] {
+        for name in ["heldout.db", "heldout.db-wal"] {
             std::fs::copy(running.path().join(name), crashed.path().join(name))?;
         }
 
-        let recovered = Store::open(&crashed.path().join("fern.db")).await?;
+        let recovered = Store::open(&crashed.path().join("heldout.db")).await?;
         let found = recovered.ledger(request("a", "search", json!({}))).await?;
         assert_eq!(ids(&found), ["e1", "e2"]);
         let retried = recovered.ledger(last).await?;

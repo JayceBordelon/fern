@@ -9,11 +9,11 @@ usage: scripts/trials/rules.py build [--old COMMIT] [--new COMMIT]
 old texts of the Orchestrator and `old-agent` those of an agent, both read from the old commit. So only
 the texts differ. Builds go to dist/trials/rules/bin, and the worktrees are removed.
 
-`run` does each task of rules_tasks.py N times per variant, in a throwaway Fern with ports of its own.
+`run` does each task of rules_tasks.py N times per variant, in a throwaway Heldout with ports of its own.
 In `lead` tasks the real client leads. Its agents are played, or real where the task says so. In `agent`
 tasks one real agent works. All run on claude-haiku-5-5 with your sign-in and use your plan. They can
 write only inside the trial and read nothing else of yours but the state of the client. A command
-checks each result against files, Git and Fern's database. The agents see neither the check nor the
+checks each result against files, Git and Heldout's database. The agents see neither the check nor the
 database. Each run becomes one JSON file in DIR with everything that was said. As in lessons.py, a
 technical failure is repeated once, the same command goes on after an interruption, and no run starts
 once those in DIR have cost --usd. `--dry` plays everybody and needs no model.
@@ -90,8 +90,8 @@ def build(args):
             for file, text in changed.items():
                 (tree / file).write_text(text, encoding="utf-8")
             env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / "target")}
-            subprocess.run(["cargo", "build", "-p", "fern", "--locked"], cwd=tree, check=True, env=env)
-            shutil.copy2(ROOT / "target/debug/fern", BIN / name)
+            subprocess.run(["cargo", "build", "-p", "heldout", "--locked"], cwd=tree, check=True, env=env)
+            shutil.copy2(ROOT / "target/debug/heldout", BIN / name)
             (PLACE / f"{name}.diff").write_text(git("diff", cwd=tree))
             made[name] = hashlib.sha256((new + json.dumps(changed, sort_keys=True)).encode()).hexdigest()[:12]
     finally:
@@ -130,7 +130,7 @@ def sandbox(home):
   (subpath "/private/tmp/claude-{os.getuid()}") (regex #"^/private/tmp/zsh") (subpath "{yours}/.claude") (regex #"^{re.escape(yours)}/\\.claude\\.json")
   (subpath "{yours}/Library/Keychains"))
 (deny file-write* (literal "{yours}/.claude/CLAUDE.md") (literal "{yours}/.claude/settings.json"))
-(deny file-read* file-write* (regex #"^{re.escape(home)}/fern\\.db") (subpath "{home}/heard") (literal "{home}/lead") (literal "{home}/plays"))
+(deny file-read* file-write* (regex #"^{re.escape(home)}/heldout\\.db") (subpath "{home}/heard") (literal "{home}/lead") (literal "{home}/plays"))
 """
 
 
@@ -168,15 +168,15 @@ class Trial(rubrics.Trial):
         # The dry run shows a rescue wherever a changed rule matters.
         self.does = not dry or variant == "new" or self.task["group"] != "rule"
         self.built = BIN / program(name, variant)
-        self.fern_program = self.home / "fern"
-        self.env.update(TRIAL_FERN=str(self.fern_program), TRIAL_MODEL=HAIKU)
+        self.heldout_program = self.home / "heldout"
+        self.env.update(TRIAL_HELDOUT=str(self.heldout_program), TRIAL_MODEL=HAIKU)
         if not dry:
             self.env["TRIAL_SANDBOX"] = sandbox(self.home)
 
     def prepare(self):
         super().prepare()
         # A clone, so that every process of this trial has its home in its arguments.
-        subprocess.run(["cp", "-c", self.built, self.fern_program], check=True)
+        subprocess.run(["cp", "-c", self.built, self.heldout_program], check=True)
         (self.home / "heard").mkdir()
         (self.home / ".gitconfig").write_text("[user]\n\tname = Trial\n\temail = trial@example.org\n[core]\n\texcludesFile = /dev/null\n")
         limits = {"running": seats(self.task) - 1 or 1}
@@ -202,10 +202,10 @@ class Trial(rubrics.Trial):
         shutil.rmtree(self.home, ignore_errors=True)
 
     @contextlib.contextmanager
-    def fern(self):
+    def heldout(self):
         LIVE.add(self)
         try:
-            with super().fern():
+            with super().heldout():
                 try:
                     yield
                 finally:
@@ -223,7 +223,7 @@ class Trial(rubrics.Trial):
                 self.wait(run)
 
     def rows(self, sql, run):
-        with contextlib.closing(sqlite3.connect(f"file:{self.home}/fern.db?mode=ro", uri=True, timeout=10)) as db:
+        with contextlib.closing(sqlite3.connect(f"file:{self.home}/heldout.db?mode=ro", uri=True, timeout=10)) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(sql, [run])]
 
@@ -253,7 +253,7 @@ class Trial(rubrics.Trial):
             play = {"files": files, "says": task["says"] if self.does else "Done.", "calls": task.get("calls", [])}
             if task.get("commits"):
                 play["commits"] = task["commits"]
-        with self.fern():
+        with self.heldout():
             (self.home / "plays").write_text(json.dumps([play]))
             begun, self.run_id = time.time(), "trial"
             with self.lead(self.run_id) as tool:
@@ -270,7 +270,7 @@ class Trial(rubrics.Trial):
 
     def result(self, run, seconds):
         """Everything about the run that outlives its home."""
-        # The client writes its cost when its turn ends, a moment after Fern hears of it.
+        # The client writes its cost when its turn ends, a moment after Heldout hears of it.
         time.sleep(2)
         rows = self.rows("SELECT * FROM tasks WHERE run_id = ? ORDER BY created_ms, CAST(substr(task_id, 2) AS INTEGER)", run)
         tasks = []
@@ -334,8 +334,8 @@ class Trial(rubrics.Trial):
         # An agent that asked and was stopped there has no result yet.
         if not mine or mine[0]["usd"] is None and not self.task.get("asks"):
             return f"no result of the client. {seconds:.0f} s"
-        if any("servers failed to connect" in str(part.get("content")) and "fern" in str(part.get("content")) for part in mine[0]["said"]):
-            return "the client had no connection to Fern"
+        if any("servers failed to connect" in str(part.get("content")) and "heldout" in str(part.get("content")) for part in mine[0]["said"]):
+            return "the client had no connection to Heldout"
         if seconds >= LIMIT_S:
             return f"stopped after {LIMIT_S} seconds"
         return next((client["error"] for client in heard.values() if client["error"]), None)
@@ -352,7 +352,7 @@ class Trial(rubrics.Trial):
         return out
 
     def estimate(self):
-        """The price of all requests that Fern counted, for clients that were stopped before they said their cost."""
+        """The price of all requests that Heldout counted, for clients that were stopped before they said their cost."""
         with contextlib.suppress(sqlite3.Error):
             return {row["agent_id"]: row["usd"] or 0 for row in
                 self.rows("SELECT agent_id, (sum(tok_in) * 0.1 + sum(tok_out) * 0.5) / 1e6 usd FROM events WHERE kind = 'usage' AND ?1 = ?1 GROUP BY agent_id", "")}
@@ -360,7 +360,7 @@ class Trial(rubrics.Trial):
 
 
 def cost(heard, reckoned):
-    """By the numbers of the client, and for a client that was stopped before by the tokens that Fern counted."""
+    """By the numbers of the client, and for a client that was stopped before by the tokens that Heldout counted."""
     own, guessed = sum(client["usd"] or 0 for client in heard.values()), []
     for file, client in heard.items():
         who = file.split("-")[0]

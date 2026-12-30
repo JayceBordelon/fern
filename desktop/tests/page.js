@@ -65,7 +65,7 @@ async function suite(){
   if(log().split("Slug tests passed").length!==2)throw Error("a repeated answer");
 
   await send("hold");
-  await until("partial reply",()=>log().includes("Checking 🌿"));
+  await until("partial reply",()=>log().includes("Checking 🧭"));
   press("Escape");
   await until("stopped turn",()=>!busy()&&log().includes("Stopped after"));
 

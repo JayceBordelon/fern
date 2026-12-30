@@ -1,6 +1,6 @@
 #!/bin/sh
 # Package an existing signed bundle without changing it or installing anything.
-# FERN_PACKAGE_TRIPLE names the CPU of a bundle built for the other Mac.
+# HELDOUT_PACKAGE_TRIPLE names the CPU of a bundle built for the other Mac.
 set -eu
 
 fail() {
@@ -9,10 +9,10 @@ fail() {
 }
 
 [ "$(uname -s)" = Darwin ] || fail "Requires macOS"
-[ "$#" -le 1 ] || fail "Usage: $0 [path/to/Fern Desktop.app]"
+[ "$#" -le 1 ] || fail "Usage: $0 [path/to/Heldout.app]"
 desktop=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
-dist="${FERN_DESKTOP_DIST:-$desktop/dist}"
-source_app=${1-"$dist/Fern Desktop.app"}
+dist="${HELDOUT_DESKTOP_DIST:-$desktop/dist}"
+source_app=${1-"$dist/Heldout.app"}
 source_app=${source_app%/}
 case "$source_app" in
   /*.app) ;;
@@ -21,7 +21,7 @@ case "$source_app" in
 esac
 [ -d "$source_app" ] || fail "Missing app: $source_app"
 
-arch=${FERN_PACKAGE_TRIPLE:-$(uname -m)}
+arch=${HELDOUT_PACKAGE_TRIPLE:-$(uname -m)}
 # A shell running under Rosetta reports x86_64 on Apple Silicon.
 if [ "$arch" = x86_64 ] && [ "$(sysctl -in sysctl.proc_translated)" = 1 ]; then
   arch=arm64
@@ -31,7 +31,7 @@ case "$arch" in
   x86_64 | x86_64-apple-darwin) arch=x86_64 suffix=x64 ;;
   *) fail "Unsupported architecture: $arch" ;;
 esac
-dmg="Fern-Desktop-$suffix.dmg"
+dmg="Heldout-Desktop-$suffix.dmg"
 mkdir -p "$dist"
 for file in "$dist/$dmg" "$dist/$dmg.sha256"; do
   [ ! -e "$file" ] && [ ! -L "$file" ] || fail "Refusing to overwrite $file"
@@ -46,12 +46,12 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-app="$tmp/stage/Fern Desktop.app"
+app="$tmp/stage/Heldout.app"
 ditto "$source_app" "$app"
 bin="$app/Contents/MacOS"
-[ "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = fern-desktop ] ||
-  fail "Expected a Fern Desktop bundle"
-for exe in "$bin/fern-desktop" "$bin/fern"; do
+[ "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = heldout-desktop ] ||
+  fail "Expected a Heldout bundle"
+for exe in "$bin/heldout-desktop" "$bin/heldout"; do
   [ -f "$exe" ] && [ -x "$exe" ] || fail "Missing executable: $exe"
   lipo "$exe" -verify_arch "$arch" || fail "Expected $arch in $exe"
 done
@@ -60,16 +60,16 @@ ln -s /Applications "$tmp/stage/Applications"
 
 cd "$tmp"
 # Hybrid images add FinderInfo that invalidates a nested helper's signature.
-hdiutil create -quiet -fs HFS+ -format UDZO -volname "Fern Desktop" -srcfolder stage "$dmg" ||
+hdiutil create -quiet -fs HFS+ -format UDZO -volname "Heldout" -srcfolder stage "$dmg" ||
   fail "Could not create disk image"
 hdiutil verify "$dmg" >/dev/null
 mkdir mounted
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$tmp/mounted" "$dmg"
 attached=yes
-mounted="$tmp/mounted/Fern Desktop.app"
+mounted="$tmp/mounted/Heldout.app"
 codesign --verify --strict --deep "$mounted" || fail "Invalid app signature in disk image"
 [ "$(readlink "$tmp/mounted/Applications")" = /Applications ] || fail "Missing Applications shortcut"
-for name in fern fern-desktop; do
+for name in heldout heldout-desktop; do
   cmp "$bin/$name" "$mounted/Contents/MacOS/$name" || fail "Changed executable in disk image"
 done
 hdiutil detach -quiet "$tmp/mounted"

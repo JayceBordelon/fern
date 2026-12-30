@@ -1,6 +1,6 @@
 #!/bin/sh
 # The root side of "Also with the lid closed". launchd runs it with one argument, the lease: a file
-# that Fern's daemon renews while agents work. Only the age of that file counts, its content is never
+# that Heldout's daemon renews while agents work. Only the age of that file counts, its content is never
 # read. A lease that is a minute old allows sleep again. A lease that is gone removes this service.
 lease=$1
 label=${0##*/}

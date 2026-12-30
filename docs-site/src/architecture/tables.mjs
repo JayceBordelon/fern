@@ -2,7 +2,7 @@
 export const tables = [
   {title: "Channels", columns: ["Channel", "Between", "Carries", "Guard"], below: [
     "The daemon runs the Orchestrator and the agents and stores the conversation. The desktop app displays it, so closing the app stops nothing.",
-    "Each harness starts `fern mcp`, a stdio relay that adds the token to every tool call. Both ports bind to loopback only.",
+    "Each harness starts `heldout mcp`, a stdio relay that adds the token to every tool call. Both ports bind to loopback only.",
   ], parts: [
     {rows: [
       ["`stdio`", "Daemon and Orchestrator, daemon and agents", "Prompts in, JSON events out", "Pipes between parent and child process"],

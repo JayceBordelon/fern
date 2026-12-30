@@ -10,7 +10,7 @@
 //! - `tools` holds bare tool names. It is absent when the client did not report them.
 //! - `plugin` marks a server listed by an enabled Antigravity plugin.
 //! - `plugins_unavailable` is true if Antigravity's plugin list could not be read.
-//! - `workers` says which Fern workers can reach these servers (`all`, `full` or `none`).
+//! - `workers` says which Heldout workers can reach these servers (`all`, `full` or `none`).
 //!
 //! A check also sets `rosetta` when the client is an Intel program on a Mac with Apple silicon.
 use crate::{chip, harness, local, now_ms};
@@ -31,7 +31,7 @@ const MAX_TOOLS: usize = 1024;
 const EMPTY: &str = "No MCP servers configured";
 
 /// Clients whose workers can reach your own servers: (client, standard worker, full access worker).
-/// Every other worker gets only the Fern server. The launch flags in `harness.rs` decide this.
+/// Every other worker gets only the Heldout server. The launch flags in `harness.rs` decide this.
 const WORKERS: [(&str, bool, bool); 3] = [
     ("codex", false, false),
     ("claude", false, true),
@@ -162,7 +162,7 @@ async fn read_bounded(pipe: impl tokio::io::AsyncRead + Unpin) -> std::result::R
 async fn ask(exe: &Path, path: &OsStr, root: &Path, args: &[&str]) -> Reply {
     let mut command = Command::new(exe);
     harness::clean_env(&mut command);
-    for name in ["FERN_RUN", "FERN_AGENT", "FORCE_COLOR"] {
+    for name in ["HELDOUT_RUN", "HELDOUT_AGENT", "FORCE_COLOR"] {
         command.env_remove(name);
     }
     let Ok(mut child) = command
@@ -756,7 +756,7 @@ mod tests {
         client(
             bin.path(),
             "claude",
-            r#"[ "$*" = "mcp list" ] && [ -z "$FERN_RUN$FERN_AGENT" ] || exit 3
+            r#"[ "$*" = "mcp list" ] && [ -z "$HELDOUT_RUN$HELDOUT_AGENT" ] || exit 3
 echo "Checking MCP server health..."
 echo "${PWD##*/}: run --key PRIVATE - ✓ Connected"
 echo PRIVATE >&2"#,

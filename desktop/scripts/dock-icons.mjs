@@ -1,4 +1,4 @@
-// Reuse Fern's vector mark. Never sample the transparent web favicon.
+// Reuse Heldout's vector mark. Never sample the transparent web favicon.
 import {Resvg} from "@resvg/resvg-js";
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {fileURLToPath} from "node:url";
@@ -6,7 +6,7 @@ const base=new URL("../../",import.meta.url);
 const read=path=>readFileSync(new URL(path,base),"utf8");
 const {tones,desktop}=JSON.parse(read("cli/assets/palette.json"));
 const color={...desktop.colors,...Object.fromEntries(Object.entries(tones).map(([k,v])=>[k,v.hex]))};
-const [,x,y,mark]=read("assets/fern-mark.svg").match(/<g transform="translate\((\S+) (\S+)\)">(.*?)<\/g>/s);
+const [,x,y,mark]=read("assets/heldout-mark.svg").match(/<g transform="translate\((\S+) (\S+)\)">(.*?)<\/g>/s);
 const tile="M32 6H40C46.7 6 50.1 6 53.3 8.6C56.7 11.3 58 14.9 58 22V42C58 49.1 56.7 52.7 53.3 55.4C50.1 58 46.7 58 40 58H24C17.3 58 13.9 58 10.7 55.4C7.3 52.7 6 49.1 6 42V22C6 14.9 7.3 11.3 10.7 8.6C13.9 6 17.3 6 24 6Z";
 const palettes={
   light:["title","sprout","bank","forest","crozier","glow"],

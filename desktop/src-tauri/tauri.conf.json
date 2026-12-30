@@ -1,7 +1,7 @@
 {
-  "productName": "Fern Desktop",
+  "productName": "Heldout",
   "version": "1.1.0",
-  "identifier": "com.fern-agent.desktop",
+  "identifier": "app.heldout.desktop",
   "build": {
     "frontendDist": "../app/dist"
   },
@@ -41,6 +41,6 @@
   },
   "bundle": {
     "active": true,
-    "icon": ["../../assets/png/fern-mark.png"]
+    "icon": ["../../assets/png/heldout-mark.png"]
   }
 }

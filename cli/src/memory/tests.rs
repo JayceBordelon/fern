@@ -630,7 +630,7 @@ fn a_reset_clears_one_workspace_or_everything() -> Result<()> {
 }
 
 #[test]
-fn a_file_changed_by_hand_counts_at_once_and_keeps_what_fern_does_not_know() -> Result<()> {
+fn a_file_changed_by_hand_counts_at_once_and_keeps_what_heldout_does_not_know() -> Result<()> {
     let mut memory = Fixture::new();
     memory.save("Use tabs.");
     let [file] = &memory.files()[..] else {
@@ -789,7 +789,7 @@ fn an_edit_never_replaces_a_change_that_the_user_has_not_seen() -> Result<()> {
 }
 
 #[test]
-fn only_temporary_files_of_fern_are_cleaned_up() {
+fn only_temporary_files_of_heldout_are_cleaned_up() {
     let mut memory = Fixture::new();
     let left = format!("global/.heldout-{}", "0a".repeat(16));
     let own = [

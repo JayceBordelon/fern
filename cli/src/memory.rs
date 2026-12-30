@@ -1,5 +1,5 @@
 //! Notes that every model shares, and suggestions drawn from the user's own corrections. The notes are
-//! files, see `memory/files.rs`. Settings, corrections and what follows from them are in `fern.db`.
+//! files, see `memory/files.rs`. Settings, corrections and what follows from them are in `heldout.db`.
 //!
 //! A note reaches a provider when the user picks it for a message, when a chat starts with words that fit
 //! it and the user was not asked, and when a model searches. Learning is off until the user turns it on,

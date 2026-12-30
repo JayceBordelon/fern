@@ -118,7 +118,7 @@ fn each_system_gets_its_own_command() {
     let me = std::process::id();
     let inhibit = |what: &str| {
         format!(
-            r#""systemd-inhibit" "--what={what}" "--who=Fern" "--why=Agents are working" "--mode=block" "cat""#
+            r#""systemd-inhibit" "--what={what}" "--who=Heldout" "--why=Agents are working" "--mode=block" "cat""#
         )
     };
     for (mac, mode, expected) in [
@@ -690,7 +690,7 @@ esac"#
         assert_eq!(root.get("disabled").trim(), "0");
         fs::remove_file(root.dir.path().join("interrupt")).unwrap();
 
-        // The option was turned off, or Fern's folder is gone.
+        // The option was turned off, or Heldout's folder is gone.
         let mut service = root.start();
         root.until("disabled", "1").await;
         fs::remove_file(&root.service.lease).unwrap();
@@ -706,7 +706,7 @@ esac"#
     /// Runs only as the process that the test below kills.
     #[tokio::test]
     async fn a_daemon_that_works_until_it_is_killed() {
-        let Some(dir) = env::var_os("TEST_FERN_AWAKE") else {
+        let Some(dir) = env::var_os("TEST_HELDOUT_AWAKE") else {
             return;
         };
         let mut keeper = Keeper::new(service(Path::new(&dir)), |mode| holder(MAC, mode));
@@ -723,7 +723,7 @@ esac"#
         let test = "awake::tests::service::a_daemon_that_works_until_it_is_killed";
         let mut daemon = std::process::Command::new(env::current_exe().unwrap())
             .args(["--exact", test])
-            .env("TEST_FERN_AWAKE", root.dir.path())
+            .env("TEST_HELDOUT_AWAKE", root.dir.path())
             .stdout(Stdio::null())
             .spawn()
             .unwrap();

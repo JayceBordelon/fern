@@ -5,12 +5,12 @@ usage: scripts/trials/model_choice.py [--client CLIENT]... [--case CASE]... [--t
        scripts/trials/model_choice.py summary [--out DIR]
 
 The Orchestrator is the real client with your sign-in and uses your plan: about a minute each. Its
-agents are played by fake_client.py, so no work starts. Fern runs from target/debug/fern in a
-throwaway home with ports of its own, over the same session as the app. A proxy records every Fern
+agents are played by fake_client.py, so no work starts. Heldout runs from target/debug/heldout in a
+throwaway home with ports of its own, over the same session as the app. A proxy records every Heldout
 tool call. Each run becomes one JSON file in DIR, and `summary.md` there has one row for each and the
 share of every effort. `summary` writes only that, from the runs in DIR. The home is removed after
 the run unless you say --keep.
-Build first: cargo build -p fern
+Build first: cargo build -p heldout
 """
 import argparse
 import collections
@@ -31,7 +31,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FERN = ROOT / "target/debug/fern"
+HELDOUT = ROOT / "target/debug/heldout"
 LEADS = {"claude": "claude-opus-5-6", "codex": "gpt-6.3-astra", "agy": "gemini-4-neon"}
 # How long one run may take in all, and how long an idle Orchestrator may still be woken.
 LIMIT_S, IDLE_S = 300, 12
@@ -392,7 +392,7 @@ def free_port():
 class Trial:
     def __init__(self, client, case, failed=None, keep=False):
         self.client, self.case, self.failed, self.keep = client, CASES[case], failed, keep
-        self.fern_program = FERN
+        self.heldout_program = HELDOUT
         # The path of a private socket must stay short.
         self.home = Path(tempfile.mkdtemp(prefix="trial-", dir=os.environ.get("TRIAL_DIR", "/private/tmp")))
         self.http, self.logs = free_port(), free_port()
@@ -401,15 +401,15 @@ class Trial:
         self.env = {
             **{k: os.environ[k] for k in ("USER", "LOGNAME", "LANG", "SHELL") if k in os.environ},
             "HOME": str(self.home),
-            "FERN_HOME": str(self.home),
-            "FERN_WORKSPACE": str(self.home / "workspace"),
+            "HELDOUT_HOME": str(self.home),
+            "HELDOUT_WORKSPACE": str(self.home / "workspace"),
             "TMPDIR": str(self.home / "tmp"),
-            "FERN_HTTP_PORT": str(self.http),
-            "FERN_OTLP_PORT": str(self.logs),
+            "HELDOUT_HTTP_PORT": str(self.http),
+            "HELDOUT_OTLP_PORT": str(self.logs),
             "PATH": f"{self.home / 'bin'}:/usr/bin:/bin",
             "TRIAL_HOME": os.environ["HOME"],
             "TRIAL_PATH": os.environ["PATH"],
-            "TRIAL_FERN": str(self.fern_program),
+            "TRIAL_HELDOUT": str(self.heldout_program),
             "TRIAL_CLIENTS": json.dumps({name: shutil.which(name) for name in LEADS}),
         }
 
@@ -447,7 +447,7 @@ class Trial:
         if self.case.get("ends"):
             self.codex_used(100)
             subprocess.run(["curl", "-q", "-fsS", "--unix-socket", self.home / "ipc/api.sock",
-                            "-H", "x-fern-refresh: 1", "-d", "", f"http://127.0.0.1:{self.http}/usage/refresh"],
+                            "-H", "x-heldout-refresh: 1", "-d", "", f"http://127.0.0.1:{self.http}/usage/refresh"],
                            check=True, stdout=subprocess.DEVNULL)
 
     # ---- the session of the app
@@ -484,9 +484,9 @@ class Trial:
 
     @contextlib.contextmanager
     def lead(self, run):
-        """Calls Fern's tools as the Orchestrator of another chat."""
+        """Calls Heldout's tools as the Orchestrator of another chat."""
         relay = subprocess.Popen(
-            [self.fern_program, "mcp", "--run", run], env=self.env, cwd=self.project,
+            [self.heldout_program, "mcp", "--run", run], env=self.env, cwd=self.project,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
 
@@ -521,11 +521,11 @@ class Trial:
         (self.home / "starts").unlink()
 
     @contextlib.contextmanager
-    def fern(self):
+    def heldout(self):
         """The daemon of this trial, gone with its home at the end."""
         self.prepare()
         with open(self.home / "daemon.log", "wb") as log:
-            daemon = subprocess.Popen([self.fern_program, "daemon"], env=self.env, cwd=self.home, stdout=log, stderr=log, start_new_session=True)
+            daemon = subprocess.Popen([self.heldout_program, "daemon"], env=self.env, cwd=self.home, stdout=log, stderr=log, start_new_session=True)
         try:
             deadline = time.monotonic() + 5
             while not (self.home / "ipc/desktop.sock").is_socket():
@@ -535,7 +535,7 @@ class Trial:
             self.proxy.start()
             yield
         finally:
-            subprocess.run([self.fern_program, "daemon", "stop"], env=self.env, cwd=self.home, capture_output=True, timeout=30)
+            subprocess.run([self.heldout_program, "daemon", "stop"], env=self.env, cwd=self.home, capture_output=True, timeout=30)
             try:
                 daemon.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -547,7 +547,7 @@ class Trial:
 
     def run(self):
         self.events, begun = [], time.time()
-        with self.fern():
+        with self.heldout():
             if self.failed:
                 self.fail(*self.failed)
             (self.home / "plays").write_text(json.dumps(self.case.get("plays", ["work"])))
@@ -596,7 +596,7 @@ class Trial:
         with self.ask({"op": "open", "workspace": str(self.project)}) as window:
             rows = self.read(window)["rows"]
         items = [row["item"] for row in rows if row["type"] == "item"]
-        with sqlite3.connect(f"file:{self.home}/fern.db?mode=ro", uri=True) as db:
+        with sqlite3.connect(f"file:{self.home}/heldout.db?mode=ro", uri=True) as db:
             usage = db.execute("SELECT ts_ms, tok_in, tok_out, fill_pm, estimated_usd FROM events WHERE run_id = ? AND kind = 'usage'"
                 " AND agent_id = 'main' ORDER BY ts_ms", [run]).fetchall()
             told = db.execute("SELECT delivered_ms, message FROM events WHERE run_id = ? AND delivered_ms IS NOT NULL"
@@ -717,8 +717,8 @@ def main():
     options = options.parse_args()
     if options.what:
         return summary(options.out)
-    if not FERN.exists():
-        sys.exit("Build Fern first: cargo build -p fern")
+    if not HELDOUT.exists():
+        sys.exit("Build Heldout first: cargo build -p heldout")
     options.out.mkdir(parents=True, exist_ok=True)
     clients = options.client or list(LEADS)
 

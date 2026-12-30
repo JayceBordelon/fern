@@ -16,8 +16,8 @@ const EVENT: &str = "session-event";
 #[derive(Default)]
 pub struct Bridge(Mutex<Option<JoinHandle<()>>>);
 
-fn daemon() -> fern::local::Session {
-    fern::local::Session::new(&fern::state_dir())
+fn daemon() -> heldout::local::Session {
+    heldout::local::Session::new(&heldout::state_dir())
 }
 
 #[tauri::command]
@@ -28,7 +28,7 @@ pub async fn session_open(
     window: WebviewWindow,
 ) -> Result<(), ()> {
     // The page asks for this when the user opens the app, tries again or sends a message.
-    fern::transport::clear_stopped();
+    heldout::transport::clear_stopped();
     let (chat, code) = (chat.shown.clone(), code.inner().clone());
     let mut task = bridge.0.lock().await;
     if let Some(old) = task.take() {

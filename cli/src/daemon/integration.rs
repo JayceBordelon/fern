@@ -14,21 +14,21 @@ IFS= read -r record || exit 2
 replay() { printf '{"isReplay":true,%s\n' "${1#?}"; }
 replay "$record"
 task=${record%%"Do your task yourself"*}
-if [ "$resumed" ] && [ "$FERN_AGENT" ]; then printf '%s\n' "$record" >> "$FERN_AGENT.resumed"; fi
+if [ "$resumed" ] && [ "$HELDOUT_AGENT" ]; then printf '%s\n' "$record" >> "$HELDOUT_AGENT.resumed"; fi
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
   1:*)
-    while [ -f "$FERN_AGENT.wait" ]; do /bin/sleep 0.02; done
+    while [ -f "$HELDOUT_AGENT.wait" ]; do /bin/sleep 0.02; done
     echo '{"type":"result","result":"corrected"}' ;;
   *interactive*)
     IFS= read -r first || exit 3
     IFS= read -r second || exit 4
     replay "$first"
     replay "$second"
-    printf '%s\n' "$record" "$first" "$second" > "$FERN_AGENT.input"
+    printf '%s\n' "$record" "$first" "$second" > "$HELDOUT_AGENT.input"
     echo '{"type":"result","result":"received"}'
     if IFS= read -r after; then exit 5; fi
-    echo closed > "$FERN_AGENT.closed" ;;
+    echo closed > "$HELDOUT_AGENT.closed" ;;
   *crossing*)
     IFS= read -r next || exit 3
     echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ignored"}]}}'
@@ -41,16 +41,16 @@ case "$resumed:$task" in
     echo '{"type":"system","subtype":"init","session_id":"test-session"}'
     echo '{"type":"result","result":"second turn"}'
     if IFS= read -r after; then exit 5; fi
-    echo closed > "$FERN_AGENT.closed"
+    echo closed > "$HELDOUT_AGENT.closed"
     while [ ! -f exit-now ]; do /bin/sleep 0.02; done
-    echo left > "$FERN_AGENT.left"
+    echo left > "$HELDOUT_AGENT.left"
     exit 7 ;;
   *background*)
     (while [ ! -f release ]; do /bin/sleep 0.02; done; echo finished > background.txt) &
     task_pid=$!
     echo '{"type":"result","result":"STARTED"}'
     if IFS= read -r after; then exit 5; fi
-    echo closed > "$FERN_AGENT.closed"
+    echo closed > "$HELDOUT_AGENT.closed"
     wait "$task_pid"
     echo '{"type":"result","result":"FINISHED"}' ;;
   *undelivered*)
@@ -59,12 +59,12 @@ case "$resumed:$task" in
     exit 1 ;;
   *descendant*)
     /bin/sleep 60 &
-    echo $! > "$FERN_AGENT.child"
+    echo $! > "$HELDOUT_AGENT.child"
     "$FIXTURE_BIN" --exact daemon::integration::delivery::tool_in_a_private_group &
     wait ;;
   *orphan*) /bin/sleep 30 & echo '{"type":"result","result":"child exited"}' ;;
   *hold-for-go*)
-    while [ ! -f "$FERN_AGENT.go" ]; do /bin/sleep 0.02; done
+    while [ ! -f "$HELDOUT_AGENT.go" ]; do /bin/sleep 0.02; done
     echo '{"type":"result","result":"went"}' ;;
   *linger*) exec /bin/sleep 30 ;;
   *reject*) echo '{"type":"result","result":"permission denied","is_error":true}'; exit 1 ;;
@@ -84,8 +84,8 @@ fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
     let run = |resumed: bool, prompt: &str| {
         let mut command = std::process::Command::new(&script);
         command.args(["-p", "--model", "m", "--effort", "low"]);
-        // The checks may themselves run under a Fern worker.
-        command.env_remove("FERN_AGENT");
+        // The checks may themselves run under a Heldout worker.
+        command.env_remove("HELDOUT_AGENT");
         if resumed {
             command.args(["--resume", "test-session"]);
         }
@@ -160,15 +160,15 @@ fn private_home(test: &str) -> (tempfile::TempDir, Vec<(&'static str, OsString)>
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
-    let mut vars = ["PATH", "HOME", "FERN_HOME"]
+    let mut vars = ["PATH", "HOME", "HELDOUT_HOME"]
         .map(|name| (name, home.path().into()))
         .to_vec();
     // Temporary directories are made where this process makes them.
     vars.push(("TMPDIR", env::temp_dir().into()));
     vars.push(("FIXTURE_BIN", env::current_exe().unwrap().into()));
-    vars.push(("FERN_ISOLATED", "1".into()));
+    vars.push(("HELDOUT_ISOLATED", "1".into()));
     if test.ends_with("low_disk") {
-        vars.push(("FERN_MIN_FREE_GB", "999999".into()));
+        vars.push(("HELDOUT_MIN_FREE_GB", "999999".into()));
     }
     (home, vars)
 }
@@ -326,7 +326,7 @@ isolated_test!(crew_list, async {
     }
 });
 async fn rpc_at(base: &str, token: &str, name: &str, args: Value) -> Value {
-    let response=client().post(format!("{base}/mcp")).header("x-fern-run","r1").header("x-fern-token",token)
+    let response=client().post(format!("{base}/mcp")).header("x-heldout-run","r1").header("x-heldout-token",token)
         .json(&json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":args}}))
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
     assert_ne!(response["result"]["isError"], true, "{response}");
@@ -342,7 +342,7 @@ async fn status_at(base: &str, token: &str, id: &str) -> Value {
     }
 }
 isolated_test!(loopback, async {
-    assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
+    assert_eq!(env::var_os("PATH"), env::var_os("HELDOUT_HOME"));
     tokio::time::timeout(Duration::from_secs(12),async{
         let http=TcpListener::bind("127.0.0.1:0").await.unwrap();
         let logs=TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -381,7 +381,7 @@ isolated_test!(loopback, async {
         let token = &lead.secret;
         assert_eq!(client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap().status(),409);
         let initialized:Value=client().post(format!("{base}/mcp"))
-            .header("x-fern-run","r1").header("x-fern-token",token)
+            .header("x-heldout-run","r1").header("x-heldout-token",token)
             .json(&json!({"id":7,"method":"initialize"})).send().await.unwrap().json().await.unwrap();
         let instructions=initialized["result"]["instructions"].as_str().unwrap();
         assert!(instructions.len()<=512);
@@ -444,8 +444,8 @@ isolated_test!(loopback, async {
         assert_eq!(status_at(&base,token,"w2").await["status"],"failed");
         rpc_at(&base,token,"task_queue",queue("linger")).await;
         check_protocol(&app,&base,token).await;
-        let stop=||client().post(format!("{base}/stop")).header("x-fern-stop","1")
-            .header("x-fern-home",crate::transport::home()).header("x-fern-if-idle",VERSION);
+        let stop=||client().post(format!("{base}/stop")).header("x-heldout-stop","1")
+            .header("x-heldout-home",crate::transport::home()).header("x-heldout-if-idle",VERSION);
         assert_eq!(stop().send().await.unwrap().status(),409);
         let result=rpc_at(&base,token,"worker_stop",json!({"worker":"w3"})).await;
         assert_eq!(result["status"],"stopped");
@@ -487,10 +487,10 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
     let request = |run, token: &str, agent: Option<&str>| {
         let mut req = client()
             .post(format!("{base}/mcp"))
-            .header("x-fern-run", run)
-            .header("x-fern-token", token);
+            .header("x-heldout-run", run)
+            .header("x-heldout-token", token);
         if let Some(id) = agent {
-            req = req.header("x-fern-agent", id);
+            req = req.header("x-heldout-agent", id);
         }
         req
     };
@@ -544,7 +544,7 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
     ] {
         // A caller-supplied Desktop header cannot grant a terminal or worker a handoff.
         let handoff: Value = request(run, key, agent)
-            .header("x-fern-desktop", "1")
+            .header("x-heldout-desktop", "1")
             .json(
                 &json!({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{
                 "name":"handoff","arguments":{"server":"calendar","operation":"list",
@@ -677,7 +677,7 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
     let usage = format!("{base}/usage");
     let response = client()
         .post(&usage)
-        .header("x-fern-claude", "1")
+        .header("x-heldout-claude", "1")
         .json(&quota)
         .send()
         .await
@@ -746,7 +746,7 @@ fn criterion(id: &str) -> Value {
     json!({"id":id,"area":"correctness","pass":format!("{id} holds."),"check":format!("Look at {id}."),
         "basis":{"kind":"practice","text":"C8"}})
 }
-/// What the agent said, without what Fern adds about grading.
+/// What the agent said, without what Heldout adds about grading.
 fn reply_in(message: &Value) -> &str {
     let text = message["text"].as_str().unwrap();
     text.split_once("\n\nt").map_or(text, |(reply, _)| reply)
@@ -798,7 +798,7 @@ async fn invoke(
 #[tokio::test]
 #[ignore = "isolated_worker_signals starts it"]
 async fn signals() {
-    assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
+    assert_eq!(env::var_os("PATH"), env::var_os("HELDOUT_HOME"));
     tokio::time::timeout(Duration::from_secs(30), async {
         let app = Daemon::new(
             Store::open(":memory:".as_ref()).await.unwrap(),

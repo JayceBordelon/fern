@@ -422,7 +422,7 @@ pub(super) fn read(text: &str) -> Vec<Claim> {
         .collect()
 }
 
-/// Sentences the user wrote themselves. Code, quoted lines and notes Fern added are not their words.
+/// Sentences the user wrote themselves. Code, quoted lines and notes Heldout added are not their words.
 pub(super) fn sentences(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut fenced = false;

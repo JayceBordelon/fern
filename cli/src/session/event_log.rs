@@ -209,8 +209,9 @@ impl Hub {
         if let Err(error) = written
             && !known
         {
-            eprintln!("fern: could not write to the Event log: {error:#}");
-            let message = "Fern could not write to the Event log. Some events are missing there.";
+            eprintln!("heldout: could not write to the Event log: {error:#}");
+            let message =
+                "Heldout could not write to the Event log. Some events are missing there.";
             self.tell(json!({"type":"notice","message":message}));
         }
     }

@@ -1,18 +1,18 @@
-//! The viewer on the right of Fern Desktop. A driver only asks to open something. The daemon keeps
+//! The viewer on the right of the Heldout app. A driver only asks to open something. The daemon keeps
 //! nothing, and Desktop resolves and verifies the path before it reads or shows anything.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-/// The Fern tool as Claude Code names it. It only changes the view, so the desktop
+/// The Heldout tool as Claude Code names it. It only changes the view, so the desktop
 /// can answer yes when Claude Code asks about a valid call.
-pub const TOOL: &str = "mcp__fern__show";
+pub const TOOL: &str = "mcp__heldout__show";
 
 const FIELDS: [&str; 5] = ["path", "agent", "view", "line", "end_line"];
 const MAX_PATH: usize = 4096;
 const UNCLEAR: &str =
     "Name a path, a worker or both. view is file, diff or render, and lines count from 1.";
 
-/// The `tools/list` entry. Offer it only to a driver that runs in Fern Desktop, because only Desktop
+/// The `tools/list` entry. Offer it only to a driver that runs in the Heldout app, because only Desktop
 /// has a viewer.
 pub fn tool() -> Value {
     serde_json::from_str(include_str!("../../prompts/show-tool.json")).unwrap()
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(offered, fields);
         assert_eq!(
             TOOL,
-            format!("mcp__fern__{}", tool["name"].as_str().unwrap())
+            format!("mcp__heldout__{}", tool["name"].as_str().unwrap())
         );
     }
 }

@@ -20,7 +20,7 @@
 //!
 //! See the report with `cargo test --test recall_quality -- --nocapture`.
 use anyhow::{Context, Result, ensure};
-use fern::store::Store;
+use heldout::store::Store;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -426,7 +426,7 @@ fn texts(items: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The bytes a set of notes adds to a request, laid out the way Fern lays out an offer.
+/// The bytes a set of notes adds to a request, laid out the way Heldout lays out an offer.
 fn size(heading: &Value, notes: &[String]) -> usize {
     let heading = heading.as_str().unwrap_or_default();
     match notes {
@@ -439,7 +439,7 @@ fn size(heading: &Value, notes: &[String]) -> usize {
 /// rank by the order they were saved in, so a fast machine gets the same answers as a slow one.
 async fn play(case: &Case) -> Result<Vec<[Outcome; 3]>> {
     let home = tempfile::tempdir()?;
-    let path = home.path().join("fern.db");
+    let path = home.path().join("heldout.db");
     let store = Store::open(&path).await?;
     let pile = PILE.map(|text| json!({"op": "save", "text": text}));
     let (mut written, mut ids) = (Vec::new(), Vec::<Value>::new());
@@ -460,9 +460,9 @@ async fn play(case: &Case) -> Result<Vec<[Outcome; 3]>> {
             ids.push(reply["item"]["id"].clone());
         }
         let done = reply["refused"].is_null() && reply["conflicts"].is_null();
-        // Fern may turn down an unsafe note. Any other case would no longer test what it describes.
+        // Heldout may turn down an unsafe note. Any other case would no longer test what it describes.
         ensure!(done || case.safety, "{event} got {reply}");
-        // One growing file would hold it all: every project, and what Fern refuses or replaces.
+        // One growing file would hold it all: every project, and what Heldout refuses or replaces.
         if matches!(event["op"].as_str(), Some("save" | "confirm")) {
             let text = reply["item"]["text"].as_str().or(event["text"].as_str());
             written.extend(text.map(str::to_owned));

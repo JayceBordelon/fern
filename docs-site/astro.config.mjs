@@ -2,19 +2,19 @@ import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
 import { copyLogo, iconsInDev, writeSigns } from './src/icons.mjs'
 import { agentPages } from './src/plugins/agent-pages.mjs'
-import { remarkFernDocs } from './src/plugins/remark-fern-docs.mjs'
+import { remarkHeldoutDocs } from './src/plugins/remark-heldout-docs.mjs'
 
 const home = new URL('../site/', import.meta.url)
 writeSigns(home)
 copyLogo(home)
 
 export default defineConfig({
-  site: 'https://fern-agent.com',
+  site: 'https://heldout.app',
   base: '/docs',
   output: 'static',
   outDir: '../site/docs',
   markdown: {
-    remarkPlugins: [remarkFernDocs],
+    remarkPlugins: [remarkHeldoutDocs],
   },
   vite: { plugins: [iconsInDev] },
   integrations: [

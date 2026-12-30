@@ -1,5 +1,5 @@
 [package]
-name = "fern-desktop"
+name = "heldout-desktop"
 version = "1.1.0"
 edition = "2024"
 rust-version = "1.90"
@@ -23,7 +23,7 @@ custom-protocol = ["tauri/custom-protocol"]
 base64 = "0.22"
 flate2 = "1"
 libc = "0.2"
-fern = { path = "../../cli" }
+heldout = { path = "../../cli" }
 rfd = "0.15"
 rustix = { version = "1", features = ["fs"] }
 futures-util = "0.3"

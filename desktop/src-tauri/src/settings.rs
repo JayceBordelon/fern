@@ -3,12 +3,12 @@ use crate::{
     chat::{Chat, ensure_service},
     paths::find,
 };
-use fern::commands;
+use heldout::commands;
 use serde_json::{Value, json};
 use tauri::State;
 
 async fn ready() -> Result<(), String> {
-    if !fern::local::ready().await && !ensure_service(&find()?).await? {
+    if !heldout::local::ready().await && !ensure_service(&find()?).await? {
         return Err("Wait for the agents of the older daemon to finish.".into());
     }
     Ok(())
@@ -16,7 +16,7 @@ async fn ready() -> Result<(), String> {
 
 async fn ask(area: &str, body: Value) -> Result<Value, String> {
     ready().await?;
-    fern::local::request(area, body)
+    heldout::local::request(area, body)
         .await
         .map_err(|_| "The daemon could not save or read this setting. See daemon.log.".into())
 }
@@ -27,7 +27,7 @@ pub async fn awake(mode: Option<String>) -> Result<Value, String> {
     ask("awake", json!({"mode":mode})).await
 }
 
-/// Reads whether Fern keeps the results of tasks. With `on` it changes the setting first.
+/// Reads whether Heldout keeps the results of tasks. With `on` it changes the setting first.
 #[tauri::command]
 pub async fn results(on: Option<bool>) -> Result<Value, String> {
     ask("results", json!({"on":on})).await
@@ -44,7 +44,7 @@ pub async fn agent_failures() -> Result<Value, String> {
     Ok(json!({"days":days,"agents":agents,"briefs":briefs}))
 }
 
-/// Who is signed in to a client and how much of its plan is used, as `fern status` reads both.
+/// Who is signed in to a client and how much of its plan is used, as `heldout status` reads both.
 #[tauri::command]
 pub async fn client_status(chat: State<'_, Chat>, harness: String) -> Result<Value, String> {
     if !matches!(harness.as_str(), "claude" | "agy" | "codex") {
@@ -61,6 +61,6 @@ pub async fn client_status(chat: State<'_, Chat>, harness: String) -> Result<Val
 /// Ends the daemon and every agent. It starts again once somebody opens the session.
 #[tauri::command]
 pub async fn stop_all() -> Result<(), String> {
-    let stopped = fern::transport::stop().await;
+    let stopped = heldout::transport::stop().await;
     stopped.map_err(|error| format!("Could not stop everything. {error}"))
 }

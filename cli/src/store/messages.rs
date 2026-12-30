@@ -1106,7 +1106,7 @@ mod tests {
     #[tokio::test]
     async fn a_long_session_keeps_message_queries_short() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         Store::open(&path).await?.close().await?;
         let open = long_session(&path, 20_000)?;
         let store = Store::open(&path).await?;
@@ -1121,7 +1121,7 @@ mod tests {
     #[ignore = "measures a 130,000 row ledger"]
     async fn message_query_times_on_a_large_ledger() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
+        let path = dir.path().join("heldout.db");
         Store::open(&path).await?.close().await?;
         let open = long_session(&path, 130_000)?;
         let start = Instant::now();

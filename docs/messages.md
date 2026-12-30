@@ -89,18 +89,18 @@ For clients that act as the Orchestrator. Heldout trusts your user account, so r
 
 ### Relay
 
-- Start one per run: `fern mcp --run <run> --worker-cwd <absolute-workspace>`, with the daemon's `FERN_HOME` and ports. Leave `FERN_WORKER_TOKEN`, `--agent` and `--claude-channel` unset.
+- Start one per run: `heldout mcp --run <run> --worker-cwd <absolute-workspace>`, with the daemon's `HELDOUT_HOME` and ports. Leave `HELDOUT_WORKER_TOKEN`, `--agent` and `--claude-channel` unset.
 - The workspace argument marks a Desktop Orchestrator and sets the default folder for agents.
-- Send plain JSON-RPC on stdin. The relay registers on the private socket and adds `X-Fern-Run` and `X-Fern-Token` to each request. Only `POST /mcp` needs them.
+- Send plain JSON-RPC on stdin. The relay registers on the private socket and adds `X-Heldout-Run` and `X-Heldout-Token` to each request. Only `POST /mcp` needs them.
 - Closing it revokes the token. It registers again when a new daemon rejects the token, and never repeats a tool call after an unclear network failure.
 - A new Orchestrator process can reconnect to the same run and its agents. An agent or its child processes can't register as one.
-- Agent relays add `X-Fern-Agent` with their own token. The daemon drops any `X-Fern-Desktop` header from callers.
+- Agent relays add `X-Heldout-Agent` with their own token. The daemon drops any `X-Heldout-Desktop` header from callers.
 - Without push delivery, `worker_wait` collects messages and returns within 20 seconds. A broken connection can repeat a batch, so match sequence numbers.
 
 ### Event stream
 
 - Read `GET /stream?run=<run>&to=lead&after=<seq>` over the Unix socket `ipc/api.sock` in the [state folder](config.md#where-things-live). Use HTTP with a loopback host, an explicit port and no `Origin` header.
-- Advance the cursor after injecting each message and deduplicate on `(msg.run, msg.seq)`. A client with its own cursor doesn't call `worker_wait` or `fern/ack`.
+- Advance the cursor after injecting each message and deduplicate on `(msg.run, msg.seq)`. A client with its own cursor doesn't call `worker_wait` or `heldout/ack`.
 - An inbox read without a valid run returns 400, and a second reader gets 409. Leave out `to` to watch activity.
 - On a single run’s activity stream, `snapshot=1` also repeats questions and rejected answers through your cursor. Apply these updates by sequence number before showing who is waiting.
 - Without `to`, each task also arrives as `{"task":{…}}`. Its `rubric` holds the criteria, grades, changes and returns, and is `null` for a child task. A stream across all runs leaves out `brief`, `result`, `folder` and `rubric`.
@@ -113,7 +113,7 @@ For clients that act as the Orchestrator. Heldout trusts your user account, so r
 
 ## File changes
 
-The stream reports file changes as records like this, for one run with `run=<run>` and otherwise for all of them. `fern files --run <run>` prints the object inside `file`:
+The stream reports file changes as records like this, for one run with `run=<run>` and otherwise for all of them. `heldout files --run <run>` prints the object inside `file`:
 
 ```json
 {"file":{"seq":81,"run_id":"r7","agent_id":"w2","path":"src/main.rs","kind":"change","ts_ms":1797886924322}}

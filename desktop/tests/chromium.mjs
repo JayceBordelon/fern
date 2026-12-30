@@ -6,7 +6,7 @@ import {delimiter,join} from "node:path"
 
 // Runs the code of every page this many times slower, to find tests that need a fast machine.
 // It leaves Node and the browser itself alone. On a Mac, `taskpolicy -b npm test` slows those too.
-const slowness = process.env.FERN_TEST_THROTTLE
+const slowness = process.env.HELDOUT_TEST_THROTTLE
 
 // These end a test that hangs, so no test may come near them on a machine eight times slower than a
 // laptop: one test, and one wait for the page, in milliseconds.
@@ -46,14 +46,14 @@ export const options = {skip:chrome ? false : "Set CHROME_BIN to run Chromium",t
 // Use the browser's private pipe so tests can wait for real frames and capture
 // the exact viewport without exposing a debugging port.
 export async function browser(t, chrome, html, width, height, reduce) {
-  const root = mkdtempSync(join(tmpdir(),"fern-code-"))
+  const root = mkdtempSync(join(tmpdir(),"heldout-code-"))
   const page = join(root,"layout.html")
   writeFileSync(page,html)
   const child = spawn(chrome,[
     "--headless","--disable-background-networking","--disable-sync","--no-first-run","--use-mock-keychain",
     "--allow-file-access-from-files","--user-data-dir="+join(root,"profile"),"--disable-extensions",
     "--remote-debugging-pipe","about:blank"
-  ],{detached:true,stdio:["ignore","ignore","ignore","pipe","pipe"],env:{...process.env,HOME:root,FERN_HOME:join(root,"fern")}})
+  ],{detached:true,stdio:["ignore","ignore","ignore","pipe","pipe"],env:{...process.env,HOME:root,HELDOUT_HOME:join(root,"heldout")}})
   const closed = new Promise(resolve=>child.once("exit",resolve))
   t.after(async()=>{
     child.kill()
@@ -108,7 +108,7 @@ export async function browser(t, chrome, html, width, height, reduce) {
       return seen
     },
     async shot(name) {
-      const dir = process.env.FERN_CODE_SHOTS
+      const dir = process.env.HELDOUT_CODE_SHOTS
       if (!dir) return
       mkdirSync(dir,{recursive:true})
       await evaluate("Promise.allSettled(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished)).then(()=>true)")

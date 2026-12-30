@@ -46,15 +46,15 @@
     "{\"msg\":{\"v\":1,\"seq\":35,\"run\":\"r0123456789abcdef0123456789abcdef\",\"from\":\"w2\",\"to\":\"lead\",\"kind\":\"note\",\"text\":\"\",\"re\":null,\"ts_ms\":1797886912000},\"extra\":1}"
   ],
   "chat": [
-    {"type":"item","item":{"id":"t1/tool-0","role":"activity","text":"mcp__fern__worker_start","status":"inProgress"}},
-    {"type":"item","item":{"id":"t1/tool-0","role":"activity","text":"mcp__fern__worker_start","status":"inProgress","target":"Survey the slug helpers","args":[["Title","Survey the slug helpers"],["Prompt","Read src/slug.py"]]}},
-    {"type":"item","item":{"id":"t1/tool-0","role":"activity","text":"mcp__fern__worker_start","status":"completed","target":"Survey the slug helpers","worker":"w1","model":"Haiku 5.5","report":"working"}},
-    {"type":"item","item":{"id":"t1/tool-1","role":"activity","text":"mcp__fern__worker_send","status":"inProgress"}},
-    {"type":"item","item":{"id":"t1/tool-1","role":"activity","text":"mcp__fern__worker_send","status":"inProgress","worker":"w2","target":"Keep it and add slugify_v2 beside it.","args":[["Message","Keep it and add slugify_v2 beside it."],["Re","9"]]}},
-    {"type":"item","item":{"id":"t1/tool-1","role":"activity","text":"mcp__fern__worker_send","status":"completed","worker":"w2","report":"working"}},
-    {"type":"item","item":{"id":"call_7","role":"activity","kind":"mcpToolCall","text":"fern · worker_send","status":"inProgress","worker":"*","target":"Use pnpm for installs, not npm.","args":[["Message","Use pnpm for installs, not npm."]]}},
-    {"type":"item","item":{"id":"call_7","role":"activity","kind":"mcpToolCall","text":"fern · worker_send","status":"completed","worker":"*","target":"Use pnpm for installs, not npm."}},
+    {"type":"item","item":{"id":"t1/tool-0","role":"activity","text":"mcp__heldout__worker_start","status":"inProgress"}},
+    {"type":"item","item":{"id":"t1/tool-0","role":"activity","text":"mcp__heldout__worker_start","status":"inProgress","target":"Survey the slug helpers","args":[["Title","Survey the slug helpers"],["Prompt","Read src/slug.py"]]}},
+    {"type":"item","item":{"id":"t1/tool-0","role":"activity","text":"mcp__heldout__worker_start","status":"completed","target":"Survey the slug helpers","worker":"w1","model":"Haiku 5.5","report":"working"}},
+    {"type":"item","item":{"id":"t1/tool-1","role":"activity","text":"mcp__heldout__worker_send","status":"inProgress"}},
+    {"type":"item","item":{"id":"t1/tool-1","role":"activity","text":"mcp__heldout__worker_send","status":"inProgress","worker":"w2","target":"Keep it and add slugify_v2 beside it.","args":[["Message","Keep it and add slugify_v2 beside it."],["Re","9"]]}},
+    {"type":"item","item":{"id":"t1/tool-1","role":"activity","text":"mcp__heldout__worker_send","status":"completed","worker":"w2","report":"working"}},
+    {"type":"item","item":{"id":"call_7","role":"activity","kind":"mcpToolCall","text":"heldout · worker_send","status":"inProgress","worker":"*","target":"Use pnpm for installs, not npm.","args":[["Message","Use pnpm for installs, not npm."]]}},
+    {"type":"item","item":{"id":"call_7","role":"activity","kind":"mcpToolCall","text":"heldout · worker_send","status":"completed","worker":"*","target":"Use pnpm for installs, not npm."}},
     {"type":"item","item":{"id":"t1/tool-2","role":"activity","text":"mcp__other__worker_send","status":"inProgress","worker":"w2"}},
-    {"type":"item","item":{"id":"t1/tool-3","role":"activity","text":"mcp__fern__worker_status","status":"inProgress","worker":"w2"}}
+    {"type":"item","item":{"id":"t1/tool-3","role":"activity","text":"mcp__heldout__worker_status","status":"inProgress","worker":"w2"}}
   ]
 }

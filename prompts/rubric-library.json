@@ -54,7 +54,7 @@
   ]},
   "data": {"title": "Stored data and migrations", "when": "a schema, file format or stored row changes", "criteria": [
    {"id": "D1", "practice": "No stored data is lost", "pass": "Every row that existed before the migration exists after it, except <rows the request deletes>.", "check": "Migrate a filled copy. Compare counts and checksums per table.", "when": "migration", "source": ["sre-data"]},
-   {"id": "D2", "pass": "The migration succeeds on an empty database and on one from <previous release>, and both end with the same schema.", "check": "Run both and compare the schema dumps.", "when": "migration", "source": ["aws-rollback", "fern"]},
+   {"id": "D2", "pass": "The migration succeeds on an empty database and on one from <previous release>, and both end with the same schema.", "check": "Run both and compare the schema dumps.", "when": "migration", "source": ["aws-rollback", "heldout"]},
    {"id": "D3", "pass": "A migration that fails halfway leaves the database as it was.", "check": "Read for one transaction around all steps, or stop it halfway.", "when": "migration", "source": ["sqlite-alter", "asvs#2.3.3"]},
    {"id": "D4", "pass": "<Previous release> can still open, read and write the data after the change.", "check": "Start the previous release on the migrated copy.", "when": "rollback must stay possible", "source": ["aws-rollback"]},
    {"id": "D5", "pass": "A column, table or field is removed only after no released version uses it.", "check": "Search the released versions for its name.", "when": "something is removed or renamed", "source": ["parallel-change"]},
@@ -65,19 +65,19 @@
   "tests": {"title": "Tests", "when": "tests are added or changed, or behavior changes", "criteria": [
    {"id": "T1", "pass": "Each new test fails when the change it covers is reverted.", "check": "Revert the non-test files and run the new tests.", "when": "new tests", "source": ["git-patches", "google-review"]},
    {"id": "T2", "pass": "<One added or changed behavior> has a test that asserts its result.", "check": "Find the test and read its assertion.", "when": "behavior changes", "source": ["google-small-changes"]},
-   {"id": "T3", "pass": "Each new test covers a case that no other test in <files> covers.", "check": "Name the case of each new test, then search for it in the others.", "when": "new tests", "source": ["fern"]},
+   {"id": "T3", "pass": "Each new test covers a case that no other test in <files> covers.", "check": "Name the case of each new test, then search for it in the others.", "when": "new tests", "source": ["heldout"]},
    {"id": "T4", "pass": "In <test files>, no test sleeps for a fixed time and then asserts that something arrived.", "check": "List every sleep in these files, also outside the diff, with the next assertion. Pauses that hold a state, or come before a check that nothing happened, are fine.", "when": "asynchronous code", "source": ["fowler-nondeterminism"]},
    {"id": "T5", "pass": "Each changed test passes alone and in any order.", "check": "Run it alone, then the suite in random order.", "when": "tests share files, ports or globals", "source": ["fowler-nondeterminism"]},
-   {"id": "T6", "pass": "The changed tests pass <10> times in a row.", "check": "Run them in a loop.", "when": "timing or concurrency", "source": ["fern", "swe-testing"]},
+   {"id": "T6", "pass": "The changed tests pass <10> times in a row.", "check": "Run them in a loop.", "when": "timing or concurrency", "source": ["heldout", "swe-testing"]},
    {"id": "T7", "pass": "Assertions check results or state, not which internal functions were called.", "check": "Read each assertion.", "when": "mocks are used", "source": ["swe-unit-tests"]},
    {"id": "T8", "practice": "The tests pass and none is switched off", "pass": "`<test command>` passes, and the diff skips or disables no test.", "check": "Run it. Search the diff for skip, ignore and only.", "when": "always", "source": ["google-review"]},
    {"id": "T9", "pass": "No test needs the network, a real account or the time of day.", "check": "Read what each new test opens. Run it offline.", "when": "new tests", "source": ["swe-testing"]},
-   {"id": "T10", "pass": "The suite takes at most <limit> longer than before.", "check": "Time it before and after.", "when": "suite time matters", "source": ["fern"]}
+   {"id": "T10", "pass": "The suite takes at most <limit> longer than before.", "check": "Time it before and after.", "when": "suite time matters", "source": ["heldout"]}
   ]},
   "performance": {"title": "Performance: measurements", "when": "speed, memory or cost is the goal or a gain is claimed", "criteria": [
    {"id": "P1", "pass": "<Metric> is at most <limit> at <percentile> for <workload>.", "check": "Run <command>.", "when": "a target exists", "source": ["sre-slo", "iso25010"]},
    {"id": "P2", "pass": "Before and after are both stated, measured with the same command, input, machine and build mode.", "check": "Compare the two command lines and settings.", "when": "a gain is claimed", "source": ["rust-perf"]},
-   {"id": "P3", "pass": "The gain is larger than the spread of <5> or more runs on each side.", "check": "Read the runs, not only the average.", "when": "a gain is claimed", "source": ["good-data-analysis", "fern"]},
+   {"id": "P3", "pass": "The gain is larger than the spread of <5> or more runs on each side.", "check": "Read the runs, not only the average.", "when": "a gain is claimed", "source": ["good-data-analysis", "heldout"]},
    {"id": "P4", "pass": "The measured input has at least <n rows, files or users>, the size of <named real case>.", "check": "Read the size in the report and compare it with the real case.", "when": "a measurement is given", "source": ["rust-perf"]}
   ]},
   "performance-code": {"title": "Performance: code and pages", "when": "lists, queries, queues or web pages change", "criteria": [
@@ -105,10 +105,10 @@
    {"id": "S12", "pass": "Costly or public actions have a limit per caller.", "check": "Exceed it and expect a refusal.", "when": "public endpoint", "source": ["asvs#2.4.1"]}
   ]},
   "dependencies": {"title": "Dependencies", "when": "a package, image or action is added or updated", "criteria": [
-   {"id": "X1", "pass": "The report says for each added dependency why the standard library and existing dependencies do not do the job.", "check": "Compare the manifest diff with the report.", "when": "added", "source": ["fern"]},
+   {"id": "X1", "pass": "The report says for each added dependency why the standard library and existing dependencies do not do the job.", "check": "Compare the manifest diff with the report.", "when": "added", "source": ["heldout"]},
    {"id": "X2", "pass": "Every added dependency is pinned by a lockfile, digest or full commit.", "check": "Read the manifest and lockfile.", "when": "added or updated", "source": ["scorecard", "github-actions-security"]},
    {"id": "X3", "pass": "The audit tool reports no known vulnerability in the added versions.", "check": "Run <audit command>.", "when": "added or updated", "source": ["ssdf#PW.4.4"]},
-   {"id": "X4", "pass": "No added dependency is archived or has been without a commit for <12 months>.", "check": "Open its repository.", "when": "added", "source": ["fern", "scorecard"]}
+   {"id": "X4", "pass": "No added dependency is archived or has been without a commit for <12 months>.", "check": "Open its repository.", "when": "added", "source": ["heldout", "scorecard"]}
   ]},
   "privacy": {"title": "Privacy", "when": "personal data is collected, stored, sent or logged", "criteria": [
    {"id": "V1", "pass": "The work collects and sends only <listed fields>, each for a named purpose.", "check": "Read the payload and the schema.", "when": "personal data", "source": ["gdpr#5"]},
@@ -131,8 +131,8 @@
   "cleanliness": {"title": "Cleanliness", "when": "code changes", "criteria": [
    {"id": "L1", "pass": "`<format command>` and `<lint command>` report nothing.", "check": "Run both.", "when": "always", "source": ["google-review"]},
    {"id": "L2", "pass": "Every new lint suppression or ignored type error states its reason.", "check": "Search the diff for allow, expect, disable and ts-ignore.", "when": "suppressions are added", "source": ["ts-style", "rust-reference"]},
-   {"id": "L3", "practice": "No leftovers in the diff", "pass": "The diff contains no debug output, commented-out code or stray file.", "check": "Read the added lines and the file list.", "when": "always", "source": ["fern"]},
-   {"id": "L4", "pass": "The diff repeats no block of <10> or more lines.", "check": "Compare the added blocks with each other and with nearby code.", "when": "code is added", "source": ["sonar-duplication", "fern"]},
+   {"id": "L3", "practice": "No leftovers in the diff", "pass": "The diff contains no debug output, commented-out code or stray file.", "check": "Read the added lines and the file list.", "when": "always", "source": ["heldout"]},
+   {"id": "L4", "pass": "The diff repeats no block of <10> or more lines.", "check": "Compare the added blocks with each other and with nearby code.", "when": "code is added", "source": ["sonar-duplication", "heldout"]},
    {"id": "L5", "pass": "New names use the word the codebase already uses for the same thing.", "check": "Search for the existing word.", "when": "names are added", "source": ["google-review", "pep8"]},
    {"id": "L6", "pass": "Each new comment gives a reason or fact that the code does not show.", "check": "Read each added comment.", "when": "comments are added", "source": ["google-review"]},
    {"id": "L7", "pass": "The comments of each function the diff changes are still true.", "check": "Read them next to the new code.", "when": "behavior changes", "source": ["pep8"]},
@@ -154,7 +154,7 @@
    {"id": "O4", "pass": "The job's token has only the permissions it uses.", "check": "Read the permissions block.", "when": "CI", "source": ["scorecard", "github-actions-security"]},
    {"id": "O5", "pass": "<Workflow> is not triggered by pull_request_target or workflow_run, and <job> reads no secret.", "check": "Read `on:` and the steps of the job. Also fail text from the pull request, as `${{ }}`, inside a script.", "when": "CI on a public repository", "source": ["scorecard", "github-actions-security"]},
    {"id": "O6", "pass": "The job fails when any of its checks fails.", "check": "Search for `|| true`, continue-on-error and pipes without pipefail.", "when": "CI or scripts", "source": ["github-actions-syntax"]},
-   {"id": "O7", "pass": "<Job> runs for every change to <paths>, except <files skipped on purpose>.", "check": "Compare the path filter with what the job tests.", "when": "CI", "source": ["fern"]},
+   {"id": "O7", "pass": "<Job> runs for every change to <paths>, except <files skipped on purpose>.", "check": "Compare the path filter with what the job tests.", "when": "CI", "source": ["heldout"]},
    {"id": "O12", "pass": "Merging waits for <job>.", "check": "Read what the required check needs.", "when": "CI", "source": ["scorecard"]},
    {"id": "O11", "pass": "Every released file has a checksum or signed provenance made by the build.", "check": "Verify one download.", "when": "release", "source": ["slsa", "ssdf#PS.2.1"]}
   ]},
@@ -172,7 +172,7 @@
    {"id": "K4", "pass": "The version number changes as the project's rule says for this kind of change.", "check": "Compare the change with the rule.", "when": "release", "source": ["semver"]},
    {"id": "K5", "pass": "What is deprecated still works and names its replacement.", "check": "Call it and read the warning.", "when": "deprecation", "source": ["swe-deprecation"]},
    {"id": "K6", "pass": "Readers ignore fields and values they do not know.", "check": "Feed one unknown field.", "when": "formats that grow", "source": ["rfc9457"]},
-   {"id": "K7", "pass": "It builds and passes its tests on <each supported platform>.", "check": "Link or show one run per platform.", "when": "platform code", "source": ["fern"]}
+   {"id": "K7", "pass": "It builds and passes its tests on <each supported platform>.", "check": "Link or show one run per platform.", "when": "platform code", "source": ["heldout"]}
   ]},
   "api": {"title": "HTTP and tool APIs", "when": "an endpoint or tool is added or changed", "criteria": [
    {"id": "A1", "pass": "Errors of the caller return 4xx, errors of the server 5xx.", "check": "Trigger one of each.", "when": "HTTP", "source": ["rfc9110#15"]},
@@ -182,7 +182,7 @@
    {"id": "A5", "pass": "GET requests change nothing the user asked to keep.", "check": "Compare the state before and after.", "when": "HTTP", "source": ["rfc9110#9.2.1"]},
    {"id": "A6", "pass": "The schema or docs name every field with its type and whether it is required.", "check": "Compare them with the handler.", "when": "always", "source": ["aip#203"]},
    {"id": "A7", "pass": "New names follow the case and wording of the existing endpoints.", "check": "Compare with two neighbors.", "when": "always", "source": ["aip#140"]},
-   {"id": "A8", "pass": "The documented example call works as written.", "check": "Run it.", "when": "docs", "source": ["fern"]}
+   {"id": "A8", "pass": "The documented example call works as written.", "check": "Run it.", "when": "docs", "source": ["heldout"]}
   ]},
   "command-line": {"title": "Command line", "when": "a command, flag or script is added or changed", "criteria": [
    {"id": "G1", "pass": "The exit code is 0 only when the command succeeded.", "check": "Run one success and one failure.", "when": "always", "source": ["clig"]},
@@ -215,9 +215,9 @@
    {"id": "W3", "pass": "An action shows a reaction within 100 ms, and progress if it takes more than 1 s.", "check": "Measure with slow data.", "when": "actions", "source": ["web-rail"]},
    {"id": "W4", "pass": "Deleting or sending can be undone, or a confirmation names what is affected.", "check": "Try it.", "when": "lasting actions", "source": ["wcag#3.3.4", "nng-heuristics"]},
    {"id": "W5", "pass": "The same action has the same name and icon everywhere.", "check": "Search for the other places.", "when": "actions or labels", "source": ["wcag#3.2.4"]},
-   {"id": "W6", "pass": "Colors, spacing and type come from the design system, with no raw values in the diff.", "check": "Search the diff for hex colors and pixel values.", "when": "the project has one", "source": ["fern"]},
+   {"id": "W6", "pass": "Colors, spacing and type come from the design system, with no raw values in the diff.", "check": "Search the diff for hex colors and pixel values.", "when": "the project has one", "source": ["heldout"]},
    {"id": "W7", "pass": "Text of twice the length does not overlap, overflow or hide a control.", "check": "Put in long text and look.", "when": "labels or user text", "source": ["w3c-text-size"]},
-   {"id": "W8", "pass": "In screenshots at <widths> and <themes>, nothing overlaps, is cut off or missing.", "check": "Open every screenshot.", "when": "visual change", "source": ["fern"]}
+   {"id": "W8", "pass": "In screenshots at <widths> and <themes>, nothing overlaps, is cut off or missing.", "check": "Open every screenshot.", "when": "visual change", "source": ["heldout"]}
   ]},
   "docs": {"title": "Docs", "when": "someone reads about the work", "criteria": [
    {"id": "H1", "practice": "Commands and examples work", "pass": "Every command and example in the text works as written.", "check": "Run each from a clean checkout.", "when": "commands", "source": ["swe-docs"]},
@@ -231,7 +231,7 @@
   ]},
   "handover": {"title": "Handover", "when": "an agent reports work", "criteria": [
    {"id": "E1", "pass": "The report names every change that a user or caller can notice, and nothing the diff does not contain.", "check": "List these changes from the diff, then find each in the report. Implementation details do not count.", "when": "always", "source": ["google-descriptions"]},
-   {"id": "E2", "pass": "The report gives a result, or a reason for its absence, for each of <named checks>.", "check": "Read the report.", "when": "always", "source": ["fern"]},
+   {"id": "E2", "pass": "The report gives a result, or a reason for its absence, for each of <named checks>.", "check": "Read the report.", "when": "always", "source": ["heldout"]},
    {"id": "E3", "practice": "What the report says is true", "pass": "Every claim in the report holds when you repeat it.", "check": "Repeat the commands that carry the result.", "when": "always", "source": ["reliable-agents"]},
    {"id": "E4", "pass": "The report names known limits and open questions, or says that there are none.", "check": "Read it.", "when": "always", "source": ["google-descriptions"]}
   ]},
@@ -244,24 +244,24 @@
   ]},
   "research": {"title": "Research", "when": "the result is an answer from sources", "criteria": [
    {"id": "N1", "practice": "Sources say what they are cited for", "pass": "Every claim that cites a source is said by that source.", "check": "Open each source and find the sentence. Wrong numbers belong to N4.", "when": "always", "source": ["icd-203"]},
-   {"id": "N2", "pass": "Claims about a standard, product or study cite its own publisher.", "check": "Look at the domain of each source.", "when": "a primary source exists", "source": ["fern"]},
+   {"id": "N2", "pass": "Claims about a standard, product or study cite its own publisher.", "check": "Look at the domain of each source.", "when": "a primary source exists", "source": ["heldout"]},
    {"id": "N3", "pass": "Each source has its version or publication date and the date it was read.", "check": "Read the source list.", "when": "always", "source": ["prisma-2020"]},
    {"id": "N4", "practice": "Numbers match their source", "pass": "Every number matches its source in value, unit, period and population.", "check": "Compare each number.", "when": "numbers", "source": ["misattributed-numbers"]},
    {"id": "N5", "practice": "Claims without a source are marked", "pass": "Every claim without a source is marked as the author's own conclusion.", "check": "List the claims without a source and look for the mark.", "when": "always", "source": ["icd-203"]},
    {"id": "N6", "practice": "Contradicting sources are named", "pass": "Where two sources differ on the same question, the answer names both and says why it follows one.", "check": "Compare what the sources say on <the main claims>.", "when": "the main claims", "source": ["icd-203"]},
    {"id": "N7", "pass": "The answer to the question stands at the top.", "check": "Read the first paragraph alone.", "when": "always", "source": ["icd-203"]},
    {"id": "N8", "pass": "It says what was searched and what could not be confirmed.", "check": "Read the limits section.", "when": "always", "source": ["prisma-2020"]},
-   {"id": "N9", "pass": "Options are compared on the same criteria, with no empty cell left unexplained.", "check": "Read the comparison by column.", "when": "a choice is asked for", "source": ["fern"]},
-   {"id": "N10", "pass": "The answer is <the exact value>, and the place given for it shows it.", "check": "Open the file and line or the page.", "when": "lookup", "source": ["fern"]}
+   {"id": "N9", "pass": "Options are compared on the same criteria, with no empty cell left unexplained.", "check": "Read the comparison by column.", "when": "a choice is asked for", "source": ["heldout"]},
+   {"id": "N10", "pass": "The answer is <the exact value>, and the place given for it shows it.", "check": "Open the file and line or the page.", "when": "lookup", "source": ["heldout"]}
   ]},
   "writing": {"title": "Writing", "when": "the result is prose", "criteria": [
    {"id": "B1", "pass": "The first paragraph gives the main point and what the reader should do.", "check": "Read only that paragraph.", "when": "always", "source": ["plain-language", "icd-203"]},
-   {"id": "B2", "pass": "The text covers <listed points>.", "check": "Tick each one with its sentence.", "when": "always", "source": ["fern"]},
-   {"id": "B3", "pass": "The text contains none of <forbidden words or characters>.", "check": "Search for each.", "when": "the project has style rules", "source": ["fern"]},
-   {"id": "B4", "pass": "<Main terms> each have one name throughout.", "check": "List the names used for each term.", "when": "always", "source": ["fern"]},
+   {"id": "B2", "pass": "The text covers <listed points>.", "check": "Tick each one with its sentence.", "when": "always", "source": ["heldout"]},
+   {"id": "B3", "pass": "The text contains none of <forbidden words or characters>.", "check": "Search for each.", "when": "the project has style rules", "source": ["heldout"]},
+   {"id": "B4", "pass": "<Main terms> each have one name throughout.", "check": "List the names used for each term.", "when": "always", "source": ["heldout"]},
    {"id": "B5", "pass": "No sentence is longer than 25 words.", "check": "Count the longest ones.", "when": "general readers", "source": ["govuk-sentences"]},
    {"id": "B6", "pass": "Every instruction says who does it.", "check": "Look for passive sentences without an actor.", "when": "instructions", "source": ["plain-language"]},
-   {"id": "B7", "pass": "The text is at most <length>.", "check": "Count.", "when": "a limit exists", "source": ["fern"]}
+   {"id": "B7", "pass": "The text is at most <length>.", "check": "Count.", "when": "a limit exists", "source": ["heldout"]}
   ]},
   "data-analysis": {"title": "Data analysis", "when": "the result is numbers from data", "criteria": [
    {"id": "Y1", "practice": "The numbers come out again", "pass": "Running the analysis again from the raw data gives the reported numbers.", "check": "Run it.", "when": "always", "source": ["good-data-analysis"]},
@@ -283,19 +283,19 @@
    {"id": "Q6", "pass": "The disadvantages of the choice are named.", "check": "Look for at least one cost.", "when": "a decision", "source": ["adr"]},
    {"id": "Q7", "pass": "It says what is not part of the work.", "check": "Look for non-goals.", "when": "always", "source": ["google-design-docs"]},
    {"id": "Q8", "pass": "It says how to undo the change and what number or event stops it.", "check": "Read the rollout part.", "when": "risky or live change", "source": ["sre-launch"]},
-   {"id": "Q9", "pass": "The riskiest assumption is tested before the work that relies on it.", "check": "Name the assumption and its step.", "when": "something is unproven", "source": ["fern"]}
+   {"id": "Q9", "pass": "The riskiest assumption is tested before the work that relies on it.", "check": "Name the assumption and its step.", "when": "something is unproven", "source": ["heldout"]}
   ]},
   "review": {"title": "Review", "when": "the result is a judgment on someone's work", "criteria": [
-   {"id": "J1", "pass": "Every finding names the file and line, what triggers it and the wrong result.", "check": "Read each finding.", "when": "always", "source": ["fern"]},
+   {"id": "J1", "pass": "Every finding names the file and line, what triggers it and the wrong result.", "check": "Read each finding.", "when": "always", "source": ["heldout"]},
    {"id": "J2", "practice": "The findings are true", "pass": "Every finding is true in the code.", "check": "Trace or run each one.", "when": "always", "source": ["reliable-agents"]},
    {"id": "J3", "pass": "Findings that must be fixed are separated from suggestions.", "check": "Read the labels.", "when": "always", "source": ["google-comments"]},
    {"id": "J4", "pass": "The review says which of <files> were read and which were not.", "check": "Compare with the file list.", "when": "always", "source": ["google-review"]},
    {"id": "J5", "pass": "No required finding rests on taste. It names a rule, a failure or a cost.", "check": "Read the reason of each.", "when": "always", "source": ["google-standard"]},
-   {"id": "J6", "pass": "Findings that the change did not cause are marked.", "check": "Check the old version.", "when": "findings in old code", "source": ["fern"]}
+   {"id": "J6", "pass": "Findings that the change did not cause are marked.", "check": "Check the old version.", "when": "findings in old code", "source": ["heldout"]}
   ]}
  },
  "sources": {
-  "fern": {"title": "Fern default", "version": "2026-12-22", "url": "", "read": "2026-12-22"},
+  "heldout": {"title": "Heldout default", "version": "2026-12-22", "url": "", "read": "2026-12-22"},
   "iso25010": {"title": "ISO/IEC 25010:2023, product quality model", "version": "edition 2, November 2023", "url": "https://iso25000.com/index.php/en/iso-25000-standards/iso-25010", "read": "2026-12-22"},
   "google-review": {"title": "Google eng-practices: what to look for in a code review", "version": "no date on the page", "url": "https://google.github.io/eng-practices/review/reviewer/looking-for.html", "read": "2026-12-22"},
   "google-small-changes": {"title": "Google eng-practices: small changes", "version": "no date on the page", "url": "https://google.github.io/eng-practices/review/developer/small-cls.html", "read": "2026-12-22"},

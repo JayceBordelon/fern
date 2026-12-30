@@ -34,7 +34,7 @@ mod mac {
 
     pub fn current() -> Choice {
         Choice::saved(
-            NSUserDefaults::standardUserDefaults().integerForKey(ns_string!("FernDockAppearance")),
+            NSUserDefaults::standardUserDefaults().integerForKey(ns_string!("HeldoutDockAppearance")),
         )
     }
 
@@ -46,7 +46,7 @@ mod mac {
             include_bytes!("../../dock/light.png")
         };
         let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))
-            .ok_or("Could not load the Fern icon.")?;
+            .ok_or("Could not load the Heldout icon.")?;
         // SAFETY: The image is an owned NSImage decoded from a bundled PNG.
         // AppKit copies it on the application thread.
         unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };
@@ -56,7 +56,7 @@ mod mac {
     pub fn select(choice: Choice, theme: Theme) -> Result<(), &'static str> {
         paint(choice, theme)?;
         NSUserDefaults::standardUserDefaults()
-            .setInteger_forKey(choice as isize, ns_string!("FernDockAppearance"));
+            .setInteger_forKey(choice as isize, ns_string!("HeldoutDockAppearance"));
         Ok(())
     }
 
@@ -73,7 +73,7 @@ mod mac {
             _ => return,
         };
         if let Err(error) = paint(current(), theme) {
-            eprintln!("Fern Dock icon: {error}");
+            eprintln!("Heldout Dock icon: {error}");
         }
     }
 }

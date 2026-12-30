@@ -1,6 +1,6 @@
 {
   "name": "handoff",
-  "description": "Ask the user to let another signed-in client make one tool call you cannot make because its MCP server is missing here. Fern shows them the exact call. This grants nothing. The other client has to report the tool itself, and only that call can run, once. End your turn afterwards. The user decides whether to send you the outcome in a later message. Never repeat a declined request or send it another way.",
+  "description": "Ask the user to let another signed-in client make one tool call you cannot make because its MCP server is missing here. Heldout shows them the exact call. This grants nothing. The other client has to report the tool itself, and only that call can run, once. End your turn afterwards. The user decides whether to send you the outcome in a later message. Never repeat a declined request or send it another way.",
   "inputSchema": {
     "type": "object",
     "additionalProperties": false,

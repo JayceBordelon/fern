@@ -488,7 +488,7 @@ impl Recorder {
             }
             let dirty = std::mem::take(&mut *self.dirty.lock().unwrap());
             if dirty.rescan {
-                eprintln!("fern: file events were lost, so the workspace is compared again");
+                eprintln!("heldout: file events were lost, so the workspace is compared again");
             }
             let busy = dirty.rescan || dirty.paths.len() > PAGE;
             pause = Duration::from_millis(if busy { 1000 } else { 150 });
@@ -515,7 +515,7 @@ impl Recorder {
                     })
                     .collect();
                 if let Err(e) = app.persist(|| app.record(|_| Ok(rows.clone()))).await {
-                    eprintln!("fern: cannot record file changes: {e}");
+                    eprintln!("heldout: cannot record file changes: {e}");
                     // What was not stored is still different at the next comparison.
                     self.dirty.lock().unwrap().lost();
                     break;
@@ -940,7 +940,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         let database = tempfile::tempdir()?;
-        let store = Store::open(&database.path().join("fern.db")).await?;
+        let store = Store::open(&database.path().join("heldout.db")).await?;
         let app = Daemon::new(store, HashMap::new(), None);
         app.watch_files("run", "w1", &root)?;
         git(&root, &["init", "-q"]);

@@ -29,7 +29,7 @@ fn threshold(value: Option<&str>) -> Result<u64> {
         .ok()
         .and_then(|n| n.checked_mul(GB))
         .context(
-            "FERN_MIN_FREE_GB or config.json min_free_gb must be a nonnegative whole number of GB.",
+            "HELDOUT_MIN_FREE_GB or config.json min_free_gb must be a nonnegative whole number of GB.",
         )
 }
 
@@ -50,7 +50,7 @@ fn check(free: u64, minimum: u64) -> Result<()> {
 
 // Read on each launch so a running Desktop daemon sees local changes.
 async fn minimum() -> Result<u64> {
-    if let Ok(value) = std::env::var("FERN_MIN_FREE_GB") {
+    if let Ok(value) = std::env::var("HELDOUT_MIN_FREE_GB") {
         return threshold(Some(&value));
     }
     let path = crate::config_dir().join("config.json");

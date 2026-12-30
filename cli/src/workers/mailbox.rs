@@ -27,13 +27,13 @@ impl Delivery {
         let reply = match kind {
             "question" => crate::prompts::fill(
                 include_str!("../../../prompts/reply-question.txt"),
-                &[("FERN_FROM", from), ("FERN_SEQ", &seq.to_string())],
+                &[("HELDOUT_FROM", from), ("HELDOUT_SEQ", &seq.to_string())],
             ),
             // The asker knows an escalated question by its first number.
             "answer" => crate::prompts::fill(
                 include_str!("../../../prompts/reply-answer.txt"),
                 &[(
-                    "FERN_RE",
+                    "HELDOUT_RE",
                     &msg["asked"]
                         .as_i64()
                         .or(msg["re"].as_i64())
@@ -263,8 +263,8 @@ impl Daemon {
         Ok(crate::prompts::fill(
             include_str!("../../../prompts/question-sent.txt"),
             &[
-                ("FERN_SEQ", &seq.to_string()),
-                ("FERN_RECIPIENT", recipient),
+                ("HELDOUT_SEQ", &seq.to_string()),
+                ("HELDOUT_RECIPIENT", recipient),
             ],
         )
         .into())
@@ -401,9 +401,9 @@ impl Daemon {
                     let body = crate::prompts::fill(
                         include_str!("../../../prompts/nudge-no-answer.txt"),
                         &[
-                            ("FERN_TO", text(&q["to"])),
-                            ("FERN_SEQ", &q["seq"].to_string()),
-                            ("FERN_TEXT", text(&q["text"])),
+                            ("HELDOUT_TO", text(&q["to"])),
+                            ("HELDOUT_SEQ", &q["seq"].to_string()),
+                            ("HELDOUT_TEXT", text(&q["text"])),
                         ],
                     );
                     let mut row =
@@ -765,7 +765,7 @@ impl Daemon {
             // Whoever wrote these was told that they would be read now.
             let why =
                 format!("{id} could not resume, so later messages wait for its next turn. {e}");
-            let note = message(run, "fern", LEAD, "note", &why);
+            let note = message(run, "heldout", LEAD, "note", &why);
             self.record(|_| Ok(vec![note])).await?;
         }
         self.refuse(run, id, seq, e).await
@@ -816,7 +816,7 @@ mod tests {
         assert!(error.to_string().contains("already connected"), "{error}");
         let mut child = tokio::process::Command::new("/bin/sleep")
             .arg("30")
-            .env_remove("FERN_WORKER_TOKEN")
+            .env_remove("HELDOUT_WORKER_TOKEN")
             .process_group(0)
             .kill_on_drop(true)
             .spawn()?;

@@ -16,7 +16,7 @@ case "$1" in
 esac
 case "$*" in
   *"resume "*"thread"*|*"--conversation thread"*)
-    echo started >> "$FERN_AGENT.starts" ;;
+    echo started >> "$HELDOUT_AGENT.starts" ;;
 esac
 case "$0" in
   *codex)
@@ -44,7 +44,7 @@ case "$0" in
 esac
 case "$*" in
   *"resume "*"thread"*|*"--conversation thread"*)
-    printf '%s\n' "$record" > "$FERN_AGENT.resume"
+    printf '%s\n' "$record" > "$HELDOUT_AGENT.resume"
     reply=resumed ;;
   *)
     while [ ! -f release ]; do /bin/sleep 0.02; done
@@ -160,7 +160,11 @@ async fn failed_workspace_start() -> Result<()> {
         assert!(!run.join(format!("w{n}")).exists());
     }
     assert_eq!(git(".", &["worktree", "list"]).await?.lines().count(), 1);
-    assert!(git(".", &["branch", "--list", "fern/*"]).await?.is_empty());
+    assert!(
+        git(".", &["branch", "--list", "heldout/*"])
+            .await?
+            .is_empty()
+    );
     app.store.close().await
 }
 

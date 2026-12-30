@@ -228,7 +228,7 @@ pub(crate) fn parse_failure(value: &Value) -> Result<Failure<'_>> {
 }
 
 pub(crate) fn window_days() -> Result<f64> {
-    let days = match std::env::var("FERN_FAILURE_WINDOW_DAYS") {
+    let days = match std::env::var("HELDOUT_FAILURE_WINDOW_DAYS") {
         Ok(text) => text.trim().parse::<f64>().unwrap_or(f64::NAN),
         Err(std::env::VarError::NotPresent) => DEFAULT_WINDOW_DAYS,
         Err(std::env::VarError::NotUnicode(_)) => f64::NAN,
@@ -236,7 +236,7 @@ pub(crate) fn window_days() -> Result<f64> {
     if days.is_finite() && days > 0.0 {
         Ok(days)
     } else {
-        bail!("FERN_FAILURE_WINDOW_DAYS must be positive.")
+        bail!("HELDOUT_FAILURE_WINDOW_DAYS must be positive.")
     }
 }
 
@@ -245,12 +245,12 @@ fn cutoff_at(now: i64, window_days: f64) -> i64 {
     now - (window_days * DAY_MS as f64).floor() as i64
 }
 
-/// Oldest failure time still counted. Panics when FERN_FAILURE_WINDOW_DAYS is invalid, so callers that
+/// Oldest failure time still counted. Panics when HELDOUT_FAILURE_WINDOW_DAYS is invalid, so callers that
 /// can report an error ask `window_days` first.
 pub fn failure_cutoff(now: i64) -> i64 {
     cutoff_at(
         now,
-        window_days().expect("FERN_FAILURE_WINDOW_DAYS must be positive."),
+        window_days().expect("HELDOUT_FAILURE_WINDOW_DAYS must be positive."),
     )
 }
 
@@ -416,7 +416,7 @@ impl Facts {
     /// Why nothing can start on this model now, whatever the effort.
     fn refuses(&self, entry: &Entry) -> Option<String> {
         if !entry.available {
-            return Some("turned off in Fern".to_owned());
+            return Some("turned off in Heldout".to_owned());
         }
         match self.0.get(&entry.quota) {
             Some(quota) => quota.refuses(),
@@ -849,7 +849,7 @@ mod tests {
             (
                 "gemini-4-argon",
                 None,
-                refused("gemini-4-argon: turned off in Fern"),
+                refused("gemini-4-argon: turned off in Heldout"),
             ),
         ] {
             let result = facts(&all(), &[]).check(model, effort);
@@ -933,7 +933,7 @@ mod tests {
             "claude-haiku-5-5 $0.1/$0.5 (over 100k $0.5/$2.5), medium, max, failed quick 2 times, last 1m ago (wrong), failed review 47h ago (wrong)",
             "claude-sonnet-5-6 $2/$10, medium, max, failed review 3d ago (unknown)",
             "gpt-6-luna $0.1/$0.5 (over 272k $0.2/$0.75), high, max",
-            "gemini-4-argon: turned off in Fern.",
+            "gemini-4-argon: turned off in Heldout.",
         ] {
             assert_eq!(line(expected), expected);
         }

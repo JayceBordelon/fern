@@ -22,13 +22,13 @@ fn desktop_metadata_matches_the_bundled_engine() {
 fn sign_in_pages_point_to_the_app_and_stay_self_contained() {
     let page = |name: &str| fs::read_to_string(root().join("cli/assets").join(name)).unwrap();
     let (done, error) = (page("signed-in.html"), page("error.html"));
-    let privacy = "https://fern-agent.com/privacy";
+    let privacy = "https://heldout.app/privacy";
     assert_eq!(done.matches(privacy).count(), 1);
     // The content security policy allows no files, images, fonts or scripts, so nothing may load.
     let outside =
         Regex::new(r"https?://|<link|<img|<script|<form|src=|url\(|@import|@font-face").unwrap();
     // People sign in from the app, so the pages never send them to a terminal.
-    let terminal = Regex::new(r"(?i)fern (?:login|logout)|terminal|command line").unwrap();
+    let terminal = Regex::new(r"(?i)heldout (?:login|logout)|terminal|command line").unwrap();
     for (name, html) in [("signed-in", &done), ("error", &error)] {
         assert!(
             !outside.is_match(&html.replace(privacy, "")),
@@ -36,7 +36,7 @@ fn sign_in_pages_point_to_the_app_and_stay_self_contained() {
         );
         assert!(!terminal.is_match(html), "{name} mentions a terminal");
     }
-    assert!(error.contains("Go back to Fern and try again."));
+    assert!(error.contains("Go back to Heldout and try again."));
     // The words stay few.
     let words = |html: &str, from: &str| {
         let start = html.find(from).unwrap();

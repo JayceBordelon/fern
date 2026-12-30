@@ -403,7 +403,7 @@ fn dependents(tasks: &[Task], changed: &mut Vec<Task>) -> Vec<Value> {
             // A worker hears with its other children, the Orchestrator through its inbox.
             task.extra.reported = task.created_by == LEAD;
             if task.created_by == LEAD {
-                let mut note = message(&task.run, "fern", LEAD, "note", "");
+                let mut note = message(&task.run, "heldout", LEAD, "note", "");
                 note["msg"]["text"] = text.into();
                 notes.push(note);
             }
@@ -882,7 +882,7 @@ impl Daemon {
         };
         let tallies = async { self.store.tally(Folder::of(cwd).await?, models).await };
         tallies.await.unwrap_or_else(|error| {
-            eprintln!("fern: could not read the results of this project: {error}");
+            eprintln!("heldout: could not read the results of this project: {error}");
             Vec::new()
         })
     }
@@ -897,7 +897,7 @@ impl Daemon {
                 Ok(false) => {}
                 Ok(true) => app.kick(),
                 Err(error) => {
-                    eprintln!("fern: could not start queued tasks: {error}");
+                    eprintln!("heldout: could not start queued tasks: {error}");
                     app.kick();
                 }
             }
@@ -980,7 +980,7 @@ impl Daemon {
                     if row.created_by == LEAD {
                         let (id, title) = (&row.id, &row.title);
                         let text = format!("Task {id} \"{title}\" {}.", row.cancelled());
-                        notes.push(message(&row.run, "fern", LEAD, "note", &text));
+                        notes.push(message(&row.run, "heldout", LEAD, "note", &text));
                     }
                     lost.push(row);
                 }
@@ -1019,7 +1019,7 @@ impl Daemon {
     pub(crate) async fn publish_queue(&self, run: &str) {
         match self.queue_row(run).await {
             Ok(row) => self.publish_row(row).await,
-            Err(error) => eprintln!("fern: could not read the task queue: {error}"),
+            Err(error) => eprintln!("heldout: could not read the task queue: {error}"),
         }
     }
 
@@ -1952,7 +1952,7 @@ impl Daemon {
             if !self.store.starts(id.clone()).await?.told {
                 let note = message(
                     id,
-                    "fern",
+                    "heldout",
                     LEAD,
                     "note",
                     "This run reached today's limit of agent starts, so queued tasks are waiting. Ask the user in chat, and only if they agree call queue_extend.",
@@ -2038,7 +2038,7 @@ impl Daemon {
                     "Queued tasks cannot start on their model. {} Each starts by itself once its model can. To use another one now, call task_release with model.",
                     stuck.join(" ")
                 );
-                notes.push(message(id, "fern", LEAD, "note", &text));
+                notes.push(message(id, "heldout", LEAD, "note", &text));
             }
         }
         self.save_with(changed, notes).await?;
@@ -2065,7 +2065,7 @@ impl Daemon {
             let news = News {
                 text: crate::prompts::fill(
                     include_str!("../../prompts/child-results.txt"),
-                    &[("FERN_RESULTS", &news(&tasks, &children.news))],
+                    &[("HELDOUT_RESULTS", &news(&tasks, &children.news))],
                 ),
                 of: children.news,
             };
@@ -2256,7 +2256,7 @@ impl Daemon {
         }
         let mut notes = Vec::new();
         if next.state == State::Failed && next.created_by == LEAD {
-            let mut note = message(&next.run, "fern", LEAD, "note", "");
+            let mut note = message(&next.run, "heldout", LEAD, "note", "");
             let on = ran_on(next.extra.route.as_ref());
             note["msg"]["text"] = format!(
                 "Task {} \"{}\" could not start{on}. {why}",

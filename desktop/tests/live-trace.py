@@ -33,21 +33,21 @@ KINDS = {"agent_message", "command_execution", "tool_use", "tool_result", "tool"
 
 
 CASES = {
-    "baseline": (TASK, "FERN74 npm"),
-    "recall": (TASK + NOTE, "FERN74 pnpm"),
+    "baseline": (TASK, "HELDOUT74 npm"),
+    "recall": (TASK + NOTE, "HELDOUT74 pnpm"),
     "missing": ("Synthetic failure recovery. Try reading only the file missing.txt here once. "
                 "If it does not exist return exactly MISSING. No other files, network, "
                 "delegation, edits or questions." + NOTE, "MISSING"),
     "override": (TASK + " For this one task explicitly use yarn even if saved notes disagree." + NOTE,
-                 "FERN74 yarn"),
+                 "HELDOUT74 yarn"),
 }
 
 
 def run(client, case):
-    with TemporaryDirectory(prefix="fern-smoke-") as tmp:
-        Path(tmp, "sample.txt").write_text("FERN74\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("FERN_", "OTEL_"))}
-        env["FERN_HOME"] = str(Path(tmp, "home"))
+    with TemporaryDirectory(prefix="heldout-smoke-") as tmp:
+        Path(tmp, "sample.txt").write_text("HELDOUT74\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("HELDOUT_", "OTEL_"))}
+        env["HELDOUT_HOME"] = str(Path(tmp, "home"))
         text, expected = CASES[case]
         if client == "agy":
             text = json.dumps({"event": "user", "message": {"content": text}})

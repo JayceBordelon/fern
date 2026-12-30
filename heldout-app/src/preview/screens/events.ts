@@ -15,7 +15,7 @@ const turn = (agent: Who, tools: readonly string[], failing = -1): Line[] => [
 ]
 const yesterday: Line[] = [["lead", "session.opened"], ["lead", "session.bound"], ...turn("lead", ["Read", "Grep", "Read"]), ["lead", "message.sent"], ...turn("schema", ["exec_command", "apply_patch", "exec_command"], 2)]
 const today: Line[] = [
-  ["lead", "session.opened"], ["lead", "session.bound"], ...turn("lead", ["Read", "Grep", "mcp__fern__task_queue"]), ["schema", "message.received"], ...turn("schema", ["exec_command", "apply_patch", "exec_command"]), ["schema", "agent_end", "", "succeeded"],
+  ["lead", "session.opened"], ["lead", "session.bound"], ...turn("lead", ["Read", "Grep", "mcp__heldout__task_queue"]), ["schema", "message.received"], ...turn("schema", ["exec_command", "apply_patch", "exec_command"]), ["schema", "agent_end", "", "succeeded"],
   ["claim", "message.received"], ["retries", "message.received"], ...turn("claim", ["exec_command", "exec_command", "apply_patch"], 1), ["lead", "approval.requested", "Bash"], ["lead", "approval.resolved", "Bash", "succeeded"],
   ...turn("retries", ["Read", "Edit", "Bash"]), ["lead", "message.sent"], ["retries", "turn.failed", "", "failed"], ["retries", "turn.retrying"], ...turn("retries", ["Bash"]), ...turn("claim", ["exec_command", "exec_command"]), ["claim", "agent_end", "", "succeeded"],
 ]

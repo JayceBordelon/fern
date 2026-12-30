@@ -59,13 +59,13 @@ pub(super) async fn open(
 pub(super) fn command(client: &str, ask: &Ask, place: &Place<'_>) -> Command {
     let mut command = Command::new(place.exe);
     harness::clean_env(&mut command);
-    for name in ["FERN_RUN", "FERN_AGENT"] {
+    for name in ["HELDOUT_RUN", "HELDOUT_AGENT"] {
         command.env_remove(name);
     }
     if client == "codex" {
         command.args(["app-server", "-c", "otel.log_user_prompt=false"]);
     } else {
-        // An ask rule wins over the user's allow rules, so Claude Code checks with Fern every time.
+        // An ask rule wins over the user's allow rules, so Claude Code checks with Heldout every time.
         let settings = json!({"permissions":{"ask":[full_name(&ask.server, &ask.operation)]}});
         command.args([
             "--print",
@@ -176,7 +176,7 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Wire<W, R> {
         Ok(self.last)
     }
 
-    /// Ask Codex for something before the turn, when it has no reason to ask Fern for anything.
+    /// Ask Codex for something before the turn, when it has no reason to ask Heldout for anything.
     async fn call(&mut self, method: &str, params: Value) -> Flow<Value> {
         let id = self.request(method, params).await?;
         loop {
@@ -210,7 +210,7 @@ pub(super) async fn codex<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     wire.call(
         "initialize",
         json!({"capabilities":{"requiredHumanApproval":true,"experimentalApi":true},
-            "clientInfo":{"name":"fern_desktop","title":"Fern","version":crate::VERSION}}),
+            "clientInfo":{"name":"heldout_desktop","title":"Heldout","version":crate::VERSION}}),
     )
     .await?;
     wire.send(json!({"method":"initialized"})).await?;

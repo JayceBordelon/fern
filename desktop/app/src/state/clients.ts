@@ -1,4 +1,4 @@
-// The programs that run the models: who is signed in to each one, and how much of its plan is used. `fern status` reads both.
+// The programs that run the models: who is signed in to each one, and how much of its plan is used. `heldout status` reads both.
 import type { Bridge } from "../bridge/bridge"
 import type { ClientStatus, Harness } from "../bridge/data"
 import { Store } from "./store"

@@ -31,7 +31,7 @@ def leaf(bx,by,ang,length,width):
     return (f"M{f2(bx)} {f2(by)}Q{f2(c1[0])} {f2(c1[1])} {f2(tx)} {f2(ty)}"
             f"Q{f2(c2[0])} {f2(c2[1])} {f2(bx)} {f2(by)}Z")
 
-# The fern is the f of "fern". A fiddlehead rises and curls clockwise into the hook of the letter.
+# The heldout is the f of "heldout". A fiddlehead rises and curls clockwise into the hook of the letter.
 CURL="M24 53.5V21A12.5 12.5 0 0 1 36.5 8.5A8.5 8.5 0 0 1 45 17A5 5 0 0 1 40 21.2"
 # A pair of leaves is its crossbar. Two smaller ones climb the stem below.
 LEAVES=leaf(24,31.5,-163,17,9)+leaf(24,31.5,0,16.5,8.2)+leaf(24,41.5,-158,14,7.4)+leaf(24,50.5,-157,11.8,6.3)

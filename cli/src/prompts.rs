@@ -4,15 +4,15 @@ use serde_json::Value;
 /// Replace each `(placeholder, value)` pair in one pass over the template.
 ///
 /// Inserted values are never scanned again, so a value that names another placeholder stays
-/// literal. A `FERN_` word with no matching pair is left as written.
+/// literal. A `HELDOUT_` word with no matching pair is left as written.
 /// When one name is a prefix of another, the longer name is the placeholder.
 pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
-    while let Some(at) = rest.find("FERN_") {
+    while let Some(at) = rest.find("HELDOUT_") {
         out.push_str(&rest[..at]);
         let tail = &rest[at..];
-        // The longest name wins, so FERN_TOOL is not cut short by a FERN_TO listed first.
+        // The longest name wins, so HELDOUT_TOOL is not cut short by a HELDOUT_TO listed first.
         let found = values
             .iter()
             .filter(|(name, _)| tail.starts_with(name))
@@ -23,8 +23,8 @@ pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
                 rest = &tail[name.len()..];
             }
             None => {
-                out.push_str("FERN_");
-                rest = &tail["FERN_".len()..];
+                out.push_str("HELDOUT_");
+                rest = &tail["HELDOUT_".len()..];
             }
         }
     }
@@ -56,7 +56,7 @@ pub(crate) struct Caller {
     pub(crate) agent: bool,
     /// An agent that may queue tasks of its own.
     pub(crate) queues: bool,
-    /// Fern sends messages to this Orchestrator, so it never waits for one.
+    /// Heldout sends messages to this Orchestrator, so it never waits for one.
     pub(crate) push: bool,
     pub(crate) desktop: bool,
 }
@@ -132,56 +132,59 @@ mod tests {
     const TEMPLATES: &[(&str, &[&str])] = &[
         (
             include_str!("../../prompts/worker.txt"),
-            &["FERN_AGENT_ID", "FERN_ANSWER"],
+            &["HELDOUT_AGENT_ID", "HELDOUT_ANSWER"],
         ),
         (
             include_str!("../../prompts/worker-workspace.txt"),
-            &["FERN_WORKSPACE", "FERN_BRANCH", "FERN_BASE"],
+            &["HELDOUT_WORKSPACE", "HELDOUT_BRANCH", "HELDOUT_BASE"],
         ),
         (
             include_str!("../../prompts/reply-question.txt"),
-            &["FERN_FROM", "FERN_SEQ"],
+            &["HELDOUT_FROM", "HELDOUT_SEQ"],
         ),
-        (include_str!("../../prompts/reply-answer.txt"), &["FERN_RE"]),
-        (include_str!("../../prompts/notes.txt"), &["FERN_NOTES"]),
+        (
+            include_str!("../../prompts/reply-answer.txt"),
+            &["HELDOUT_RE"],
+        ),
+        (include_str!("../../prompts/notes.txt"), &["HELDOUT_NOTES"]),
         (
             include_str!("../../prompts/questions-replied.txt"),
-            &["FERN_QUESTIONS"],
+            &["HELDOUT_QUESTIONS"],
         ),
         (
             include_str!("../../prompts/question-sent.txt"),
-            &["FERN_SEQ", "FERN_RECIPIENT"],
+            &["HELDOUT_SEQ", "HELDOUT_RECIPIENT"],
         ),
         (
             include_str!("../../prompts/nudge-no-answer.txt"),
-            &["FERN_TO", "FERN_SEQ", "FERN_TEXT"],
+            &["HELDOUT_TO", "HELDOUT_SEQ", "HELDOUT_TEXT"],
         ),
         (
             include_str!("../../prompts/workspace-copy.txt"),
-            &["FERN_LEAD", "FERN_PATH"],
+            &["HELDOUT_LEAD", "HELDOUT_PATH"],
         ),
         (
             include_str!("../../prompts/workspace-shared.txt"),
-            &["FERN_LEAD"],
+            &["HELDOUT_LEAD"],
         ),
         (
             include_str!("../../prompts/handoff-brief.txt"),
-            &["FERN_SERVER", "FERN_TOOL", "FERN_ARGUMENTS"],
+            &["HELDOUT_SERVER", "HELDOUT_TOOL", "HELDOUT_ARGUMENTS"],
         ),
         (
             include_str!("../../prompts/earlier-work.txt"),
-            &["FERN_BRANCH", "FERN_OPEN"],
+            &["HELDOUT_BRANCH", "HELDOUT_OPEN"],
         ),
         (
             include_str!("../../prompts/earlier-work-fresh.txt"),
-            &["FERN_OPEN"],
+            &["HELDOUT_OPEN"],
         ),
     ];
 
     /// The placeholder words in a template, in order of appearance.
     fn placeholders(template: &str) -> Vec<&str> {
         template
-            .match_indices("FERN_")
+            .match_indices("HELDOUT_")
             .map(|(at, _)| {
                 let rest = &template[at..];
                 let len = rest
@@ -194,36 +197,36 @@ mod tests {
 
     #[test]
     fn each_placeholder_gets_its_own_value_and_nothing_else_changes() {
-        let longer = "To FERN_TO. Tool FERN_TOOL.";
+        let longer = "To HELDOUT_TO. Tool HELDOUT_TOOL.";
         type Values<'a> = &'a [(&'a str, &'a str)];
         let cases: &[(&str, &str, Values, &str)] = &[
             (
                 "a value that names another placeholder stays literal",
-                "FERN_SERVER\nFERN_TOOL\nFERN_ARGUMENTS",
+                "HELDOUT_SERVER\nHELDOUT_TOOL\nHELDOUT_ARGUMENTS",
                 &[
-                    ("FERN_SERVER", "FERN_TOOL"),
-                    ("FERN_TOOL", "FERN_ARGUMENTS"),
-                    ("FERN_ARGUMENTS", "{\"path\":\"FERN_SERVER\"}"),
+                    ("HELDOUT_SERVER", "HELDOUT_TOOL"),
+                    ("HELDOUT_TOOL", "HELDOUT_ARGUMENTS"),
+                    ("HELDOUT_ARGUMENTS", "{\"path\":\"HELDOUT_SERVER\"}"),
                 ],
-                "FERN_TOOL\nFERN_ARGUMENTS\n{\"path\":\"FERN_SERVER\"}",
+                "HELDOUT_TOOL\nHELDOUT_ARGUMENTS\n{\"path\":\"HELDOUT_SERVER\"}",
             ),
             (
                 "a short name listed first does not cut a longer one",
                 longer,
-                &[("FERN_TO", "w2"), ("FERN_TOOL", "read")],
+                &[("HELDOUT_TO", "w2"), ("HELDOUT_TOOL", "read")],
                 "To w2. Tool read.",
             ),
             (
                 "a long name listed first does not hide a shorter one",
                 longer,
-                &[("FERN_TOOL", "read"), ("FERN_TO", "w2")],
+                &[("HELDOUT_TOOL", "read"), ("HELDOUT_TO", "w2")],
                 "To w2. Tool read.",
             ),
             (
                 "a word without a value stays as written",
-                "Set FERN_HOME for FERN_TO.",
-                &[("FERN_TO", "w2")],
-                "Set FERN_HOME for w2.",
+                "Set HELDOUT_HOME for HELDOUT_TO.",
+                &[("HELDOUT_TO", "w2")],
+                "Set HELDOUT_HOME for w2.",
             ),
         ];
         let mut failed = Vec::new();
@@ -240,7 +243,7 @@ mod tests {
             let mut wanted = names.to_vec();
             wanted.sort_unstable();
             let values: Vec<_> = names.iter().map(|name| (*name, "x")).collect();
-            if found != wanted || fill(template, &values).contains("FERN_") {
+            if found != wanted || fill(template, &values).contains("HELDOUT_") {
                 failed.push(format!(
                     "{template:.40}: expected {wanted:?}, got {found:?}"
                 ));

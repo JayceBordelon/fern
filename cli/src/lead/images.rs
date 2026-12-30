@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn text_alone_keeps_the_original_messages() {
-        let text = "Fern 🌱\nnext";
+        let text = "Heldout 🧭\nnext";
         let input = json!([{"type":"text","text":text,"text_elements":[]}]);
         assert_eq!(codex(text, &[]), Ok(input));
         assert_eq!(claude(text, &[]), Ok(text.into()));

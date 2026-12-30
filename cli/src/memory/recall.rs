@@ -17,7 +17,7 @@ pub(crate) const HEADING: &str = "My saved notes:";
 pub(super) struct Limit {
     items: usize,
     tokens: usize,
-    /// Whether Fern adds them in a block of its own, which takes more than a heading.
+    /// Whether Heldout adds them in a block of its own, which takes more than a heading.
     block: bool,
 }
 /// For a message, where the user picks.
@@ -283,22 +283,25 @@ pub(super) fn offer(
     })
 }
 
-/// A note in the block that Fern adds. It must not look like the end of what Fern says.
+/// A note in the block that Heldout adds. It must not look like the end of what Heldout says.
 pub(crate) fn line(text: &str, author: Option<&str>) -> String {
     let line = match author {
         Some(author) => format!("- {text} (saved by {author})"),
         None => format!("- {text}"),
     };
-    line.replace("</fern", "< /fern")
+    line.replace("</heldout", "< /heldout")
 }
 
 /// Notes for a model that the user has not picked, marked as such.
 pub(crate) fn block(notes: &str) -> String {
     let text = crate::prompts::fill(
         include_str!("../../../prompts/notes.txt"),
-        &[("FERN_NOTES", notes)],
+        &[("HELDOUT_NOTES", notes)],
     );
-    format!("<fern source=\"notes\">\n{}\n</fern>", text.trim_end())
+    format!(
+        "<heldout source=\"notes\">\n{}\n</heldout>",
+        text.trim_end()
+    )
 }
 
 /// A note too long to be offered on its own could never be offered at all.
@@ -314,7 +317,7 @@ fn cost(text: &str) -> usize {
     tokens("\n- ") + tokens(text)
 }
 
-/// Rounds up on purpose. Providers count tokens differently and Fern ships no tokenizer.
+/// Rounds up on purpose. Providers count tokens differently and Heldout ships no tokenizer.
 pub(crate) fn tokens(text: &str) -> usize {
     let mut total = 0;
     let mut run = 0;

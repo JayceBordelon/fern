@@ -1,2 +1,2 @@
-No answer from FERN_TO to question #FERN_SEQ after two minutes.
-FERN_TEXT
+No answer from HELDOUT_TO to question #HELDOUT_SEQ after two minutes.
+HELDOUT_TEXT

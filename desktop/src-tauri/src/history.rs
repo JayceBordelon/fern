@@ -4,17 +4,16 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 
-const UNAVAILABLE: &str =
-    "Could not reach the local history of this project. Check the running Fern version and home.";
+const UNAVAILABLE: &str = "Could not reach the local history of this project. Check the running Heldout version and home.";
 
 fn scoped(workspace: PathBuf, body: &mut Value) -> Result<(), String> {
     if !body.is_object() {
         return Err("Invalid local request.".into());
     }
-    body["workspace_id"] = fern::local::workspace_id(&workspace)
+    body["workspace_id"] = heldout::local::workspace_id(&workspace)
         .map_err(|_| "Choose an existing project first.")?
         .into();
-    // Local profiles are scoped to this OS user and FERN_HOME, never to a remote login.
+    // Local profiles are scoped to this OS user and HELDOUT_HOME, never to a remote login.
     body["profile_id"] = "local".into();
     Ok(())
 }
@@ -51,13 +50,13 @@ pub async fn local_data(
         body["folder"] = workspace.to_str().into();
     }
     scoped(workspace, &mut body)?;
-    if !fern::local::ready().await && !ensure_service(&find()?).await? {
-        return Err("Wait for agents to finish before updating the Fern engine.".into());
+    if !heldout::local::ready().await && !ensure_service(&find()?).await? {
+        return Err("Wait for agents to finish before updating the Heldout engine.".into());
     }
     if area == "ledger" && op == "export" {
         return export(body).await;
     }
-    fern::local::request(&area, body)
+    heldout::local::request(&area, body)
         .await
         .map_err(|_| UNAVAILABLE.into())
 }
@@ -65,7 +64,7 @@ pub async fn local_data(
 /// Shows the files of the notes, also when there is none yet.
 #[tauri::command]
 pub async fn open_notes() -> Result<(), String> {
-    let folder = tokio::task::spawn_blocking(fern::notes_folder).await;
+    let folder = tokio::task::spawn_blocking(heldout::notes_folder).await;
     let folder = folder
         .ok()
         .and_then(Result::ok)
@@ -76,7 +75,7 @@ pub async fn open_notes() -> Result<(), String> {
 async fn export(body: Value) -> Result<Value, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Export event log")
-        .set_file_name("fern-activity.jsonl")
+        .set_file_name("heldout-activity.jsonl")
         .save_file()
         .await
     else {
@@ -107,7 +106,7 @@ async fn fill(mut stream: tokio::fs::File, mut body: Value) -> Result<Value, Str
     loop {
         body["after"] = after.into();
         body["limit"] = 100.into();
-        let data = fern::local::request("ledger", body.clone())
+        let data = heldout::local::request("ledger", body.clone())
             .await
             .map_err(|_| UNAVAILABLE)?;
         let rows = data["items"]
@@ -155,9 +154,9 @@ pub async fn discover_connections(workspace: PathBuf, harness: String) -> Result
         .map_err(|_| "Cannot open this project.")?;
     let tools = find()?;
     if harness == "codex" {
-        return fern::lead::inventory::discover(&tools, &root).await;
+        return heldout::lead::inventory::discover(&tools, &root).await;
     }
-    fern::connections::discover_in(&tools.path, &harness, &root, tools.exe(&harness))
+    heldout::connections::discover_in(&tools.path, &harness, &root, tools.exe(&harness))
         .await
         .map_err(|_| "Client inventory unavailable.".into())
 }
@@ -165,7 +164,7 @@ pub async fn discover_connections(workspace: PathBuf, harness: String) -> Result
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use fern::{local::workspace_id, store::Store};
+    use heldout::{local::workspace_id, store::Store};
     use std::{
         fs,
         os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
@@ -181,19 +180,19 @@ pub mod tests {
     const UNSUPPORTED: &str = "Unsupported local operation.";
     const NO_FOLDER: &str = "Choose an existing project first.";
 
-    /// The folder of Fern comes from the environment. So the test runs once more, in a process
+    /// The folder of Heldout comes from the environment. So the test runs once more, in a process
     /// with a folder of its own, no program to find and ports that nobody may take.
     pub fn own_process(test: &str) -> Option<PathBuf> {
-        if std::env::var_os("TEST_FERN_HISTORY").is_some() {
-            fern::configure_ports().unwrap();
-            return Some(fern::state_dir());
+        if std::env::var_os("TEST_HELDOUT_HISTORY").is_some() {
+            heldout::configure_ports().unwrap();
+            return Some(heldout::state_dir());
         }
         let home = tempfile::tempdir().unwrap();
         let run = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test])
-            .env("TEST_FERN_HISTORY", "1")
-            .envs(["HOME", "PATH", "FERN_HOME"].map(|name| (name, home.path())))
-            .envs([("FERN_HTTP_PORT", "1"), ("FERN_OTLP_PORT", "2")])
+            .env("TEST_HELDOUT_HISTORY", "1")
+            .envs(["HOME", "PATH", "HELDOUT_HOME"].map(|name| (name, home.path())))
+            .envs([("HELDOUT_HTTP_PORT", "1"), ("HELDOUT_OTLP_PORT", "2")])
             .output()
             .unwrap();
         let said = [run.stdout, run.stderr].concat();
@@ -210,8 +209,8 @@ pub mod tests {
         let request: Value = serde_json::from_slice(&bytes)?;
         let reply = match request["area"].as_str() {
             Some("health") => {
-                let protocol = fern::local::PROTOCOL;
-                Some(json!({"ok":true,"data":{"fern":fern::VERSION,"protocol":protocol}}))
+                let protocol = heldout::local::PROTOCOL;
+                Some(json!({"ok":true,"data":{"heldout":heldout::VERSION,"protocol":protocol}}))
             }
             _ => reply(request).await,
         };
@@ -267,7 +266,7 @@ pub mod tests {
     /// Two folders with these numbers of events, and the store that holds them.
     async fn history(home: &Path, counts: [usize; 2]) -> ([PathBuf; 2], Arc<Store>) {
         let folders = ["here", "there"].map(|name| home.join(name));
-        let store = Store::open(&home.join("fern.db")).await.unwrap();
+        let store = Store::open(&home.join("heldout.db")).await.unwrap();
         for (folder, count) in folders.iter().zip(counts) {
             fs::create_dir(folder).unwrap();
             let id = workspace_id(folder).unwrap();
@@ -289,7 +288,7 @@ pub mod tests {
         };
         let ([here, there], store) = history(&home, [2, 3]).await;
         let asked = daemon(&home, store);
-        let file = home.join("fern.db");
+        let file = home.join("heldout.db");
         let refused: &[(&str, &Path, &str, Value, &str)] = &[
             ("no operation", &here, "ledger", json!({}), UNSUPPORTED),
             (
@@ -405,7 +404,7 @@ pub mod tests {
         else {
             return;
         };
-        // Fern asks for 100 events at a time.
+        // Heldout asks for 100 events at a time.
         let ([here, there], store) = history(&home, [230, 1]).await;
         daemon(&home, store);
         for (folder, count) in [(here, 230), (there, 1), (home.clone(), 0)] {

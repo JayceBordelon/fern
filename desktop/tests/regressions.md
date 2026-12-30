@@ -13,7 +13,7 @@ Bugs that must stay fixed: how to reproduce each, what should happen and the tes
 | Low contrast in the Dock | Switch between System, Light and Dark on macOS. Compare the stem and tile at 32 pixels. | dock.test.mjs |
 | Solo mode lost at launch | Launch desktop with --no-orchestrator. Both driver paths must omit the orchestration prompt. | CLI launch and harness tests |
 | Finder could not resolve Node | Launch with an OS-only PATH and an NVM installation. Resolve the npm wrapper and its matching Node. | paths.rs fixtures |
-| Worker tools reopened the window | A graphical driver must give Fern's MCP server the bundled CLI path. | harness.rs fixtures |
+| Worker tools reopened the window | A graphical driver must give Heldout's MCP server the bundled CLI path. | harness.rs fixtures |
 | Silent denials | Send a scoped computer-use form and decide once. Replaying the decision must do nothing. | chat protocol and permission tests |
 | Escaped table delimiter and emphasis | Stream a table ending in an escaped pipe and nested emphasis across split chunks. | markdown.test.ts |
 | Slow list rendering | Append 512 list entries. Existing items must survive incremental renders. | markdown.test.ts |
@@ -71,14 +71,14 @@ Bugs that must stay fixed: how to reproduce each, what should happen and the tes
 | A long chat stuttered on every update | Open 2,000 messages and run tools. Measure style time per update. | window.test.tsx |
 | Stop threw away a compaction, so the next message started it again | Stop while Claude compacts. The turn stops when the summary is ready and the next message needs no second one. Stop twice to end it at once. | lead/tests.rs, session.test.ts |
 | A held Escape stopped the turn that came next | Hold Escape while a turn stops and a worker's message starts the next one. Only one Stop is sent. | session.test.ts |
-| A full chat made the next message wait a minute | End a turn over Claude's compaction limit. Fern compacts while the chat is idle. A message sent meanwhile shows at once, and Stop gives it back without ending the compaction. | lead/tests.rs, session.test.ts |
+| A full chat made the next message wait a minute | End a turn over Claude's compaction limit. Heldout compacts while the chat is idle. A message sent meanwhile shows at once, and Stop gives it back without ending the compaction. | lead/tests.rs, session.test.ts |
 | An export reported events that its file did not hold | Fill the disk on the last event. The export must end in an error, not in a count. | history.rs |
 | A failed export blocked its own filename | Fail an export at the first page, halfway and on a full disk. No file stays, and the same name works again. A file that was there before stays as it was. | history.rs |
-| A large tool result never reached the daemon | Post a hook of exactly 8 MiB, the most that `fern hook` reads. The daemon must take it, and refuse one byte more. | commands.rs |
-| Failures of the past 14 days read "past 0 days" | Run `fern failures` with the default window, with one day and with half a day. The sentence names that period. | commands.rs |
-| `fern stop x` stopped everything | Give `fern stop`, `fern logout` and `fern status` a word or an option they do not know. Each must refuse it before anything happens. | commands.rs |
-| `fern stop` with another `FERN_HOME` stopped the daemon in use | Start a daemon, then run `fern stop` on its ports with another folder. It must name that folder, exit with an error and leave the daemon running. | cli/tests/daemon.rs |
-| A command panicked when `head` closed its output | Close the output before each command prints. It must end by SIGPIPE without a word. `fern hook`, the daemon and the relay must not end by that signal. | commands.rs |
+| A large tool result never reached the daemon | Post a hook of exactly 8 MiB, the most that `heldout hook` reads. The daemon must take it, and refuse one byte more. | commands.rs |
+| Failures of the past 14 days read "past 0 days" | Run `heldout failures` with the default window, with one day and with half a day. The sentence names that period. | commands.rs |
+| `heldout stop x` stopped everything | Give `heldout stop`, `heldout logout` and `heldout status` a word or an option they do not know. Each must refuse it before anything happens. | commands.rs |
+| `heldout stop` with another `HELDOUT_HOME` stopped the daemon in use | Start a daemon, then run `heldout stop` on its ports with another folder. It must name that folder, exit with an error and leave the daemon running. | cli/tests/daemon.rs |
+| A command panicked when `head` closed its output | Close the output before each command prints. It must end by SIGPIPE without a word. `heldout hook`, the daemon and the relay must not end by that signal. | commands.rs |
 | A weak charger let the Mac run until it turned off | Close the lid on AC power while the charge falls to 20 percent. The limit must apply until the charge rises, although macOS says "charging". The same number twice changes nothing. | awake/tests.rs |
-| `fern --help` offered an option that was gone | Read every option in the help text. The program must accept each of them. | main.rs |
+| `heldout --help` offered an option that was gone | Read every option in the help text. The program must accept each of them. | main.rs |
 | The card of a question stayed after the user replied | Refer a question to the user and reply before the turn and during it, with each client. The card must go once the client has the message, and come back only when the Orchestrator refers the question again. A quoted question takes only its own card along. | session/queue.rs and cli/tests/daemon.rs |

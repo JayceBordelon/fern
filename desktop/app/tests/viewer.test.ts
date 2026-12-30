@@ -143,7 +143,7 @@ describe("Viewer", () => {
       files.set(n + ".rs", { kind: "source", text: "private" })
       await viewer.open({ path: n + ".rs", agent: "w1", line: 3, endLine: 7 })
     }
-    const stored = () => JSON.parse(localStorage.getItem("fern.viewer.v1.r")!)
+    const stored = () => JSON.parse(localStorage.getItem("heldout.viewer.v1.r")!)
     expect([stored().entries.length, stored().entries[0].path]).toEqual([20, "5.rs"])
     viewer.position = () => ({ top: 190, left: 26 })
     await viewer.move(-1)

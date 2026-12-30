@@ -2,14 +2,14 @@
 
 #[tauri::command]
 pub fn translated() -> bool {
-    fern::chip::translated()
+    heldout::chip::translated()
 }
 
 #[tauri::command]
 pub async fn download_native() -> Result<(), &'static str> {
     let opened = tokio::process::Command::new("/usr/bin/open")
         .arg(
-            "https://github.com/JayceBordelon/heldout/releases/latest/download/Fern-Desktop-arm64.dmg",
+            "https://github.com/JayceBordelon/heldout/releases/latest/download/Heldout-Desktop-arm64.dmg",
         )
         .status()
         .await;

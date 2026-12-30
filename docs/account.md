@@ -7,16 +7,16 @@ You sign in with Google to use Heldout. Online, Heldout keeps your email address
 
 ## Sign in
 
-1. Open Heldout and select **Continue with Google**. In a terminal, run `fern login`.
+1. Open Heldout and select **Continue with Google**. In a terminal, run `heldout login`.
 2. Sign in with Google in your browser. You have five minutes.
 3. Go back to Heldout once the page says you're signed in.
 
 - Until you do, the first start fills the window. If there are chats already, the sign-in takes only the place of the message box.
 - **Needs a sign-in:** starting a chat, a command with `!` or a task.
-- **Works without:** reading your conversation, Personalization, History and its export, `fern status` and `fern stop`.
+- **Works without:** reading your conversation, Personalization, History and its export, `heldout status` and `heldout stop`.
 - **Offline:** a saved sign-in works for as long as you like. About once a day Heldout asks the server whether it still holds. No answer changes nothing.
 - **Asks again** only after you sign out, or when the server says that the sign-in was revoked or the account deleted. Agents that already work finish either way. A message that still waits stays, and you resume it after the next sign-in.
-- **Sign out** is under **Settings > Account**, or run `fern logout`.
+- **Sign out** is under **Settings > Account**, or run `heldout logout`.
 - If an older daemon refuses the sign-in, let agents finish, stop Heldout and try again.
 
 ## What is kept online
@@ -40,7 +40,7 @@ To have all of it deleted, [write to me](privacy.md#your-rights). The app cannot
 | Your model provider, through its own client | Prompts, attachments and the code agents read | Every message and task |
 | The same provider | [Saved notes](learning.md#saved-notes) that match | With a message you tick them for, with the first one of a chat and when a model searches |
 | The same provider | A [command you run with `!`](app.md#run-a-command), its exit code and up to 30,000 characters of its output | When it ends, or with your next message if you stopped it |
-| The provider of each installed client, through that client | Your sign-in with it, to read its state and plan limits | When Heldout checks which models can start, and with `fern status` |
+| The provider of each installed client, through that client | Your sign-in with it, to read its state and plan limits | When Heldout checks which models can start, and with `heldout status` |
 | Supabase, through Google | Your [email address](#what-is-kept-online) | When you sign in, and once a day the token that renews it |
 
 Output can hold secrets, such as a token that a command prints. Run such a command in a terminal instead.
@@ -62,7 +62,7 @@ Heldout has no server for anything else, so your conversation, Event log, result
 | File changes (relative paths and times) | 1 day |
 | Telemetry events | 1 day, longer for what resumes an agent while its session is open or has open tasks |
 | [Saved notes](learning.md#notes-are-files), one file each | Until you delete or reset them |
-| Notes from before they were files, as a backup in `fern.db` | Until you reset them |
+| Notes from before they were files, as a backup in `heldout.db` | Until you reset them |
 | [Corrections](learning.md#suggestions-from-your-corrections) | Until you forget or reset them, at most the 200 newest per project |
 | A damaged database that Heldout [set aside](config.md#where-things-live) | 30 days |
 | Your sign-in: email address and the token that renews it, readable only by you | Until you sign out |

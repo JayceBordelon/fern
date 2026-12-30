@@ -59,13 +59,16 @@ fn letter(batch: &[Value], name: impl Fn(&str) -> String) -> Letter {
         cause.push(json!({"from":from,"kind":kind,"status":m["status"]}));
     }
     let intro = match parts.len() {
-        1 => "Fern relayed a message from a worker in this run.".to_owned(),
-        n => format!("Fern relayed {n} messages from workers in this run."),
+        1 => "Heldout relayed a message from a worker in this run.".to_owned(),
+        n => format!("Heldout relayed {n} messages from workers in this run."),
     };
     parts.insert(0, intro);
     Letter {
         id: uuid::Uuid::new_v4().to_string(),
-        text: format!("<fern source=\"workers\">\n{}\n</fern>", parts.join("\n\n")),
+        text: format!(
+            "<heldout source=\"workers\">\n{}\n</heldout>",
+            parts.join("\n\n")
+        ),
         cause,
         through,
     }
@@ -83,7 +86,7 @@ impl Hub {
         let (batch, due) = match self.app.store.pending_messages(run, now_ms()).await {
             Ok(pending) => pending,
             Err(error) => {
-                eprintln!("fern: could not read what the agents wrote: {error:#}");
+                eprintln!("heldout: could not read what the agents wrote: {error:#}");
                 self.mail = Some(time::Instant::now() + AGAIN);
                 return;
             }
@@ -138,7 +141,7 @@ impl Hub {
     pub(super) async fn took(&mut self, through: i64) {
         let run = self.session.run.clone();
         if let Err(error) = self.app.store.ack_messages(run, through, now_ms()).await {
-            eprintln!("fern: could not mark the agents' messages as read: {error:#}");
+            eprintln!("heldout: could not mark the agents' messages as read: {error:#}");
         }
     }
 
@@ -188,12 +191,12 @@ mod tests {
         let all = letter(&batch, |id| format!("{id} · Agent"));
         assert_eq!(
             all.text,
-            "<fern source=\"workers\">\n\
-             Fern relayed 3 messages from workers in this run.\n\n\
+            "<heldout source=\"workers\">\n\
+             Heldout relayed 3 messages from workers in this run.\n\n\
              w1 · Agent · note · #3\n(no text)\n\n\
              w1 · Agent · question · #7\ntext 7\n\
              Answer with worker_send {\"worker\":\"w1\",\"re\":7,\"message\":\"…\"}.\n\n\
-             w2 · Agent · done (failed) · #8 · replies to t2, #4, #6\ntext 8\n</fern>"
+             w2 · Agent · done (failed) · #8 · replies to t2, #4, #6\ntext 8\n</heldout>"
         );
         assert_eq!(all.through, 8);
         assert_eq!(

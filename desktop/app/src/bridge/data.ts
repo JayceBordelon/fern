@@ -363,7 +363,7 @@ export interface TaskRow {
   effort?: string
   workspace?: string
   full_access?: boolean | null
-  // A folder that Fern kept for the task.
+  // A folder that Heldout kept for the task.
   folder?: string | null
   held?: boolean
   after?: string[]

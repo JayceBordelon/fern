@@ -1154,7 +1154,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "fern"
+name = "heldout"
 version = "1.1.0"
 dependencies = [
  "anyhow",
@@ -1188,11 +1188,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "fern-desktop"
+name = "heldout-desktop"
 version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
- "fern",
+ "heldout",
  "flate2",
  "futures-util",
  "libc",

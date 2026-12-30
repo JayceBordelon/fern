@@ -152,9 +152,9 @@ pub(super) async fn deliver(
     }
 }
 
-// Fern validates its own tool arguments. A handoff only proposes a call and
+// Heldout validates its own tool arguments. A handoff only proposes a call and
 // still needs a separate, single-use approval before the other client starts.
-fn fern_request(request: &Value) -> bool {
+fn heldout_request(request: &Value) -> bool {
     let Some(tool) = request["tool_name"].as_str() else {
         return false;
     };
@@ -166,7 +166,7 @@ fn fern_request(request: &Value) -> bool {
     }
     request["input"].is_object()
         && tool
-            .strip_prefix(activity::FERN)
+            .strip_prefix(activity::HELDOUT)
             .is_some_and(permissions::identifier)
 }
 
@@ -371,7 +371,7 @@ struct ClaudeLead {
     lines: FramedRead<ChildStdout, Rows>,
     // The open question about how full the chat is.
     probe: Option<String>,
-    // The compaction that Fern started between turns.
+    // The compaction that Heldout started between turns.
     compact: Option<String>,
 }
 
@@ -519,7 +519,7 @@ pub(super) async fn drive(
             prepared = match desktop_stream(StreamTurn {
                 exe: tools.exe(driver),
                 path: &tools.path,
-                fern: &tools.fern,
+                heldout: &tools.heldout,
                 cwd: &opts.workspace,
                 harness: driver,
                 run,
@@ -732,7 +732,7 @@ pub(super) async fn drive(
                             && row["request_id"].as_str().is_some_and(permissions::identifier);
                         let safe=unique && row["request"]["subtype"]=="can_use_tool";
                         let token=crate::request_number();
-                        if safe && fern_request(&row["request"]) {
+                        if safe && heldout_request(&row["request"]) {
                             send_control(&mut input,control(&row,true)).await?;
                         }else if unique && let Some(view)=questions::view(&row["request"],token) {
                             let interactive=view["type"]=="questions";
@@ -740,7 +740,7 @@ pub(super) async fn drive(
                             if interactive {
                                 pending.insert(token,row);
                             }else{
-                                let note="Fern showed the questions and options as text. Wait for the user's reply in chat.";
+                                let note="Heldout showed the questions and options as text. Wait for the user's reply in chat.";
                                 send_control(&mut input,questions::decline(&row,note)).await?;
                             }
                         }else if let Some(mut view)=approval(&row["request"],run).filter(|_|safe) {
@@ -750,7 +750,7 @@ pub(super) async fn drive(
                             pending.insert(token,row);
                         }else{
                             send_control(&mut input,control(&row,false)).await?;
-                            emit(json!({"type":"notice","approval":true,"message":"Fern declined a Claude permission request because it cannot show its full scope."}));
+                            emit(json!({"type":"notice","approval":true,"message":"Heldout declined a Claude permission request because it cannot show its full scope."}));
                         }
                         continue;
                     }
@@ -1055,7 +1055,7 @@ mod tests {
     async fn initial_write_finishes_one_record_after_unrelated_actions() {
         let (mut input, mut reader) = duplex(8);
         let (tx, mut rx) = mpsc::channel(2);
-        let msg = user_message("agy", "Fern 🌱\nnext".into());
+        let msg = user_message("agy", "Heldout 🧭\nnext".into());
         let expected = format!("{msg}\n");
         let deadline = time::Instant::now() + Duration::from_secs(1);
         let seen = Mutex::new(Vec::new());
@@ -1200,10 +1200,10 @@ mod tests {
                 "example.org/docs",
             ),
             (
-                "mcp__fern__worker_stop",
+                "mcp__heldout__worker_stop",
                 json!({"worker":"w1"}),
                 "mcp",
-                "mcp__fern__worker_stop",
+                "mcp__heldout__worker_stop",
                 r#"{"worker":"w1"}"#,
             ),
         ] {
@@ -1218,17 +1218,17 @@ mod tests {
     }
 
     #[test]
-    fn fern_tool_approval_is_scoped_to_its_server_and_valid_proposals() {
+    fn heldout_tool_approval_is_scoped_to_its_server_and_valid_proposals() {
         let request = |tool| json!({"tool_name":tool,"input":{"message":"answer","re":7}});
-        assert!(fern_request(&request("mcp__fern__worker_send")));
+        assert!(heldout_request(&request("mcp__heldout__worker_send")));
         for tool in [
-            "mcp__fern__",
-            "mcp__fern_extra__worker_send",
+            "mcp__heldout__",
+            "mcp__heldout_extra__worker_send",
             "mcp__mail__send",
             crate::handoff::TOOL,
             crate::view::TOOL,
         ] {
-            assert!(!fern_request(&request(tool)));
+            assert!(!heldout_request(&request(tool)));
         }
     }
 
@@ -1269,8 +1269,8 @@ mod tests {
     #[test]
     fn inputs_are_single_records_even_for_multiline_unicode() {
         for driver in ["claude", "agy"] {
-            let msg = user_message(driver, "Fern 🌱\nnext".into());
-            assert_eq!(msg["message"]["content"], "Fern 🌱\nnext");
+            let msg = user_message(driver, "Heldout 🧭\nnext".into());
+            assert_eq!(msg["message"]["content"], "Heldout 🧭\nnext");
             assert_eq!(msg.to_string().lines().count(), 1);
             assert_eq!(msg[if driver == "agy" { "event" } else { "type" }], "user");
         }

@@ -458,9 +458,9 @@ impl Worker {
         let workspace = crate::prompts::fill(
             include_str!("../../prompts/worker-workspace.txt"),
             &[
-                ("FERN_WORKSPACE", &self.cwd),
-                ("FERN_BRANCH", self.branch.as_deref().unwrap_or("none")),
-                ("FERN_BASE", self.base.as_deref().unwrap_or("none")),
+                ("HELDOUT_WORKSPACE", &self.cwd),
+                ("HELDOUT_BRANCH", self.branch.as_deref().unwrap_or("none")),
+                ("HELDOUT_BASE", self.base.as_deref().unwrap_or("none")),
             ],
         );
         format!("{prompt}{network}{workspace}")
@@ -479,7 +479,7 @@ impl Worker {
         .await
     }
 
-    /// The agent record Fern stores for this worker. Each start and resume sends it again.
+    /// The agent record Heldout stores for this worker. Each start and resume sends it again.
     fn agent(&self) -> Value {
         let family = match self.provider() {
             "Anthropic" => "anthropic",
@@ -493,7 +493,7 @@ impl Worker {
     }
 }
 impl Workers {
-    // Shared-directory edits belong to the lead. Only return checkouts Fern created.
+    // Shared-directory edits belong to the lead. Only return checkouts Heldout created.
     pub(crate) fn worktrees(&self, run: &str) -> serde_json::Map<String, Value> {
         self.all
             .lock()
@@ -709,7 +709,7 @@ impl Workers {
             .find(|w| std::path::Path::new(&w.cwd).starts_with(dir))
             .map(|w| w.id.clone())
     }
-    /// When this Fern last heard of an agent that works in `dir`.
+    /// When this Heldout last heard of an agent that works in `dir`.
     pub(crate) fn heard_in(&self, dir: &std::path::Path) -> Option<i64> {
         let all = self.all.lock().unwrap();
         all.values()
@@ -1099,7 +1099,7 @@ impl Daemon {
     ) -> Result<String> {
         loop {
             let id = format!("w{}", self.store.next_agent(run.into()).await?);
-            let branch = format!("refs/heads/fern/{run}/{id}");
+            let branch = format!("refs/heads/heldout/{run}/{id}");
             if !run_dir.join(&id).try_exists()?
                 && failures::git(cwd, &["rev-parse", "--verify", "--quiet", &branch])
                     .await
@@ -1153,14 +1153,14 @@ impl Daemon {
             }
         };
         if let Err(error) = recorded.await {
-            eprintln!("fern: could not record that a task started: {error}");
+            eprintln!("heldout: could not record that a task started: {error}");
         }
         Ok(true)
     }
 
     async fn capture_auto(&self, w: &Worker, by: &str, blame: &str, kind: &str, why: &str) {
         if let Err(error) = self.capture(w, by, blame, kind, why).await {
-            eprintln!("fern: could not save a failure of an agent: {error}")
+            eprintln!("heldout: could not save a failure of an agent: {error}")
         }
     }
     async fn capture(
@@ -1219,7 +1219,7 @@ impl Daemon {
             #[cfg(test)]
             let sent = line.clone();
             if let Err(error) = self.store.ledger(line).await {
-                eprintln!("fern: could not save worker activity on this machine: {error}");
+                eprintln!("heldout: could not save worker activity on this machine: {error}");
                 continue;
             }
             #[cfg(test)]
@@ -1270,7 +1270,7 @@ impl Daemon {
         let child = prepared
             .cmd
             .process_group(0)
-            .env("FERN_WORKER_TOKEN", &token)
+            .env("HELDOUT_WORKER_TOKEN", &token)
             .env(OWNER, &w.owner)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1392,7 +1392,7 @@ impl Daemon {
                 .unwrap_or_else(|_| {
                     Descendants::of(pid).signal(libc::SIGKILL);
                     signal_group(pid, libc::SIGKILL);
-                    bail!("Fern stopped following this agent because of an internal error.")
+                    bail!("Heldout stopped following this agent because of an internal error.")
                 });
             closed.cancel();
             if let Some(result) = writer.join_next().await
@@ -1473,7 +1473,7 @@ impl Daemon {
                     })
                     .await;
                 if let Err(error) = saved {
-                    eprintln!("fern: could not save worker reply: {error}");
+                    eprintln!("heldout: could not save worker reply: {error}");
                 }
                 // It can have been stopped while nothing could be saved.
                 let waits = app.workers.with(&run, &id, |w| w.status == "waiting");
@@ -1576,7 +1576,7 @@ impl Daemon {
                     let mut settled = match settled {
                         Err(error) if unavailable(&error) => return Err(error),
                         settled => settled.unwrap_or_else(|error| {
-                            eprintln!("fern: could not read the task of {id}: {error}");
+                            eprintln!("heldout: could not read the task of {id}: {error}");
                             Default::default()
                         }),
                     };
@@ -1590,7 +1590,7 @@ impl Daemon {
                                 Ok(_) => _ = app.workers.with(&run, &id, |w| w.stored(&note)),
                                 Err(error) if unavailable(&error) => return Err(error),
                                 Err(error) => {
-                                    eprintln!("fern: could not save worker reply: {error}")
+                                    eprintln!("heldout: could not save worker reply: {error}")
                                 }
                             }
                         }
@@ -1634,7 +1634,7 @@ impl Daemon {
                         app.hand_to_creator(&snapshot, row, seq).await;
                     }
                 }
-                Err(error) => eprintln!("fern: could not save worker completion: {error}"),
+                Err(error) => eprintln!("heldout: could not save worker completion: {error}"),
             }
             app.cleanup_disconnected_run(&run);
             drop(guard);
@@ -1710,7 +1710,7 @@ impl Daemon {
             .await
         {
             Err(error) if !unavailable(&error) => {
-                eprintln!("fern: could not save what {} has read: {error}", w.id);
+                eprintln!("heldout: could not save what {} has read: {error}", w.id);
                 Ok(())
             }
             saved => saved.map(drop),
@@ -1757,7 +1757,7 @@ impl Daemon {
             && let Some(task) = &w.task_id
             && self.mark_reported(&w.run, task).await.is_err()
         {
-            eprintln!("fern: could not save the task result");
+            eprintln!("heldout: could not save the task result");
         }
     }
 
@@ -1792,7 +1792,7 @@ impl Daemon {
         tokio::spawn(async move {
             for agent in agents {
                 if app.halt_worker(&run, &agent).await.is_err() {
-                    eprintln!("fern: could not stop {agent}");
+                    eprintln!("heldout: could not stop {agent}");
                 }
             }
         });
@@ -1908,8 +1908,8 @@ impl Daemon {
         }
         let (run, id) = (&waking.run, &waking.id);
         if !self.workers.with(run, id, |w| w.blocked)? {
-            let why = format!("{id} cannot resume yet. {e} Fern keeps trying.");
-            let note = message(run, "fern", LEAD, "note", &why);
+            let why = format!("{id} cannot resume yet. {e} Heldout keeps trying.");
+            let note = message(run, "heldout", LEAD, "note", &why);
             self.record(|_| Ok(vec![note])).await?;
             self.workers.with(run, id, |w| w.blocked = true)?;
             self.show_waiting(run, id, &why).await;
@@ -2000,7 +2000,7 @@ impl Daemon {
                 handling.store(true, Relaxed);
                 activity.send_replace(());
                 #[cfg(test)]
-                assert_ne!(line, "fern-test-panic");
+                assert_ne!(line, "heldout-test-panic");
                 let (session, note, ended, ack, retry, began, compacting) =
                     self.workers.with(run, id, |w| {
                         let previous = w.delivered_seq;
@@ -2103,12 +2103,12 @@ impl Daemon {
                 let why = format!(
                     "{id} has shown nothing for {minutes} minutes in the middle of its turn. It was not stopped, because a long command looks the same. Stop it with worker_stop if it hangs."
                 );
-                let note = message(run, "fern", LEAD, "note", &why);
+                let note = message(run, "heldout", LEAD, "note", &why);
                 let told = self
                     .persist(|| self.record(|_| Ok(vec![note.clone()])))
                     .await;
                 if let Err(error) = told {
-                    eprintln!("fern: could not report that {id} is silent: {error}");
+                    eprintln!("heldout: could not report that {id} is silent: {error}");
                 }
                 // Once is enough until it goes on.
                 let _ = heard.changed().await;
@@ -2160,7 +2160,7 @@ impl Daemon {
                 signal_group(pid, libc::SIGKILL);
             }
             // A detached process outside our group can still hold the pipe for two more seconds.
-            // Time that Fern spends on what the client already said does not count.
+            // Time that Heldout spends on what the client already said does not count.
             let mut left = 20;
             while left > 0 {
                 sleep(Duration::from_millis(100)).await;
@@ -2475,7 +2475,7 @@ mod tests {
                 run: run.into(),
                 cwd: cwd.into(),
                 run_dir: format!("/runs/{run}").into(),
-                branch: Some(format!("fern/{run}/{id}")),
+                branch: Some(format!("heldout/{run}/{id}")),
                 base: Some("original".into()),
                 prompt: "private".into(),
                 ..Default::default()
@@ -2484,7 +2484,7 @@ mod tests {
         }
         assert_eq!(
             local::request("worktrees", json!({"run":"r"})).await?,
-            json!({"w2":{"path":"/runs/r/w2","branch":"fern/r/w2","base":"original","repo":null}})
+            json!({"w2":{"path":"/runs/r/w2","branch":"heldout/r/w2","base":"original","repo":null}})
         );
         let _lead = local::lead("r", None).await?;
         let attached = local::request("worktrees", json!({"run":"r"})).await?;
