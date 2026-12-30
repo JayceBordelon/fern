@@ -169,7 +169,7 @@ fn apply_at(
         Ok(reply) => {
             // The offline ranker evaluation also runs against memory-only databases.
             if !reads
-                && reply.get("conflicts").is_none()
+                && reply.get("conflicts").or(reply.get("changed")).is_none()
                 && reply["recorded"] != 0
                 && tx.table_exists(None, "ledger_scopes")?
             {
@@ -279,6 +279,12 @@ impl Note {
         }
         note
     }
+    /// With what an edit has to name, so that it never replaces a change nobody saw.
+    fn versioned(&self) -> Value {
+        let mut note = self.show();
+        note["version"] = self.place.version.as_str().into();
+        note
+    }
 }
 
 /// What the user turned on.
@@ -360,7 +366,7 @@ impl Memory<'_> {
         let items: Value = notes
             .iter()
             .map(|note| {
-                let mut item = note.show();
+                let mut item = note.versioned();
                 item["for"] = quotes(&|claim| note.says(claim));
                 item["against"] = quotes(&|claim| note.opposes(claim));
                 item
@@ -397,6 +403,13 @@ impl Memory<'_> {
             None => Note::new(self.now),
         };
         if let Some(text) = string(request, "text")? {
+            if let Some(old) = &old {
+                let seen = string(request, "version")?;
+                let seen = seen.context("memory: an edit needs the version it began from")?;
+                if seen != old.place.version {
+                    return Ok(json!({"changed": old.versioned()}));
+                }
+            }
             note.text = one_line(text)?;
         }
         match string(request, "scope")? {
@@ -677,16 +690,20 @@ impl Memory<'_> {
         }
         let here = Some(self.project).filter(|_| !only.is_empty());
         moved::forget(self.db, here)?;
-        let mut notes = 0;
+        let (mut notes, mut kept) = (0, Vec::new());
         if let Some(folder) = &self.folder {
-            // A file that cannot be read stays, because nobody knows what is in it.
-            for note in folder.read(None).0 {
-                let home = note.place.project.as_deref();
-                if here.is_none_or(|here| home.is_some_and(|name| here.holds(name))) {
+            let within = |home: Option<&str>| {
+                here.is_none_or(|here| home.is_some_and(|name| here.holds(name)))
+            };
+            let (read, skipped) = folder.read(None);
+            for note in read {
+                if within(note.place.project.as_deref()) {
                     folder.remove(&note)?;
                     notes += 1;
                 }
             }
+            // A file that cannot be read stays, because nobody knows what is in it.
+            kept.extend(skipped.into_iter().filter(|file| within(file.project())));
         }
         if only.is_empty() {
             self.db.execute(
@@ -696,6 +713,7 @@ impl Memory<'_> {
         }
         let mut reply = self.switches()?.show();
         reply["removed"] = json!({"notes": notes, "quotes": quotes});
+        reply["kept"] = kept.iter().map(Skipped::show).collect();
         Ok(reply)
     }
 

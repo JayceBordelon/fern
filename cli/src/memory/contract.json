@@ -22,7 +22,7 @@
   },
   {
     "request": {"op": "list", "stage": "chat"},
-    "reply": {"recall": true, "learning": true, "saves": true, "items": [{"id": "n1798000180000", "text": "Use npm for packages.", "scope": "everywhere", "stage": "any", "always": false, "enabled": true, "helpful": null, "source": {"kind": "user", "at": 1798000180000, "edited": null}, "for": [], "against": [{"quote": "No, use pnpm instead of npm.", "session": "chat-a", "at": 1798000240000}, {"quote": "Use pnpm, not npm.", "session": "chat-b", "at": 1798086700000}]}], "suggestions": [{"id": "s1", "text": "Use pnpm, not npm.", "scope": "workspace", "stage": "chat", "ready": true, "days": 2, "for": [{"quote": "No, use pnpm instead of npm.", "session": "chat-a", "at": 1798000240000}, {"quote": "Use pnpm, not npm.", "session": "chat-b", "at": 1798086700000}], "against": [], "conflicts": [{"id": "n1798000180000", "text": "Use npm for packages."}]}], "unreadable": []}
+    "reply": {"recall": true, "learning": true, "saves": true, "items": [{"id": "n1798000180000", "text": "Use npm for packages.", "scope": "everywhere", "stage": "any", "always": false, "enabled": true, "helpful": null, "source": {"kind": "user", "at": 1798000180000, "edited": null}, "version": "1f6218b80610cb86", "for": [], "against": [{"quote": "No, use pnpm instead of npm.", "session": "chat-a", "at": 1798000240000}, {"quote": "Use pnpm, not npm.", "session": "chat-b", "at": 1798086700000}]}], "suggestions": [{"id": "s1", "text": "Use pnpm, not npm.", "scope": "workspace", "stage": "chat", "ready": true, "days": 2, "for": [{"quote": "No, use pnpm instead of npm.", "session": "chat-a", "at": 1798000240000}, {"quote": "Use pnpm, not npm.", "session": "chat-b", "at": 1798086700000}], "against": [], "conflicts": [{"id": "n1798000180000", "text": "Use npm for packages."}]}], "unreadable": []}
   },
   {
     "request": {"op": "recall", "query": "Install lodash", "stage": "chat"},
@@ -53,7 +53,11 @@
     "reply": {"item": {"id": "n1798087060000", "text": "Use yarn instead of pnpm.", "scope": "workspace", "stage": "any", "always": false, "enabled": false, "helpful": true, "source": {"kind": "user", "at": 1798087060000, "edited": null}}}
   },
   {
-    "request": {"op": "save", "id": "n1798087060000", "text": "Use yarn instead of pnpm.", "scope": "workspace", "always": true},
+    "request": {"op": "save", "id": "n1798087060000", "text": "Use yarn instead of pnpm.", "scope": "workspace", "always": true, "version": "0000000000000000"},
+    "reply": {"changed": {"id": "n1798087060000", "text": "Use yarn instead of pnpm.", "scope": "workspace", "stage": "any", "always": false, "enabled": false, "helpful": true, "source": {"kind": "user", "at": 1798087060000, "edited": null}, "version": "08fdac071364833a"}}
+  },
+  {
+    "request": {"op": "save", "id": "n1798087060000", "text": "Use yarn instead of pnpm.", "scope": "workspace", "always": true, "version": "08fdac071364833a"},
     "reply": {"item": {"id": "n1798087060000", "text": "Use yarn instead of pnpm.", "scope": "workspace", "stage": "any", "always": true, "enabled": false, "helpful": true, "source": {"kind": "user", "at": 1798087060000, "edited": null}}}
   },
   {
@@ -82,6 +86,6 @@
   },
   {
     "request": {"op": "reset", "scope": "all"},
-    "reply": {"removed": {"notes": 1, "quotes": 0}, "recall": true, "learning": false, "saves": true}
+    "reply": {"removed": {"notes": 1, "quotes": 0}, "recall": true, "learning": false, "saves": true, "kept": []}
   }
 ]

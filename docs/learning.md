@@ -94,11 +94,11 @@ helpful: null
 Use pnpm instead of npm.
 ```
 
-- Read, edit, copy or delete them with any tool, or put the folder into Git. Changes count at once.
+- Read, edit, copy or delete them with any tool, or put the folder into Git. Changes count at once. If a note changed while you edited it in Personalization, Heldout shows what it says now and asks before it saves yours.
 - A file without the part between the lines counts as your note.
 - No note can grant a permission or skip an approval, and none may hold a password or a key. That also goes for files you write yourself.
 - Such a file isn't used, and neither is one that Heldout can't read, a link, one over about 300 tokens or more than 100 in one place. It stays as it is. Personalization and `fern memory list` name it with the reason.
-- **After an update from 1.1.0,** each note in `fern.db` becomes a file once, those of every account included. The old rows stay as a backup that nothing reads. **Reset** deletes them too, deleting a single note does not.
+- **After an update from 1.1.0,** each note in `fern.db` becomes a file once, those of every account included. The old rows stay as a backup that nothing reads. **Reset** deletes them too, deleting a single note does not. It leaves files that Heldout can't use, and says how many and why.
 
 ### Suggestions from your corrections
 

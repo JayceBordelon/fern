@@ -1,7 +1,7 @@
 //! Requests run in order on an in-memory database and a temporary folder with a fixed clock. No daemon,
 //! home or network.
 use super::{
-    NOTES, Project, QUOTES, apply_at, claims, claims::Claim, init, moved, recall::Lexical,
+    Folder, NOTES, Project, QUOTES, apply_at, claims, claims::Claim, init, moved, recall::Lexical,
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -124,9 +124,20 @@ impl Fixture {
         )
     }
     fn at(&mut self, workspace: &str, request: Value) -> Result<Value> {
-        let request = self.names.full(request);
+        let mut request = self.names.full(request);
+        if request["id"].is_string() && request["text"].is_string() && request["version"].is_null()
+        {
+            // An edit that begins now.
+            request["version"] = self.version(&request["id"]).into();
+        }
         let reply = self.raw(workspace, request)?;
         Ok(self.names.short(&reply))
+    }
+    fn version(&self, id: &Value) -> String {
+        let folder = Folder::find(&self.root()).unwrap();
+        let notes = folder.map(|folder| folder.read(None).0).unwrap_or_default();
+        let note = notes.into_iter().find(|note| *id == note.key());
+        note.map(|note| note.place.version).unwrap_or_default()
     }
     fn send(&mut self, request: Value) -> Value {
         self.at(HERE, request).unwrap()
@@ -621,7 +632,8 @@ fn a_reset_clears_one_workspace_or_everything() -> Result<()> {
 
     let all = memory.send(json!({"op": "reset", "scope": "all"}));
     let removed = json!({"notes": 2, "quotes": 0});
-    let expected = json!({"removed": removed, "recall": true, "learning": false, "saves": true});
+    let expected = json!({"removed": removed, "kept": [], "recall": true, "learning": false,
+        "saves": true});
     assert_eq!(all, expected);
     assert!(memory.files().is_empty());
     for table in ["quotes", "rejections", "settings"] {
@@ -752,6 +764,41 @@ fn a_file_that_cannot_be_used_is_named_and_stays() -> Result<()> {
     for (file, text, _) in files {
         assert_eq!(fs::read(memory.root().join(file))?, text, "{file}");
     }
+    // Nobody knows what is in them, so a reset leaves them too and names them.
+    let here = "projects/shop-01234567/open.md";
+    memory.write(here, "---\nalways: true");
+    memory.write("projects/shop-fedcba98/open.md", "---\nalways: true");
+    let reset = memory.send(json!({"op": "reset", "scope": "workspace"}));
+    let open = "The front matter has no closing ---.";
+    assert_eq!(reset["kept"], json!([{"file": here, "reason": open}]));
+    let reset = memory.send(json!({"op": "reset", "scope": "all"}));
+    assert_eq!(reset["kept"].as_array().unwrap().len(), files.len() + 2);
+    assert_eq!(memory.files().len(), files.len() + 2);
+    Ok(())
+}
+
+#[test]
+fn an_edit_never_replaces_a_change_that_the_user_has_not_seen() -> Result<()> {
+    let mut memory = Fixture::new();
+    memory.save("Use tabs.");
+    let version = memory.list()["items"][0]["version"].clone();
+    let path = memory.root().join(&memory.files()[0]);
+    let text = fs::read_to_string(&path)?.replace("Use tabs.", "Use tabs in Makefiles.");
+    fs::write(&path, &text)?;
+
+    let mut edit = json!({"op": "save", "id": "n1", "text": "Use wide tabs.", "version": version});
+    let changed = memory.send(edit.clone())["changed"].clone();
+    assert_eq!(changed["text"], "Use tabs in Makefiles.");
+    assert_eq!(fs::read_to_string(&path)?, text);
+    edit["version"] = changed["version"].clone();
+    assert_eq!(memory.send(edit)["item"]["text"], "Use wide tabs.");
+    // Pausing keeps the text that is there, so it needs no version.
+    fs::write(&path, &text)?;
+    let paused = memory.send(json!({"op": "save", "id": "n1", "enabled": false}));
+    assert_eq!(paused["item"]["text"], "Use tabs in Makefiles.");
+    let blind = json!({"op": "save", "id": "n1", "text": "Use wide tabs."});
+    let blind = memory.names.full(blind);
+    assert!(memory.raw(HERE, blind).is_err());
     Ok(())
 }
 

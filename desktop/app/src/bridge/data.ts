@@ -486,6 +486,8 @@ export interface Note {
   always?: boolean
   helpful?: boolean | null
   source: MemorySource
+  // The state of its file, which an edit names. Lists and changed notes have it.
+  version?: string
   for?: Quote[]
   against?: Quote[]
   conflicts?: { text: string; scope?: "workspace" | "everywhere" }[]
@@ -497,6 +499,11 @@ export interface Suggestion extends Omit<Note, "source"> {
   days: number
 }
 
+export interface UnusedFile {
+  file: string
+  reason: string
+}
+
 export interface MemoryList {
   recall: boolean
   learning: boolean
@@ -505,7 +512,7 @@ export interface MemoryList {
   items?: Note[]
   suggestions?: Suggestion[]
   // Files in the folder of the notes that are not used.
-  unreadable?: { file: string; reason: string }[]
+  unreadable?: UnusedFile[]
 }
 
 export interface RecalledNote {
@@ -529,6 +536,10 @@ export interface MemoryChange {
   refused?: { message: string }
   conflicts?: { text: string; scope: "workspace" | "everywhere" }[]
   item?: Note
+  // The note as it is now, if it changed after an edit began. Nothing was saved.
+  changed?: Note
+  // The files that a reset left, because they cannot be used.
+  kept?: UnusedFile[]
 }
 
 export interface Impact {
@@ -549,7 +560,7 @@ export type MemoryBody =
   | { op: "impact" }
   | { op: "impact_record"; outcome: string; tokens: number }
   | { op: "feedback"; id: string; kind: "helpful" | "unhelpful" | "none" }
-  | { op: "save"; id?: string; text?: string; scope?: string; always?: boolean; enabled?: boolean; resolve?: string }
+  | { op: "save"; id?: string; version?: string; text?: string; scope?: string; always?: boolean; enabled?: boolean; resolve?: string }
   | { op: "forget" | "reject"; id: string }
   | { op: "confirm"; id: string; resolve?: string }
   | { op: "settings"; recall?: boolean; learning?: boolean; saves?: boolean }

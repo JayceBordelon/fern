@@ -7,6 +7,10 @@ const count=(n,word)=>n+" "+word+(n===1?"":"s");
 const quoted=notes=>notes.map(text=>"“"+text+"”").join(", ");
 const joined=parts=>parts.filter(Boolean).join(" · ");
 const problem=reason=>String(reason?.message||reason);
+// What a reset could not delete, because nobody knows what is in it.
+const left=(files=[])=>!files.length?"":" "+(files.length===1?"1 file stays":files.length+" files stay")+", because Fern can’t use "+
+  (files.length===1?"it":"them")+": "+files.slice(0,3).map(({file,reason})=>file+" ("+reason+")").join(", ")+
+  (files.length>3?" and "+(files.length-3)+" more, listed below":"");
 
 const el=(tag,text="",cls="")=>{
   const node=document.createElement(tag);
@@ -69,7 +73,7 @@ export function initMemory(root,request,folder){
   form.onsubmit=event=>{
     event.preventDefault();
     const body={op:"save",text:draft.value,scope:scope.value,always:always.input.checked};
-    void settle(editing?{...body,id:editing}:body,fill);
+    void settle({...body,...editing},fill);
   };
   panel.append(recall.node,saves.node,learning.node,form,lists);
   root.classList.add("memory");root.replaceChildren(status,question,panel);
@@ -98,7 +102,7 @@ export function initMemory(root,request,folder){
     try{
       const reply=await request(body)??{};
       if(reply.refused){say(reply.refused.message,true);return null;}
-      if(!reply.conflicts && await load())say(done);
+      if(!reply.conflicts && await load())say(reply.changed?"":done+left(reply.kept));
       return reply;
     }catch(reason){say(problem(reason),true);return null;}
     finally{busy=false;}
@@ -107,6 +111,15 @@ export function initMemory(root,request,folder){
   async function settle(body,done=()=>{}){
     const reply=await act(body,"Saved.");
     if(!reply)return;
+    // Somebody changed the note since the edit began, in another window or in its file.
+    if(reply.changed){
+      const now=reply.changed;
+      ask("This note has changed since you opened it. It now says "+quoted([now.text])+".",[
+        ["Save mine",()=>settle({...body,version:now.version},done),"danger"],
+        ["Edit the new text",()=>{fill(now);draft.focus();}]
+      ]);
+      return;
+    }
     if(!reply.conflicts){done();return;}
     const rivals=reply.conflicts.map(note=>quoted([note.text])+" ("+places[note.scope]+")").join(", ");
     ask("You already have a note on this: "+rivals+". If you keep both, the narrower one wins, then the newer one.",[
@@ -116,7 +129,7 @@ export function initMemory(root,request,folder){
   }
   // Puts a note in the form, or empties it for a new one.
   function fill(note){
-    editing=note?.id??null;
+    editing=note?{id:note.id,version:note.version}:null;
     name.textContent=note?"Edit note":"Add a note";
     save.textContent=note?"Save changes":"Save note";
     cancel.hidden=!note;
@@ -149,7 +162,7 @@ export function initMemory(root,request,folder){
       [enabled?"Pause":"Resume",()=>settle({op:"save",id,enabled:!enabled})],
       ...helpful===null?[]:[["Clear rating",()=>act({op:"feedback",id,kind:"none"})]],
       ["Delete",()=>ask("Delete "+quoted([note.text])+" and the quotes behind it?",[
-        ["Delete",async()=>{if(await act({op:"forget",id},"Deleted.")&&editing===id)fill();},"danger"]])]
+        ["Delete",async()=>{if(await act({op:"forget",id},"Deleted.")&&editing?.id===id)fill();},"danger"]])]
     ]);
     node.dataset.paused=!enabled;
     return node;

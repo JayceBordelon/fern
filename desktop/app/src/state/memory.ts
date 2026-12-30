@@ -1,7 +1,7 @@
 // Settings > Personalization. The local daemon owns every rule about notes, which are files, and quotes.
 // This store holds all it keeps, asks before a conflict or a deletion, and adds nothing to a message on its
 // own. The replies are described in cli/src/memory.rs.
-import type { MemoryBody, MemoryChange, MemoryList, Note, Suggestion } from "../bridge/data"
+import type { MemoryBody, MemoryChange, MemoryList, Note, Suggestion, UnusedFile } from "../bridge/data"
 import { product } from "../product"
 import { Store } from "./store"
 
@@ -10,6 +10,14 @@ const day = (at: number) => new Date(at).toLocaleDateString([], { dateStyle: "me
 const only = (stage: string) => (stage !== "any" ? "Only in " + stage.replaceAll("_", " ") : "")
 const joined = (parts: unknown[]) => parts.filter(Boolean).join(" · ")
 const quoted = (texts: string[]) => texts.map((text) => "“" + text + "”").join(", ")
+
+// What a reset could not delete, because nobody knows what is in it.
+const left = (files: UnusedFile[] = []) => {
+  if (!files.length) return ""
+  const one = files.length === 1, named = files.slice(0, 3).map(({ file, reason }) => file + " (" + reason + ")").join(", ")
+  return " " + (one ? "1 file stays" : files.length + " files stay") + ", because " + product + " can’t use " + (one ? "it" : "them") + ": " +
+    named + (files.length > 3 ? " and " + (files.length - 3) + " more, listed below" : "")
+}
 
 // One line about a note: where it came from, where it applies and how it did.
 export const aboutNote = ({ source, scope, stage, always, helpful, enabled }: Note) =>
@@ -26,6 +34,8 @@ export const clashes = ({ conflicts = [] }: Pick<Note, "conflicts">) =>
 export interface Draft {
   // The note that is being edited. A new one has no id.
   id?: string
+  // The state of its file when the edit began.
+  version?: string
   text: string
   scope: "workspace" | "everywhere"
   always: boolean
@@ -77,7 +87,7 @@ export class Memory {
         this.say(reply.refused.message, true)
         return null
       }
-      if (!reply.conflicts && (await this.load())) this.say(done)
+      if (!reply.conflicts && (await this.load())) this.say(reply.changed ? "" : done + left(reply.kept))
       return reply
     } catch (reason) {
       this.say(String((reason as Error)?.message || reason), true)
@@ -88,9 +98,16 @@ export class Memory {
   }
 
   // Nothing is stored while notes disagree. Only the user can settle that.
-  private async settle(body: Extract<MemoryBody, { op: "save" | "confirm" }>, done = () => {}) {
+  private async settle(body: Extract<MemoryBody, { op: "save" | "confirm" }>, done = () => {}): Promise<void> {
     const reply = await this.act(body, "Saved.")
     if (!reply) return
+    // Somebody changed the note since the edit began, in another window or in its file.
+    const { changed } = reply
+    if (changed)
+      return this.ask("This note has changed since you opened it. It now says " + quoted([changed.text]) + ".", [
+        ["Save mine", () => this.settle({ ...body, version: changed.version } as typeof body, done)],
+        ["Edit the new text", () => this.edit(changed), false],
+      ])
     if (!reply.conflicts) return done()
     const rivals = reply.conflicts.map(({ text, scope }) => quoted([text]) + " (" + places[scope] + ")").join(", ")
     this.ask("You already have a note on this: " + rivals + ". If you keep both, the narrower one wins, then the newer one.", [
@@ -123,7 +140,8 @@ export class Memory {
 
   readonly set = (setting: { recall?: boolean; learning?: boolean; saves?: boolean }) => this.act({ op: "settings", ...setting })
   readonly write = (fields: Partial<Draft>) => this.state.patch({ draft: { ...this.state.get().draft, ...fields } })
-  readonly edit = ({ id, text, scope, always }: Note) => this.state.patch({ draft: { id, text, scope, always: !!always } })
+  readonly edit = ({ id, version, text, scope, always }: Note) =>
+    this.state.patch({ question: null, draft: { id, version, text, scope, always: !!always } })
   readonly discard = () => this.state.patch({ draft: empty })
   readonly save = () => this.settle({ op: "save", ...this.state.get().draft }, this.discard)
   readonly pause = ({ id, enabled }: Note) => this.settle({ op: "save", id, enabled: !enabled })

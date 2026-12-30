@@ -88,6 +88,8 @@ pub(super) struct Place {
     /// The text as it is written, which can have more than one line.
     body: String,
     rest: Vec<String>,
+    /// A hash of the file as it was read.
+    pub(super) version: String,
 }
 
 /// A file that is not used and stays as it is.
@@ -104,6 +106,12 @@ impl Skipped {
             file: name.to_owned(),
             reason: reason(error),
         })
+    }
+    /// The folder in `projects` that it is in, or that it is.
+    pub(super) fn project(&self) -> Option<&str> {
+        let (folder, rest) = self.file.split_once('/')?;
+        let project = rest.split('/').next();
+        project.filter(|_| folder == PROJECTS)
     }
     pub(super) fn show(&self) -> Value {
         json!({"file": self.file, "reason": self.reason})
@@ -206,7 +214,13 @@ impl Folder {
             for (at, (name, _)) in files.enumerate() {
                 let file = path(&name);
                 let read = match at < FILES {
-                    true => load(&dir, &name).and_then(|(text, at)| parse(&text, at)),
+                    true => load(&dir, &name).and_then(|(text, at)| {
+                        let mut note = parse(&text, at)?;
+                        let hash = Sha256::digest(&text);
+                        note.place.version =
+                            hash[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+                        Ok(note)
+                    }),
                     false => Err(anyhow::anyhow!("This folder has more than {FILES} files.")),
                 };
                 match read {

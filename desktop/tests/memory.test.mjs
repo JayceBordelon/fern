@@ -103,7 +103,8 @@ test("Only the person settles a conflict, and the draft survives until they do",
 });
 
 test("Every action sends a request the daemon knows, and deletions ask first",async()=>{
-  const helpful=contract.find(({request})=>request.kind==="helpful").reply.item;
+  const {changed}=contract.find(({reply})=>reply.changed).reply;
+  const helpful={...contract.find(({request})=>request.kind==="helpful").reply.item,version:changed.version};
   const said={...lists[1].suggestions[0],id:"s3",ready:false,days:1,conflicts:[]};
   let list=holding([helpful],[lists[1].suggestions[0],said]);
   const ui=setup(request=>request.op==="list"?list:reply(request));
@@ -134,6 +135,37 @@ test("Every action sends a request the daemon knows, and deletions ask first",as
   assert.deepEqual(changes().map(({op,id,scope})=>[op,id??scope]),[["confirm","s1"],["save",helpful.id],["save",helpful.id],
     ["reject","s3"],["settings",undefined],["forget",helpful.id],["reset","corrections"],["reset","all"]]);
   assert.match(ui.root.textContent,/Deleted everything\..*No notes yet/);
+});
+
+test("An edit never replaces a change that nobody saw, and the person decides",async()=>{
+  const {changed}=contract.find(({reply})=>reply.changed).reply;
+  const opened={...changed,version:"0".repeat(16)}, now={...changed,text:"Use yarn 4."};
+  const ui=setup(request=>request.op==="list"?holding([opened]):request.version===opened.version?{...reply(request),changed:now}:reply(request));
+  const edit=async()=>{
+    await ui.press("Edit");
+    ui.always.checked=true;
+    await ui.submit(ui.draft.value);
+  };
+  await ui.memory.refresh();
+  await edit();
+  assert.match(ui.question.textContent,/It now says “Use yarn 4\.”/);
+  assert.equal(ui.status.textContent,"");
+  assert.equal(ui.draft.value,opened.text);
+  await ui.press("Edit the new text",ui.question);
+  assert.equal(ui.draft.value,"Use yarn 4.");
+  await edit();
+  await ui.press("Save mine",ui.question);
+  assert.equal(ui.sent.at(-2).version,changed.version);
+  assert.equal(ui.status.textContent,"Saved.");
+});
+
+test("A reset says how many files stay and why",async()=>{
+  const kept=[{file:"global/key.md",reason:"This file is over 16 KB."}];
+  const ui=setup(request=>request.op==="list"?lists[0]:{...reply(request),kept});
+  await ui.memory.refresh();
+  await ui.press("Reset…");
+  await ui.press("Everything",ui.question);
+  assert.equal(ui.status.textContent,"Deleted everything. 1 file stays, because Fern can’t use it: global/key.md (This file is over 16 KB.)");
 });
 
 test("A refusal or a lost daemon keeps the draft and puts a switch back",async()=>{
