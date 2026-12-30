@@ -986,6 +986,27 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     assert.equal(await run(() => said().at(-1)),"2 images")
   })
 
+  // The daemon's test takes the same messages.
+  test("A message says that its notes were on offer, checked or not",options,async t => {
+    const sends = JSON.parse(readFileSync(new URL("../../cli/src/session/offered.json",import.meta.url),"utf8"))
+    for (const how of ["checked","unchecked"]) {
+      const {run} = await open(t,"finished",{before:`daemon => {
+        const invoke = daemon.invoke
+        daemon.invoke = async (name,args) => name !== "local_data" ? invoke.call(daemon,name,args) : args.area === "memory" && args.body.op === "recall" ?
+          {recall:true,tokens:20,heading:"My saved notes:",items:[{id:"1",text:${JSON.stringify(sends.note)},tokens:12,why:["parser"]}]} : {}
+      }`})
+      await run(`async () => {
+        type(${JSON.stringify(sends[how].text)})
+        await until(() => !$("recall").hidden)
+        if (${how === "checked"}) $("recall").querySelector("input").click()
+        $("composer").requestSubmit()
+        await until(() => sent("send").length)
+      }`)
+      const [{id,...body}] = await run(() => sent("send"))
+      assert.deepEqual(body,sends[how])
+    }
+  })
+
   test("A screen reader hears what arrives, not the conversation that was already there",options,async t => {
     const {run} = await open(t,"finished")
     const live = () => run(() => Array.from(document.querySelectorAll("#messages .assistant"),node => node.closest("[aria-live]").getAttribute("aria-live")))

@@ -39,7 +39,7 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 | `earlier-work-fresh.txt` | Instead of that, on a retry with `fresh`: what went wrong, without the branch | `rubric.rs` |
 | `reply-question.txt`, `reply-answer.txt` | As the reply hint on a question or answer | `workers/mailbox.rs` |
 | `questions-replied.txt` | To the Orchestrator, below a message of the user: which questions stopped waiting on them | `session/replies.rs` |
-| `notes.txt` | To the Orchestrator, below the first message of a chat in the app, or in the MCP instructions in a terminal: notes that fit | `daemon/notes.rs` |
+| `notes.txt` | To the Orchestrator, below the first message of a chat in the app, or in the MCP instructions in a terminal: notes that fit | `memory/recall.rs` |
 | `command-result.txt` | To the Orchestrator: a shell command that the user ran in the chat, how it ended and its output | `session/command.rs` |
 | `question-sent.txt` | As the result of asking a question | `workers/mailbox.rs` |
 | `nudge-no-answer.txt` | To the Orchestrator after two minutes without an answer | `workers/mailbox.rs` |

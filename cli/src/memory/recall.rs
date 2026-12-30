@@ -13,20 +13,29 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// The line above the notes in a message. Learning stops reading there, so a note never becomes evidence.
 pub(crate) const HEADING: &str = "My saved notes:";
-/// How many notes go into one answer, and their size with the heading.
+/// How many notes go into one answer, and their size with everything that comes along.
 pub(super) struct Limit {
     items: usize,
     tokens: usize,
+    /// Whether Fern adds them in a block of its own, which takes more than a heading.
+    block: bool,
 }
-/// For a message.
+/// For a message, where the user picks.
 pub(super) const OFFER: Limit = Limit {
     items: 3,
     tokens: 300,
+    block: false,
+};
+/// For the start of a chat, where nobody picks.
+pub(super) const OPEN: Limit = Limit {
+    block: true,
+    ..OFFER
 };
 /// For a model that asks for notes itself.
 pub(super) const SEARCH: Limit = Limit {
     items: 10,
     tokens: 1000,
+    block: false,
 };
 
 // What each reason adds to a score. A word counts for less when several notes share it.
@@ -241,9 +250,15 @@ pub(super) fn offer(
 
     let mut items = Vec::new();
     let mut skipped = Vec::new();
-    let mut total = overhead();
+    let mut total = match limit.block {
+        true => tokens("\n\n") + tokens(&block("")),
+        false => overhead(),
+    };
     for (note, found) in ranked {
-        let cost = cost(&note.text);
+        let cost = match limit.block {
+            true => tokens("\n") + tokens(&line(&note.text, note.author.as_deref())),
+            false => cost(&note.text),
+        };
         let reason = if items.len() == limit.items {
             "limit"
         } else if total + cost > limit.tokens {
@@ -268,6 +283,24 @@ pub(super) fn offer(
     })
 }
 
+/// A note in the block that Fern adds. It must not look like the end of what Fern says.
+pub(crate) fn line(text: &str, author: Option<&str>) -> String {
+    let line = match author {
+        Some(author) => format!("- {text} (saved by {author})"),
+        None => format!("- {text}"),
+    };
+    line.replace("</fern", "< /fern")
+}
+
+/// Notes for a model that the user has not picked, marked as such.
+pub(crate) fn block(notes: &str) -> String {
+    let text = crate::prompts::fill(
+        include_str!("../../../prompts/notes.txt"),
+        &[("FERN_NOTES", notes)],
+    );
+    format!("<fern source=\"notes\">\n{}\n</fern>", text.trim_end())
+}
+
 /// A note too long to be offered on its own could never be offered at all.
 pub(super) fn fits(text: &str) -> bool {
     overhead() + cost(text) <= OFFER.tokens
@@ -282,7 +315,7 @@ fn cost(text: &str) -> usize {
 }
 
 /// Rounds up on purpose. Providers count tokens differently and Fern ships no tokenizer.
-fn tokens(text: &str) -> usize {
+pub(crate) fn tokens(text: &str) -> usize {
     let mut total = 0;
     let mut run = 0;
     for c in text.chars() {

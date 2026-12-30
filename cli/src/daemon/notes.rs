@@ -1,6 +1,7 @@
 //! The notes that every model shares, for the clients of a run. Agents can search them. Only the
 //! Orchestrator saves one, so a page that an agent reads cannot write into them.
 use super::*;
+use crate::memory;
 use anyhow::bail;
 
 const SCOPES: [(&str, &str); 2] = [("project", "workspace"), ("everywhere", "everywhere")];
@@ -78,7 +79,7 @@ impl Daemon {
 
     /// Notes that count in every message, for an Orchestrator in a terminal, whose messages Fern never sees.
     pub(super) async fn standing_notes(&self, run: &str) -> String {
-        let request = json!({"op":"recall","query":"","stage":"chat"});
+        let request = json!({"op":"open","query":"","stage":"chat"});
         let found = self.notes(run, request).await.unwrap_or_default();
         given(&found["items"], "")
             .map(|(text, _)| format!("\n\n{text}"))
@@ -127,21 +128,12 @@ pub(crate) fn given(items: &Value, message: &str) -> Option<(String, Vec<String>
     });
     let (mut lines, mut texts) = (Vec::new(), Vec::new());
     for item in items {
-        // A note must not look like the end of what Fern says.
-        let text = item["text"].as_str()?.replace("</fern", "< /fern");
-        lines.push(match item["source"]["author"].as_str() {
-            Some(author) => format!("- {text} (saved by {author})"),
-            None => format!("- {text}"),
-        });
+        let author = item["source"]["author"].as_str();
+        lines.push(memory::line(item["text"].as_str()?, author));
         texts.push(quoted(item));
     }
     if lines.is_empty() {
         return None;
     }
-    let text = crate::prompts::fill(
-        include_str!("../../../prompts/notes.txt"),
-        &[("FERN_NOTES", &lines.join("\n"))],
-    );
-    let text = format!("<fern source=\"notes\">\n{}\n</fern>", text.trim_end());
-    Some((text, texts))
+    Some((memory::block(&lines.join("\n")), texts))
 }

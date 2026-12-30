@@ -573,7 +573,7 @@ export type LedgerBody =
   | { op: "delete" }
 
 export type SessionBody =
-  | { op: "send"; id: string; text: string; wire?: string; images?: string[]; now?: boolean }
+  | { op: "send"; id: string; text: string; wire?: string; offered?: boolean; images?: string[]; now?: boolean }
   | { op: "command"; id: string; text: string }
   | { op: "stop" | "resume" | "replace" | "restart" }
   | { op: "stop_command"; id?: string }

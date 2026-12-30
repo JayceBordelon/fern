@@ -46,7 +46,7 @@ export function initMemory(root,request,folder){
   let view=null, editing=null, busy=false, serial=0;
   const status=el("p","","memory-status"), question=el("div","","memory-question");
   const panel=el("div"), lists=el("div");
-  const recall=check("Recall notes","Fern shows the ones that fit as you write, and you check which to send. The first message of a chat takes notes that fit along, and models can search them.");
+  const recall=check("Recall notes","Fern shows the ones that fit as you write, and you check which to send. If it had none to show yet, the first message of a chat takes notes that fit along. Models can search them.");
   const saves=check("Let the Orchestrator save notes","It saves what later chats need. Each new note is named in the chat and listed here.");
   const learning=check("Learn from my corrections","Keeps up to 200 correction sentences per workspace. What you say on two days can become a suggestion. Turning this off stops collection. Use Reset to erase past corrections.");
   const form=el("form"), title=el("label"), name=el("span"), draft=el("textarea");

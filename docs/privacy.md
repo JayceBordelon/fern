@@ -82,6 +82,6 @@ If your data leaks, I will tell you and the authorities as the law requires.
 
 I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Heldout asks you first.
 
-- **29 December 2026:** Heldout needs a sign-in with Google, and keeps online only your email address and what the sign-in needs with it. Names, pictures, the default model and reports about failed tasks are deleted from the server, and no version can send such reports any more. Notes are files on your computer now. The first message of a chat takes matching ones along to your model provider, models can search them, and the Orchestrator can save some.
+- **29 December 2026:** Heldout needs a sign-in with Google, and keeps online only your email address and what the sign-in needs with it. Names, pictures, the default model and reports about failed tasks are deleted from the server, and no version can send such reports any more. Notes are files on your computer now. The first message of a chat can take matching ones along to your model provider, models can search them, and the Orchestrator can save some.
 - **27 December 2026:** You can run shell commands in the chat with `!`. Heldout keeps them and their output on your computer, and your model provider gets up to 30,000 characters of each output.
 - **25 December 2026:** Heldout keeps the prompt of each task and how it ended for 180 days instead of 30, on your computer only. A switch in Settings turns this off.

@@ -59,7 +59,7 @@ All models share the notes, whichever client you chat with.
 - **Trigger:** you add one under **Settings > Personalization**, save a suggestion or write a [file](#notes-are-files). The Orchestrator can save one too.
 - **Changes:** notes reach a model in three ways, and then its provider gets them.
   - As you type, Heldout offers up to three that match, about 300 tokens. Only the ones you tick are sent. Editing a waiting message drops its notes.
-  - The first message of a chat takes the matching ones along, within the same limit. They are marked as notes and not as your instructions, and a line in the chat names them. In a terminal, only notes for any message go along.
+  - If it had none to offer while you typed, for example because you sent at once, the first message of a chat takes the matching ones along. The limit counts everything that is added. They are marked as notes and not as your instructions, and a line in the chat names them. In a terminal, only notes for any message go along.
   - The Orchestrator and its agents can search them.
 - A note that goes against your message isn't offered.
 - **Stored:** on your computer, for one project or all of them. A project is the same as for [results of tasks](#results-of-tasks).

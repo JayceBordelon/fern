@@ -240,6 +240,7 @@ impl Hub {
             images: Vec::new(),
             sent: false,
             paused: None,
+            offered: false,
             command: Some(seq),
             replies: Vec::new(),
             results: Vec::new(),

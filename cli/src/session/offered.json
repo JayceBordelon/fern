@@ -1,0 +1,5 @@
+{
+  "note": "Fix parser bugs first.",
+  "checked": {"op": "send", "text": "Fix the parser", "wire": "Fix the parser\n\nMy saved notes:\n- Fix parser bugs first.", "offered": true},
+  "unchecked": {"op": "send", "text": "Fix the parser", "offered": true}
+}

@@ -52,19 +52,18 @@ impl Hub {
         message.command.is_some() || command && self.session.driver == "claude"
     }
 
-    /// The notes that fit the first message of a chat, for the client, and a line that names them.
-    pub(super) async fn opening(&self, message: &Waiting) -> Option<(String, String)> {
-        if !self.empty || self.bare(message) {
+    /// The notes that fit the first message of a chat, for the client, and a line that names them. None
+    /// if the window has shown them, because then the user has chosen.
+    pub(super) async fn opening(&self, message: &Waiting, wire: &str) -> Option<(String, String)> {
+        if !self.empty || message.offered || self.bare(message) {
             return None;
         }
-        // Notes that the user picked are in the message and must not find more of themselves.
-        let words = message.text.split(crate::memory::HEADING).next()?;
-        let request = json!({"op":"recall","query":words,"stage":"chat"});
+        let request = json!({"op":"open","query":message.text,"stage":"chat"});
         let found = self.app.notes(&self.session.run, request).await;
         let found = found
             .inspect_err(|error| eprintln!("fern: could not read the notes: {error:#}"))
             .ok()?;
-        let (text, notes) = crate::daemon::notes::given(&found["items"], &message.text)?;
+        let (text, notes) = crate::daemon::notes::given(&found["items"], wire)?;
         let line = format!(
             "Notes that went along with this message: {}",
             notes.join(", ")

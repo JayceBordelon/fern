@@ -2,9 +2,9 @@
 //! files, see `memory/files.rs`. Settings, corrections and what follows from them are in `fern.db`.
 //!
 //! A note reaches a provider when the user picks it for a message, when a chat starts with words that fit
-//! it and when a model searches. Learning is off until the user turns it on, and a suggestion stays out of
-//! `recall` until they confirm it. Nothing here reads an approval, no approval reads a note, and text that
-//! grants permission is refused.
+//! it and the user was not asked, and when a model searches. Learning is off until the user turns it on,
+//! and a suggestion stays out of `recall` until they confirm it. Nothing here reads an approval, no
+//! approval reads a note, and text that grants permission is refused.
 //!
 //! The Rust and desktop tests replay the same requests in `memory/contract.json`.
 use anyhow::{Context, Result, bail, ensure};
@@ -21,8 +21,10 @@ mod suggest;
 use claims::Claim;
 pub(crate) use files::Project;
 use files::{Folder, Skipped};
-pub(crate) use recall::HEADING;
+#[cfg(test)]
+pub(crate) use recall::tokens;
 use recall::{Limit, Ranker, Selective};
+pub(crate) use recall::{block, line};
 use suggest::{Quote, Suggestion};
 
 /// Notes in one scope, and quotes in one workspace.
@@ -124,7 +126,7 @@ fn apply_at(
         "save" | "confirm" | "add" => Folder::create(root).map(Some),
         _ => Folder::find(root),
     };
-    let reads = matches!(op, "list" | "recall" | "search");
+    let reads = matches!(op, "list" | "recall" | "open" | "search");
     let (folder, broken) = match folder {
         Ok(folder) => (folder, None),
         // The user learns why there are no notes. Nothing else can go on without them.
@@ -148,6 +150,7 @@ fn apply_at(
     let reply = match op {
         "list" => memory.list(broken),
         "recall" => memory.recall(request, ranker, &recall::OFFER),
+        "open" => memory.recall(request, ranker, &recall::OPEN),
         "search" => memory.recall(request, ranker, &recall::SEARCH),
         "save" => memory.save(request),
         "add" => memory.add(request),
