@@ -30,7 +30,10 @@
 .reply :not(pre) > code { font-size: var(--ui) }
 .reply .table { overflow-x: auto }
 .reply table { border-collapse: collapse; font-size: var(--ui); line-height: var(--ui-line) }
-.reply :is(th, td) { padding: var(--space-xs) var(--space-l) var(--space-xs) 0; border-bottom: 1px solid var(--border); text-align: left }
+/* A column is at least as wide as its longest word, so no word breaks to make room for another column. If that is too wide, the table
+   scrolls. Only a word that is longer than the widest column breaks. */
+.reply :is(th, td) { min-width: 6ch; max-width: 320px; padding: var(--space-xs) var(--space-l) var(--space-xs) 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: break-word }
+.reply :is(th, td) :is(.link, code) { overflow-wrap: inherit }
 .reply th { font-weight: var(--strong) }
 
 .turn { display: flex; align-items: center; gap: var(--space-s); margin: var(--space-xl) 0 var(--space-xs); font: var(--strong) var(--ui) / var(--ui-line) var(--mono) }

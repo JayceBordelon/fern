@@ -73,11 +73,11 @@ To go back, set \`QUEUE=redis\`. Both queues get every new job, so nothing is mi
 
 ## What a worker does
 
-| Step | Limit | File |
-|---|---|---|
-| Claim | 16 jobs | [claim.ts](../src/queue/claim.ts:22) |
-| Retry | 5 attempts | [retry.ts](../src/queue/retry.ts) |
-| Give up | 30 days | [dead.ts](../src/queue/dead.ts) |
+| File | Lines | Owner | What it does |
+|---|---|---|---|
+| [src/queue/claim.ts](../src/queue/claim.ts:22) | 1,108 | Claim loop | Takes up to 16 jobs that are due and holds them for 30 seconds. **Limit:** 64 workers at once. |
+| [src/queue/retry.ts](../src/queue/retry.ts) | 506 | Retries | Tries a job five times and waits longer after each failure, from 10 seconds to an hour. |
+| [src/queue/dead.ts](../src/queue/dead.ts) | 210 | Retries | Keeps a job that failed five times for 30 days in \`dead_jobs\`, with its last error. |
 
 > A job that fails five times moves to \`dead_jobs\` with its last error.
 
