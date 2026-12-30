@@ -27,12 +27,13 @@ cp "$root/src-tauri/Cargo.toml" "$root/src-tauri/tauri.conf.json" "$desktop/src-
 cp "$root/../cli/Cargo.toml" "$tmp/cli/"
 ln -s "$root/ui" "$desktop/ui"
 cd "$tmp"
-# Provide tiny executables so the real bundle and icon steps run without Cargo.
+# Provide tiny executables so the real bundle and icon steps run without Cargo and npm.
 echo 'int main(void) { return 0; }' > fixture.c
 /usr/bin/clang -arch "$arch" fixture.c -o "$desktop/src-tauri/target/release/fern-desktop"
 /usr/bin/clang -arch "$other" fixture.c -o "$tmp/release/fern"
 printf '#!/bin/sh\nexit 0\n' > cargo
 chmod +x cargo
+cp cargo npm
 PATH="$tmp:$PATH" CARGO_TARGET_DIR="$tmp" FERN_PREVIEW_LEDGER=0 "$desktop/scripts/build-macos.sh"
 
 # A running app can hide an incorrect Finder icon. Check the signed bundle alone.
