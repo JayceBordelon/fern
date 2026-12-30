@@ -1927,6 +1927,36 @@ async fn restart_waits_for_what_runs_and_then_opens_an_empty_session() {
 
     assert_eq!(lead.task("t3")["state"], "cancelled");
 
+    // Only the closed session holds a message so far, and it can be read.
+    let chats = window.call(json!({"op":"chats"})).await.unwrap()["chats"].take();
+    let chats = chats.as_array().unwrap();
+    assert_eq!(chats.len(), 1, "{chats:?}");
+    assert_eq!(
+        (&chats[0]["run"], &chats[0]["title"], &chats[0]["workspace"]),
+        (&json!(run), &json!("hold"), &window.first["workspace"])
+    );
+    assert!(chats[0]["closed_ms"].as_i64() >= chats[0]["at_ms"].as_i64());
+    let page = window.call(json!({"op":"page","run":run})).await.unwrap();
+    assert_eq!(page["rows"][0]["text"], "hold");
+
+    // With `cancel`, nothing has to be finished before.
+    let run = next["run"].as_str().unwrap().to_owned();
+    fs::remove_file(home.path("go")).unwrap();
+    let mut lead = Lead::connect(&home, &run);
+    lead.call(
+        "task_queue",
+        json!({"tasks":[task("First"), task("Second"), task("Third")]}),
+    );
+    for id in ["t1", "t2"] {
+        lead.until(id, "in_progress");
+    }
+    assert_eq!(refused(&window).await[0], "agents");
+    assert_eq!(window.call(json!({"op":"restart","cancel":true})).await, ok);
+    assert_ne!(window.until("session").await["run"], *run);
+    for id in ["t1", "t2", "t3"] {
+        assert_eq!(lead.task(id)["state"], "cancelled");
+    }
+
     // The next message starts a client that knows nothing of the old conversation, which is kept.
     window.send("n1", "background").await;
     window.until("done").await;

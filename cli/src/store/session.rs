@@ -319,6 +319,36 @@ impl Store {
         .await
     }
 
+    /// The sessions in which the user wrote something, the one with the newest row first. The first
+    /// message or command is the title.
+    pub(crate) async fn session_chats(&self) -> Result<Vec<Value>> {
+        self.call(|db| {
+            let mut chats = db.conn.prepare_cached(
+                "SELECT run, json_extract(state, '$.workspace'), closed_ms, title,
+                   (SELECT max(at_ms) FROM session_log WHERE session_log.run = sessions.run) AS at
+                 FROM (SELECT *, (SELECT substr(CASE type
+                       WHEN 'command' THEN '!' || json_extract(row, '$.command')
+                       ELSE ifnull(nullif(json_extract(row, '$.text'), ''), 'Image') END, 1, 200)
+                     FROM session_log WHERE session_log.run = sessions.run
+                       AND (type = 'command' OR (type = 'turn' AND json_extract(row, '$.from') = 'user'))
+                     ORDER BY seq LIMIT 1) AS title
+                   FROM sessions WHERE json_valid(state)) AS sessions
+                 WHERE title IS NOT NULL ORDER BY at DESC",
+            )?;
+            let chats = chats.query_map([], |row| {
+                Ok(json!({
+                    "run": row.get::<_, String>(0)?,
+                    "workspace": row.get::<_, Option<String>>(1)?,
+                    "closed_ms": row.get::<_, Option<i64>>(2)?,
+                    "title": row.get::<_, String>(3)?,
+                    "at_ms": row.get::<_, i64>(4)?,
+                }))
+            })?;
+            Ok(chats.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     /// Every run whose conversation is still stored.
     pub(crate) async fn session_runs(&self) -> Result<Vec<String>> {
         self.call(|db| {
