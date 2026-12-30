@@ -167,7 +167,7 @@ How changes are measured:
 | Workspace | The session's folder, until the first message |
 | MCP servers | What each client reports, and which agents can use it |
 | Permissions | Session grants |
-| Personalization | [Saved notes and corrections](learning.md#what-you-prefer), and whether Heldout keeps [results of tasks](learning.md#results-of-tasks) |
+| Personalization | [Saved notes and corrections](learning.md#what-you-prefer), the folder with the notes, whether the Orchestrator saves some, and whether Heldout keeps [results of tasks](learning.md#results-of-tasks) |
 | Event log | Search, export or delete what Heldout recorded in this workspace. Deleting includes the results of its project's tasks |
 | Advanced | Status, preferences, failures, signing out and stopping Heldout |
 | Privacy, Terms | Open [Privacy](privacy.md) or Terms in your browser |

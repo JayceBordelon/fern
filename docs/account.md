@@ -38,6 +38,7 @@ To have all of it deleted, [write to me](privacy.md#your-rights). The app cannot
 | Goes to | What | When |
 |---|---|---|
 | Your model provider, through its own client | Prompts, attachments and the code agents read | Every message and task |
+| The same provider | [Saved notes](learning.md#saved-notes) that match | With a message you tick them for, with the first one of a chat and when a model searches |
 | The same provider | A [command you run with `!`](app.md#run-a-command), its exit code and up to 30,000 characters of its output | When it ends, or with your next message if you stopped it |
 | The provider of each installed client, through that client | Your sign-in with it, to read its state and plan limits | When Heldout checks which models can start, and with `fern status` |
 | Supabase, through Google | Your [email address](#what-is-kept-online) | When you sign in, and once a day the token that renews it |
@@ -60,7 +61,9 @@ Heldout has no server for anything else, so your conversation, Event log, result
 | Event log, searchable and exportable in **Settings > Event log** | 30 days |
 | File changes (relative paths and times) | 1 day |
 | Telemetry events | 1 day, longer for what resumes an agent while its session is open or has open tasks |
-| [Saved notes and corrections](learning.md#what-you-prefer) | Until you delete or reset them |
+| [Saved notes](learning.md#notes-are-files), one file each | Until you delete or reset them |
+| Notes from before they were files, as a backup in `fern.db` | Until you reset them |
+| [Corrections](learning.md#suggestions-from-your-corrections) | Until you forget or reset them, at most the 200 newest per workspace |
 | A damaged database that Heldout [set aside](config.md#where-things-live) | 30 days |
 | Your sign-in: email address and the token that renews it, readable only by you | Until you sign out |
 | One-line status updates | Not stored |

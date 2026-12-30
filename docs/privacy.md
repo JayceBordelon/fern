@@ -21,6 +21,8 @@ Heldout keeps the text of your conversation in a database on your computer, for 
 
 If you run a shell command in the chat with `!`, Heldout keeps it with its output as part of the conversation, and deletes both with it.
 
+Saved notes are files on your computer. Those that match go to your model provider with a message you tick them for, with the first message of a chat and when a model searches them. The Orchestrator can save notes itself, which the chat then says. Settings turns off both.
+
 Heldout has no server that takes this text.
 
 Your chats, files, tasks and the output of commands you run with `!` go straight from your computer to the model provider you use (Anthropic, OpenAI or Google), under your own account and their rules. Heldout also asks each installed client for its sign-in and plan limits, so that client contacts its provider even while you chat with another one. While the window is closed, the Orchestrator can go on working on your own Claude, Codex or Antigravity plan. See [what leaves and what stays](account.md#what-leaves-your-computer).
@@ -80,6 +82,6 @@ If your data leaks, I will tell you and the authorities as the law requires.
 
 I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Heldout asks you first.
 
-- **29 December 2026:** Heldout needs a sign-in with Google, and keeps online only your email address and what the sign-in needs with it. Names, pictures, the default model and reports about failed tasks are deleted from the server, and no version can send such reports any more.
+- **29 December 2026:** Heldout needs a sign-in with Google, and keeps online only your email address and what the sign-in needs with it. Names, pictures, the default model and reports about failed tasks are deleted from the server, and no version can send such reports any more. Notes are files on your computer now. The first message of a chat takes matching ones along to your model provider, models can search them, and the Orchestrator can save some.
 - **27 December 2026:** You can run shell commands in the chat with `!`. Heldout keeps them and their output on your computer, and your model provider gets up to 30,000 characters of each output.
 - **25 December 2026:** Heldout keeps the prompt of each task and how it ended for 180 days instead of 30, on your computer only. A switch in Settings turns this off.

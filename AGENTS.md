@@ -28,6 +28,7 @@ State a fact only in its home and link to it elsewhere.
 - Never read credential files, `.claude.json` or the Keychain. Check logins only with `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status`.
 - Never run a command in `server/` that touches a real Supabase project unless asked. Never run `supabase db push`, `functions delete` or `config push`: only maintainers deploy.
 - Never push a tag by hand.
+- Never open the notes of the user in `~/.heldout/memory`. A throwaway `FERN_HOME` moves them too, unless `FERN_MEMORY` is set.
 - Live tests need a throwaway `FERN_HOME` and free `FERN_HTTP_PORT` and `FERN_OTLP_PORT`: `FERN_HOME` doesn't isolate ports (defaults 4319 and 4318). Run `fern daemon stop` only on a daemon you started there.
 - Tests stub Supabase on an ephemeral loopback port and use fixture executables for workers.
 
@@ -35,6 +36,7 @@ State a fact only in its home and link to it elsewhere.
 
 - Keep the SQLite writer on its own thread, and every Fern database or Supabase write async.
 - Whoever queues a task chooses its model. `cli/src/router.rs` only checks facts: the model is in the catalog and turned on, its client is signed in, quota is left, the effort is supported. It never ranks or replaces a model.
+- Notes are the files in the notes folder and nothing else (`cli/src/memory/files.rs`). Never cache them, follow a link there or use the text of a request as a path. Only the Orchestrator and the user write them.
 - Keep the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
 - A launch that produces nothing is retried once, on the same route. Never add an automatic fallback or a higher effort: a retry keeps both unless the caller names others.
 - Read `DESIGN.md` before changing anything drawn. In `heldout-app/`, on the website and in the docs, colors come only from `heldout-app/src/tokens.css`. In `desktop/ui` and the command line they come only from `cli/assets/palette.json`.

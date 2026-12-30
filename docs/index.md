@@ -112,7 +112,7 @@ Heldout keeps [one session](app.md#one-session), so closing the window loses not
 ## Upgrade
 
 1. Finish active work, choose **Stop Fern and all agents** under **Settings > Advanced**, then quit. The daemon stays stopped until you open Heldout again. In a terminal, quit the app and run `fern stop` instead. The app [brings `fern`](config.md#command-line).
-2. Back up `fern.db` and, if they exist, `fern.db-wal` and `fern.db-shm` ([where they are](config.md#where-things-live)). You need them to go back.
+2. Back up `fern.db` and, if they exist, `fern.db-wal` and `fern.db-shm` ([where they are](config.md#where-things-live)). You need them to go back. Your [notes](learning.md#notes-are-files) are files in a folder of their own.
 3. On a Mac, move the old app out of **Applications** and keep it, in case you want to go back.
 4. Install the new version with the steps above.
 5. Update a standalone `fern` command too. Run `curl -fsSL https://fern-agent.com/install | sh`, or `brew upgrade fern` if it came from Homebrew. On Linux, the app has already replaced the one in `~/.local/bin`.
@@ -123,7 +123,7 @@ The [changelog](../CHANGELOG.md) says when an upgrade changes your data.
 
 ### Go back
 
-An older version may open the newer database, but it ignores what the newer version added. Restore the backup you made before the upgrade. Anything newer is missing from it.
+An older version may open the newer database, but it ignores what the newer version added. Restore the backup you made before the upgrade. Anything newer is missing from it. Version 1.1.0 and older read notes from the database only, so it has those from before they became files.
 
 1. If you chose **Also with the lid closed** in Settings, choose another option, because an older version may not remove the [Mac service](app.md#keep-awake).
 2. Stop Heldout and quit, as in step 1 of the upgrade.
