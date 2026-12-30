@@ -1114,7 +1114,7 @@ isolated_test!(what_a_rubric_says_stays_on_this_machine, async {
     }
 
     // What failures and the models learn from is one word, the area.
-    let failures = app.sync.failures().await;
+    let failures = app.store.failures(now_ms()).await.unwrap();
     assert_eq!(failures.last().unwrap()["cause"], "tests");
     assert!(
         !json!(failures).to_string().contains(PRIVATE),

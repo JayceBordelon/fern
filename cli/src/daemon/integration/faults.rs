@@ -47,8 +47,12 @@ async fn queue(app: &App, prompt: &str) -> Result<Value> {
 }
 
 async fn state(app: &App, id: &str, wanted: &str) {
+    state_in(app, "r", id, wanted).await;
+}
+
+async fn state_in(app: &App, run: &str, id: &str, wanted: &str) {
     for _ in 0..1000 {
-        let tasks = app.store.tasks(Some("r".into())).await.unwrap();
+        let tasks = app.store.tasks(Some(run.into())).await.unwrap();
         if tasks
             .iter()
             .any(|t| t.id == id && t.state.as_str() == wanted)
@@ -235,8 +239,8 @@ isolated_test!(
         app.save_tasks(vec![broken]).await.unwrap();
         queue(&app, "fine").await.unwrap();
         state(&app, "t1", "done").await;
+        state_in(&app, "a", "t1", "failed").await;
         let tasks = app.store.tasks(Some("a".into())).await.unwrap();
-        assert_eq!(tasks[0].state.as_str(), "failed");
         let why = tasks[0].result.as_deref().unwrap();
         assert!(why.contains("workspace"), "{why}");
     }
@@ -619,19 +623,23 @@ isolated_test!(only_a_failure_of_the_agent_steers_the_router, async {
             "cancelled"
         };
         state(&app, &task, ended).await;
-        assert_eq!(app.sync.failures().await, Vec::<Value>::new(), "{how}");
+        assert_eq!(
+            app.store.failures(now_ms()).await.unwrap(),
+            Vec::<Value>::new(),
+            "{how}"
+        );
     }
     // Trying the same brief again says that the agent, not the brief, was at fault.
     let again = json!({"task":"t3"});
     invoke(&app, Some("r"), None, "task_retry", &again)
         .await
         .unwrap();
-    assert_eq!(app.sync.failures().await.len(), 1);
+    assert_eq!(app.store.failures(now_ms()).await.unwrap().len(), 1);
     working(&app, "w4").await;
     claude("exit 3");
     queue(&app, "crash").await.unwrap();
     for _ in 0..500 {
-        if app.sync.failures().await.len() == 2 {
+        if app.store.failures(now_ms()).await.unwrap().len() == 2 {
             return;
         }
         sleep(Duration::from_millis(10)).await;
@@ -670,17 +678,20 @@ isolated_test!(a_restart_keeps_what_failures_teach, async {
         for (tool, args) in calls {
             invoke(&app, Some("r"), None, tool, &args).await.unwrap();
         }
-        while app.sync.failures().await.len() <= n {
+        while app.store.failures(now_ms()).await.unwrap().len() <= n {
             sleep(Duration::from_millis(10)).await;
         }
-        let known = app.sync.failures().await;
+        let known = app.store.failures(now_ms()).await.unwrap();
         assert_eq!(known.len(), n + 1);
         let new = known.iter().max_by_key(|f| f["at"].as_i64()).unwrap();
         assert_eq!(
             (&new["blame"], &new["cause"]),
             (&blame.into(), &cause.into())
         );
-        let (counts, facts) = (app.sync.counts().await, app.facts().await.unwrap());
+        let (counts, facts) = (
+            app.store.failure_counts(now_ms()).await.unwrap(),
+            app.facts().await.unwrap(),
+        );
         let refused =
             |facts: &crate::router::Facts| facts.check("claude-sonnet-5-5", None).is_err();
         assert_eq!(refused(&facts), does == limit);
@@ -694,8 +705,8 @@ isolated_test!(a_restart_keeps_what_failures_teach, async {
         drop(lead);
         app.store.close().await.unwrap();
         (app, lead) = run("learn.db").await;
-        assert_eq!(app.sync.failures().await, known);
-        assert_eq!(app.sync.counts().await, counts);
+        assert_eq!(app.store.failures(now_ms()).await.unwrap(), known);
+        assert_eq!(app.store.failure_counts(now_ms()).await.unwrap(), counts);
         assert_eq!(refused(&app.facts().await.unwrap()), does == limit);
         assert_eq!(learned(app.routing_guide("r", LEAD).await.unwrap()), guide);
     }
@@ -704,7 +715,7 @@ isolated_test!(a_restart_keeps_what_failures_teach, async {
     invoke(&app, Some("r"), None, "report_failure", &again)
         .await
         .unwrap();
-    let known = app.sync.failures().await;
+    let known = app.store.failures(now_ms()).await.unwrap();
     assert_eq!(known.len(), 4);
     assert!(known.iter().any(|f| f["cause"] == "broke_something"));
 });

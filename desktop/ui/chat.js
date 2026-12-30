@@ -10,6 +10,7 @@ import {createFollowups,composing} from "./followups.js";
 import {Timeline} from "./timeline.js";
 import {promptKeys} from "./commands.js";
 import {viewerLink} from "./markdown.js"
+import {initSignIn} from "./sign-in.js";
 import {setupConsole,efforts,setOptions,sync,follow} from "./console.js"
 import {adopt,adoptRoute} from "./adopt.js"
 
@@ -36,7 +37,7 @@ let models=[],trouble=null,refused=null,viewing=null,turn=null;
 // The message the daemon has not answered yet, one it never answered, and what belongs to messages it took.
 let sending=null, doubt=null, reviewing=false, composingDraft=false;
 const outgoing=new Map();
-let recall,historyPanel,handoffs,queue,attachments,keys;
+let recall,historyPanel,handoffs,queue,attachments,keys,signIn;
 // How many commands of the user run and can still be stopped.
 let commands=0;
 // Stop waits for a compaction to finish. A second Stop ends the turn at once.
@@ -69,7 +70,7 @@ function showMode(){
   if($("shell-hint").textContent!==hint)$("shell-hint").textContent=hint;
 }
 function canSend(){
-  return (online||over())&&!sending&&!reviewing&&!composingDraft&&!attachments?.busy()&&!!model.value&&
+  return (online||over())&&!signIn.needed()&&!sending&&!reviewing&&!composingDraft&&!attachments?.busy()&&!!model.value&&
     (!!message.value.trim()||!!attachments?.values().length);
 }
 function updateCompose(){
@@ -166,6 +167,8 @@ function render(){
   $("launch").hidden=busy;
   $("busy-client").hidden=!busy;
   $("welcome").hidden=!start;
+  $("welcome-title").textContent=signIn.needed()?"Sign in to start":"What are we working on?";
+  $("composer").hidden=signIn.needed();
   $("chat").classList.toggle("empty",start);
   $("end-grants").disabled=busy||!online;
   $("folder").disabled=!start||!online;
@@ -416,6 +419,8 @@ function receive(m){
   }
   render();
 }
+// Typing or, before that, signing in.
+const focus=()=>signIn.needed()?signIn.focus():message.focus();
 // The same id twice is one message, so a send without an answer is repeated after the next frame.
 async function deliver(){
   const current=sending, {body}=current, connection=frame;
@@ -433,7 +438,9 @@ async function deliver(){
     sending=null;
     if(reason?.code==="offline")doubt=current;
     else outgoing.delete(body.id);
-    error(reason);render();
+    // The text stays for after the sign-in, whose button says enough.
+    if(reason?.code==="signed_out")await signIn.check();
+    error(signIn.needed()?null:reason);render();
     return;
   }
   if(current===sending)accepted(current);
@@ -517,6 +524,7 @@ async function start(){
     if(event.ctrlKey && event.key==="o"){event.preventDefault();timeline.expand();}
   });
   asked=info.workspace;
+  signIn=initSignIn(()=>{render();focus();});
   // The picker combines all harnesses. Put Opus first for Claude.
   models=info.models.sort((a,b)=>Number(b.id==="claude-opus-5-6")-Number(a.id==="claude-opus-5-6"));
   initTheme($("appearance"));
@@ -619,7 +627,7 @@ async function start(){
   };
   await window.__TAURI__.event.listen("launched-again",({payload})=>launched(payload));
   await window.__TAURI__.event.listen("session-event",({payload})=>receive(payload));
-  await setupConsole({driverName,workspace:()=>workspace,error,returned:()=>{render();message.focus();}});
+  await setupConsole({driverName,workspace:()=>workspace,error,returned:()=>{render();focus();void signIn.check();}});
   $("escape").onclick=stop;
   $("replace").onclick=replace;
   $("end-grants").onclick=()=>{
@@ -705,7 +713,8 @@ async function start(){
     await deliver();
   }
   if(info.problem)error(info.problem);
-  render();message.focus();
+  await signIn.check();
+  render();focus();
   await connect();
 }
 start().catch(error);

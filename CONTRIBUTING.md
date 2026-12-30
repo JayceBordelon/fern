@@ -31,7 +31,7 @@ Claude Code, Codex and Antigravity need their own installs.
 | `desktop/` | The Tauri app |
 | `heldout-app/` | The next window of the app, as a [preview for the browser](heldout-app/README.md) |
 | `prompts/`, `defaults/` | Text and roles sent to agents |
-| `server/` | Hosted API and database |
+| `server/` | Supabase Auth: its settings and migrations |
 | `docs/`, `docs-site/` | User docs and their site |
 | `site/` | Home page |
 | `brand/` | [The logo](brand/README.md) |

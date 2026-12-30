@@ -69,6 +69,12 @@ fn fault(code: &'static str, message: impl Into<String>) -> Fault {
     }
 }
 
+/// A turn, and every client that starts for one, needs somebody who is signed in.
+async fn signed_in() -> Result<(), Fault> {
+    let signed_in = crate::account::require().await;
+    signed_in.map_err(|error| fault("signed_out", error.to_string()))
+}
+
 /// The error names the reason in SQLite's words, which hold no text of the conversation.
 fn unsaved(error: anyhow::Error) -> Fault {
     eprintln!("fern: could not save the session: {error:#}");
@@ -658,6 +664,9 @@ impl Hub {
 
     async fn call(&mut self, body: Value) -> Answer {
         let op = text(&body["op"]);
+        if matches!(op.as_str(), "send" | "command" | "again" | "resume") {
+            signed_in().await?;
+        }
         match op.as_str() {
             "send" => {
                 self.send(&body).await?;
@@ -1335,6 +1344,7 @@ impl Hub {
                 }
             }
             Some("approve") => {
+                signed_in().await?;
                 let client = text(&body["client"]);
                 let (model, effort) = crate::handoff::route(&client)
                     .ok_or_else(|| fault("invalid", "Choose a client."))?;

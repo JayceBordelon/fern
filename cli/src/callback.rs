@@ -75,18 +75,16 @@ impl Callbacks {
         let stream = async_stream::stream! {
             let _guard=guard;
             yield Ok::<_,std::convert::Infallible>("\n".to_owned());
-            if let Ok(Ok(value))=tokio::time::timeout(std::time::Duration::from_secs(300),rx).await{
-                yield Ok(format!("{value}\n"));
+            match tokio::time::timeout(crate::account::SIGN_IN_TIMEOUT,rx).await{
+                Ok(Ok(value))=>yield Ok(format!("{value}\n")),
+                Ok(Err(_))=>{},
+                Err(_)=>yield Ok(format!("{}\n",json!({"error":"timed_out"}))),
             }
         };
         (
             [
                 ("content-type", "application/x-ndjson"),
                 ("cache-control", "no-store"),
-                (
-                    "x-fern-notice",
-                    crate::account::NOTICE_VERSION.to_string().as_str(),
-                ),
             ],
             Body::from_stream(stream),
         )
@@ -101,11 +99,15 @@ impl Callbacks {
             return page(false);
         };
         let Some(code) = params.get("code").filter(|v| !v.is_empty()) else {
-            let err = params
-                .get("error_description")
-                .or(params.get("error"))
-                .map_or("no code came back", String::as_str);
-            let _ = tx.send(json!({"error":err}));
+            // Supabase adds a code of its own to every refusal but one by the user.
+            let cancelled = params.get("error").is_some_and(|e| e == "access_denied")
+                && !params.contains_key("error_code");
+            let error = if cancelled {
+                "access_denied"
+            } else {
+                "refused"
+            };
+            let _ = tx.send(json!({"error":error}));
             return page(false);
         };
         page(tx.send(json!({"code":code})).is_ok())
@@ -127,8 +129,13 @@ mod tests {
         };
         for (key, value, status, sent) in [
             ("code", "first", 200, json!({"code":"first"})),
-            ("code", "", 400, json!({"error":"no code came back"})),
-            ("error", "denied", 400, json!({"error":"denied"})),
+            ("code", "", 400, json!({"error":"refused"})),
+            (
+                "error",
+                "access_denied",
+                400,
+                json!({"error":"access_denied"}),
+            ),
         ] {
             let cb = Callbacks::default();
             let state = "a".repeat(43);

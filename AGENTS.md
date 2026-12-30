@@ -13,20 +13,20 @@ State a fact only in its home and link to it elsewhere.
 - `docs/messages.md`: messages, events, client protocol
 - `docs/multi-model.md`: tasks, roles, model choice, workspaces
 - `docs/config.md`: files, limits, command line
-- `docs/account.md`: sign-in, sync, stored data
+- `docs/account.md`: sign-in, stored data
 - `docs/privacy.md`, `docs/terms.md`: who gets which data, what users may expect. Keep them true with every change
 - `DESIGN.md`: colors, signs, glyphs, motion, artwork
 - `heldout-app/README.md`, `heldout-app/STANDARDS.md`: the next window of the app and the rules of its code
 - `brand/README.md`: the logo
 - `prompts/README.md`: agent prompts, tool catalog, model guide
 - `defaults/README.md`: shipped defaults
-- `server/README.md`: hosted API, tables, deploy
+- `server/README.md`: Supabase Auth, its migrations, what maintainers set up
 - `CONTRIBUTING.md` and `desktop/README.md`: setup, checks
 
 ## Safety
 
 - Never read credential files, `.claude.json` or the Keychain. Check logins only with `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status`.
-- Never run a command in `server/` that touches a real Supabase project unless asked. Never run `supabase db push`, `functions deploy` or `config push`: only maintainers deploy.
+- Never run a command in `server/` that touches a real Supabase project unless asked. Never run `supabase db push`, `functions delete` or `config push`: only maintainers deploy.
 - Never push a tag by hand.
 - Live tests need a throwaway `FERN_HOME` and free `FERN_HTTP_PORT` and `FERN_OTLP_PORT`: `FERN_HOME` doesn't isolate ports (defaults 4319 and 4318). Run `fern daemon stop` only on a daemon you started there.
 - Tests stub Supabase on an ephemeral loopback port and use fixture executables for workers.
@@ -67,8 +67,10 @@ Antigravity:
 
 Sign-in:
 
+- Chats and tasks need a sign-in, which the daemon checks. No switch skips it, not even for tests: they write a `session.json`.
+- Online there is only the email and what Supabase Auth stores with it, its audit log included. Never put the email into a prompt, note, log or event of Heldout, and never ask Google for a name or a picture.
+- Only an answer of the server that names the session or the user as gone ends a sign-in. An error or no answer never does.
 - Supabase Auth allows any loopback IP in `redirect_to`, so `state` rides in the callback query and returns beside `code`.
-- Send the hosted API only the user's bearer token, never the project key alone.
 
 ## Checks
 

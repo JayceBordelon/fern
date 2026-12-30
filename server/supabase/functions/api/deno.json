@@ -1,7 +1,0 @@
-{
-  "imports": {
-    "@supabase/middleware": "npm:@supabase/middleware@1.0.0",
-    "@supabase/server": "npm:@supabase/server@1.10.0",
-    "pg": "npm:pg@8.23.1"
-  }
-}

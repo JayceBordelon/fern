@@ -299,6 +299,10 @@ impl Soak {
             .find(|path| path.is_file())
             .unwrap();
         std::os::unix::fs::symlink(&git, home.join("bin/git")).unwrap();
+        // Asked about once a day, so it never reaches the network.
+        let session =
+            r#"{"email":"soak@example.org","refresh_token":"r","checked_ms":4102444800000}"#;
+        fs::write(home.join("session.json"), session).unwrap();
         for args in [
             &["init", "-q", "-b", "main"][..],
             &["config", "user.name", "Soak"],

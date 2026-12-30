@@ -160,14 +160,6 @@ async fn attempts() {
         let report =
             json!({"worker":edit,"kind":"incomplete","blame":"worker","explanation":CANARY});
         tool(&lead, "report_failure", report).await;
-        // A report holds the task but neither its criteria nor the answer to a follow-up.
-        let report = app.workers.with("r1", "w1", |w| w.report(true)).unwrap();
-        assert!(report["prompt"].to_string().contains(CANARY));
-        assert!(report["reply"].is_null(), "{report}");
-        assert!(
-            !report.to_string().contains("canary-51ce0b holds."),
-            "{report}"
-        );
 
         // Full access lifts the policy. This one answers but never leaves, so Fern ends it and
         // keeps the answer.

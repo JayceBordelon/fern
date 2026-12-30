@@ -41,6 +41,10 @@ echo $$ >> "$FERN_HOME/inhibit.pids"
 exec cat
 "#;
 
+/// The server is asked about a sign-in once a day, so this one never reaches the network.
+const SIGNED_IN: &str =
+    r#"{"email":"fern@example.org","refresh_token":"r","checked_ms":4102444800000}"#;
+
 struct Home {
     dir: tempfile::TempDir,
     ports: [u16; 2],
@@ -57,6 +61,7 @@ impl Home {
         }
         let free = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
         let ports = free.map(|port| port.local_addr().unwrap().port());
+        fs::write(dir.path().join("session.json"), SIGNED_IN).unwrap();
         Self { dir, ports }
     }
 
@@ -1081,6 +1086,16 @@ async fn what_the_session_refuses_changes_nothing() {
     let send = |text: &str| json!({"op":"send","id":"m1","text":text});
     let refused = session.call(&send("leave")).await.unwrap_err();
     assert_eq!(refused["code"], "invalid");
+    // Without a sign-in no chat starts, neither here nor in a terminal.
+    fs::remove_file(home.path("session.json")).unwrap();
+    for op in ["send", "again", "resume"] {
+        let refused = session.call(&json!({"op":op,"id":"m1","text":"!ls"})).await;
+        assert_eq!(refused.unwrap_err()["code"], "signed_out", "{op}");
+    }
+    let relay = home.fern(&["mcp", "--run", "r"]).output().unwrap();
+    let said = String::from_utf8(relay.stderr).unwrap();
+    assert!(said.contains("Sign in with Google first."), "{said}");
+    fs::write(home.path("session.json"), SIGNED_IN).unwrap();
     drop(frames);
 
     let mut window = Window::open(&home).await;

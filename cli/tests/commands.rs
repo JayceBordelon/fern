@@ -249,7 +249,6 @@ fn without_a_daemon_these_commands_answer_and_start_none() {
                     "Not signed in",
                     "Not set",
                     "stopped",
-                    "daemon stopped",
                     "claude  not installed",
                 ],
             ),
@@ -406,15 +405,20 @@ fn a_chosen_workspace_is_the_one_used_from_then_on() {
     assert!(home.path("work/runs").is_dir());
 }
 
+/// The server is asked about a sign-in once a day, so this one never reaches the network.
+const SIGNED_IN: &str =
+    r#"{"email":"fern@example.org","refresh_token":"r","checked_ms":4102444800000}"#;
+fn sign_in(home: &Home) {
+    fs::write(home.path("session.json"), SIGNED_IN).unwrap();
+}
+
 #[test]
 fn a_saved_sign_in_is_used_shown_and_removed_without_a_network() {
     let home = Home::new();
-    let session = json!({"access_token":"a","refresh_token":"r","user_id":"u",
-        "email":"fern@example.org","expires_at":4_102_444_800_i64,
-        "notice_version":fern::account::NOTICE_VERSION});
-    fs::write(home.path("session.json"), session.to_string()).unwrap();
+    sign_in(&home);
     let clients = ["claude  not installed", "codex", "agy"];
-    let mut login = vec!["Signed in as fern@example.org\n"];
+    // The email stays out of output that a model could read.
+    let mut login = vec!["Signed in.\n"];
     login.extend(clients);
     check(
         &home,
@@ -425,7 +429,7 @@ fn a_saved_sign_in_is_used_shown_and_removed_without_a_network() {
                 &["status"],
                 "",
                 0,
-                &["Account", "fern@example.org", "Default"],
+                &["Account", "signed in", "Default"],
             ),
             ("the end of it", &["logout"], "", 0, &["Signed out."]),
             (
@@ -475,7 +479,7 @@ fn every_action_of_the_apps_terminal_starts_with_the_daemon_it_needs() {
             &["status"],
             "",
             0,
-            &[&version, "workers  none", "none reported", "local db"],
+            &[&version, "workers  none", "none reported"],
         ),
         (
             "the preferences without a terminal",
@@ -499,7 +503,8 @@ fn every_action_of_the_apps_terminal_starts_with_the_daemon_it_needs() {
     check(&home, rows);
     assert!(TcpStream::connect(("127.0.0.1", home.ports[0])).is_err());
     let mut tried: Vec<_> = rows.iter().map(|row| row.1[0]).collect();
-    let mut offered = fern::args::TERMINAL.to_vec();
+    // The window signs in on its own.
+    let mut offered = [&fern::args::TERMINAL[..], &["login"]].concat();
     tried.sort_unstable();
     offered.sort_unstable();
     assert_eq!(tried, offered);
@@ -508,13 +513,11 @@ fn every_action_of_the_apps_terminal_starts_with_the_daemon_it_needs() {
 #[test]
 fn a_command_whose_output_nobody_reads_ends_without_a_word() {
     let home = Home::new();
-    let session = json!({"access_token":"a","refresh_token":"r","user_id":"u",
-        "email":"fern@example.org","expires_at":4_102_444_800_i64,
-        "notice_version":fern::account::NOTICE_VERSION});
-    fs::write(home.path("session.json"), session.to_string()).unwrap();
+    sign_in(&home);
     // Before a daemon runs, because it would use the sign-in for a request.
     check_unread(&home, &[&["login"], &["logout"]]);
     assert!(!home.path("session.json").exists());
+    sign_in(&home);
     // These serve somebody else than the reader of their output, so they go on without one.
     let quiet = [Stdio::null(), closed(), Stdio::null()];
     let _daemon = Daemon(home.spawn(&["daemon"], quiet));
@@ -768,7 +771,7 @@ fn a_status_line_reports_the_quota_that_status_shows() {
                 &["status"],
                 "",
                 0,
-                &["Quota", "Claude", "42%", "100%", "Sync"],
+                &["Quota", "Claude", "42%", "100%"],
             ),
         ],
     );

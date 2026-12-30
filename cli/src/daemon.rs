@@ -1,7 +1,7 @@
 //! A single serialized log boundary between ingestion, replay and live publication.
 use crate::{
-    VERSION, account, callback::Callbacks, ingest::Ingest, now_ms, store::Store, sync::Syncer,
-    usage::Usage, workers::Workers,
+    VERSION, account, callback::Callbacks, ingest::Ingest, now_ms, store::Store, usage::Usage,
+    workers::Workers,
 };
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -16,8 +16,7 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::TryLockError,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::DirBuilderExt,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -76,7 +75,6 @@ pub(crate) struct Daemon {
     callbacks: Callbacks,
     pub(crate) workers: Workers,
     pub(crate) usage: Usage,
-    pub(crate) sync: Syncer,
     pub(crate) session: crate::session::Gate,
     pub(crate) awake: crate::awake::Awake,
     requests: AtomicUsize,
@@ -106,7 +104,6 @@ impl Daemon {
             callbacks: Callbacks::default(),
             workers: Workers::default(),
             usage: Usage::default(),
-            sync: Syncer::new(store.clone()),
             session: Default::default(),
             awake: Default::default(),
             store,
@@ -993,17 +990,13 @@ pub(crate) fn routes(app: App) -> Router {
         .route("/usage/refresh", post(refresh_usage))
         .route(
             "/failures",
-            get(|State(a): State<App>| async move { reply(a.sync.counts().await) }),
-        )
-        .route(
-            "/sync",
-            get(
-                |State(a): State<App>| async move { a.sync.status().await.map(reply).map_err(bad) },
-            ),
-        )
-        .route(
-            "/sync/pull",
-            post(|State(a): State<App>| async move { a.sync.pull().await.map(reply).map_err(bad) }),
+            get(|State(a): State<App>| async move {
+                a.store
+                    .failure_counts(now_ms())
+                    .await
+                    .map(reply)
+                    .map_err(bad)
+            }),
         )
         .route(
             "/auth/wait",
@@ -1059,8 +1052,7 @@ async fn windows() -> (HashMap<String, i64>, Option<String>) {
     )
 }
 /// Waits until no other daemon uses the files in `home`. One that shuts down closes its ports before
-/// it has ended its agents and closed the database. The kernel unlocks the file when the process that
-/// locked it ends, however it ends, and programs that a daemon starts do not inherit it.
+/// it has ended its agents and closed the database.
 async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
     const LIMIT: Duration = Duration::from_secs(10);
     let path = home.join("daemon.lock");
@@ -1068,32 +1060,16 @@ async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
         .recursive(true)
         .mode(0o700)
         .create(home)?;
-    let lock = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
-        .with_context(|| format!("could not open {}", path.display()))?;
-    let free = async {
-        loop {
-            match lock.try_lock() {
-                Ok(()) => return Ok(()),
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Error(error)) => return Err(error),
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    };
-    let locked = tokio::time::timeout(LIMIT, free).await.with_context(|| {
+    let lock = crate::lock_file(&path, LIMIT).await;
+    let lock = lock.with_context(|| format!("could not lock {}", path.display()))?;
+    lock.with_context(|| {
         format!(
             "another Fern daemon still uses {} and did not exit within {} seconds. End that process, \
              then start Fern again.",
             home.join("fern.db").display(),
             LIMIT.as_secs()
         )
-    })?;
-    locked.with_context(|| format!("could not lock {}", path.display()))?;
-    Ok(lock)
+    })
 }
 
 /// The daemon outlives whatever started it. Its start folder can be deleted while it runs, and then
@@ -1220,16 +1196,12 @@ async fn serve(
         app.stop.cancel();
     }
     let s = app.clone();
-    let sync = tokio::spawn(async move {
-        s.sync.drop_reports().await;
-        let _ = s.sync.pull().await;
-        let mut flush = tokio::time::interval(Duration::from_secs(60));
-        let mut refresh = tokio::time::interval(Duration::from_secs(300));
+    let renewal = tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(Duration::from_secs(300));
         loop {
             tokio::select! {
                 _=s.stop.cancelled()=>break,
-                _=flush.tick()=>{let _=s.sync.flush().await;},
-                _=refresh.tick()=>{let _=account::renew_session(600).await;},
+                _=ticks.tick()=>if let Err(e)=account::renew_session().await{eprintln!("fern: could not renew the sign-in: {e}")},
             }
         }
     });
@@ -1263,7 +1235,7 @@ async fn serve(
             _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("fern: could not escalate a question: {e}")},
         }
     }
-    for task in [sync, sweep, awake] {
+    for task in [renewal, sweep, awake] {
         task.abort();
         let _ = task.await;
     }
@@ -1280,7 +1252,6 @@ async fn serve(
     })
     .await;
     servers.shutdown().await;
-    app.sync.stop().await?;
     app.store.close().await?;
     restored
 }

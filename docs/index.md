@@ -15,7 +15,7 @@ Heldout is a desktop app for Claude Code, Codex and Antigravity. You talk to one
 
 The Mac files need macOS 13.3 or later. There is no app for Windows or for Linux on arm64. On Apple silicon, the x64 app runs only through Rosetta, which macOS 28 keeps only for some older games, and its start screen links the arm64 file.
 
-An agent can run every step except signing in to the clients, entering your password and approving the first launch on macOS. It should ask before it replaces an existing Heldout or its data.
+An agent can run every step except signing in, entering your password and approving the first launch on macOS. It should ask before it replaces an existing Heldout or its data.
 
 ### macOS
 
@@ -102,13 +102,12 @@ To build the app yourself on either system, follow the [local builds](../desktop
 
 ## First message
 
-1. Open Heldout and type what you want. **Settings** picks the model and effort.
-2. Press **Enter** and choose the folder to work in.
-3. Watch agents in the sidebar and open their changes in the viewer.
+1. Open Heldout and [sign in](account.md#sign-in) with Google.
+2. Type what you want. **Settings** picks the model and effort.
+3. Press **Enter** and choose the folder to work in.
+4. Watch agents in the sidebar and open their changes in the viewer.
 
 Heldout keeps [one session](app.md#one-session), so closing the window loses nothing.
-
-Signing in to Heldout is [optional](account.md#sign-in).
 
 ## Upgrade
 

@@ -1,3 +1,4 @@
+mod account;
 mod chat;
 mod code;
 mod console;
@@ -121,12 +122,16 @@ fn main() {
         .manage(chat::Chat::default())
         .manage(code::Code::default())
         .manage(session::Bridge::default())
+        .manage(account::SignIn::default())
         .invoke_handler(tauri::generate_handler![
             console::console_open,
             console::console_input,
             console::console_resize,
             console::console_close,
             recent_failures,
+            account::signed_in,
+            account::sign_in,
+            account::sign_in_cancel,
             settings::awake,
             settings::results,
             dock::dock_icon,

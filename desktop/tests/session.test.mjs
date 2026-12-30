@@ -410,6 +410,48 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     await clean()
   })
 
+  test("Without a sign-in there is one button, which says how each try ended",options,async t => {
+    const {run,text,clean} = await open(t,"outside")
+    const view = () => run(async () => {
+      await frame()
+      return [shown("#welcome h2,#sign-in [role=status],#sign-in > button").filter(Boolean).join(" | "),
+        $("composer").checkVisibility(),document.activeElement.id]
+    })
+    assert.deepEqual(await view(),["Sign in to start | Continue with Google",false,"sign-in-go"])
+    assert.match(await text("#sign-in small"),/^Google sends Fern your email address\. For people of 16 or older\. Privacy$/)
+    for (const end of ["The sign-in was cancelled.","No sign-in arrived within 5 minutes.",
+      "Could not reach the sign-in server. Check your connection."]) {
+      await run(() => $("sign-in-go").click())
+      assert.deepEqual(await view(),["Sign in to start | Continue in your browser. | Cancel",false,"sign-in-cancel"])
+      await run(end => /cancelled/.test(end) ? $("sign-in-cancel").click() : daemon.arrive(end),end)
+      assert.deepEqual(await view(),["Sign in to start | "+end+" | Try again",false,"sign-in-go"])
+    }
+    await run(() => { $("sign-in-go").click(); daemon.arrive() })
+    assert.deepEqual(await view(),["What are we working on?",true,"message"])
+    await clean()
+  })
+
+  test("A message after the sign-in ended keeps its text until the next one",options,async t => {
+    const {run,text} = await open(t,"finished")
+    await run(async () => {
+      daemon.signedOut = true
+      daemon.refuse.send = fault("signed_out","Sign in with Google first.")
+      await send("Ship it")
+      await until(() => $("sign-in-go").checkVisibility())
+    })
+    assert.equal(await text("#chat-error"),"")
+    assert.match(await text("#messages"),/Everything is merged/)
+    await run(async () => {
+      daemon.refuse = {}
+      $("sign-in-go").click()
+      daemon.arrive()
+      await until(() => $("composer").checkVisibility())
+      $("composer").requestSubmit()
+      await until(() => said().includes("Ship it"))
+    })
+    assert.equal(await run(() => $("message").value),"")
+  })
+
   test("A refused message stays in the composer with the reason",options,async t => {
     const {run,text} = await open(t,"queued")
     await run(async () => {

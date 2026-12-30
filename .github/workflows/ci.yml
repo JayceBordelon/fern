@@ -226,7 +226,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci lint
 
-  # The hosted tables and API against a local Supabase. It starts its own containers, so it runs on the
+  # The migrations against a local Supabase. It starts its own containers, so it runs on the
   # runner itself. Nothing here can reach the real project.
   server:
     needs: changes
@@ -247,10 +247,6 @@ jobs:
       - name: Start Supabase with every migration applied
         run: npx --yes supabase@3.8.0 start
       - run: npx --yes supabase@3.8.0 test db
-      - name: Test the API
-        run: |
-          npx --yes supabase@3.8.0 status -o env > "$RUNNER_TEMP/supabase.env"
-          npx --yes deno@2.9.10 test --config supabase/functions/api/deno.json --frozen --allow-net --allow-env --env-file="$RUNNER_TEMP/supabase.env" supabase/functions/tests
 
   # Builds the landing page and the docs the way Vercel does and checks every route and link.
   site:

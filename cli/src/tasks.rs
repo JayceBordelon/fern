@@ -57,6 +57,7 @@ pub(crate) mod reason {
     pub const DEPENDENCY_CANCELLED: &str = "Dependency cancelled";
     pub const BUSY: &str = "Waiting for a free agent";
     pub const STARTS: &str = "Start limit reached";
+    pub const SIGNED_OUT: &str = "Not signed in";
     pub const DISK: &str = "Low disk space";
     pub const SETTINGS: &str = "Settings cannot be read";
     pub const USAGE: &str = "Usage lookup failed";
@@ -798,6 +799,12 @@ impl Daemon {
         name: &str,
         args: &Value,
     ) -> Result<Value> {
+        if matches!(
+            name,
+            "task_queue" | "task_release" | "task_retry" | "task_claim"
+        ) {
+            crate::account::require().await?;
+        }
         match name {
             "task_queue" => self.task_queue(run, caller, args).await,
             "task_list" => {
@@ -834,7 +841,7 @@ impl Daemon {
     pub(crate) async fn facts(&self) -> Result<router::Facts> {
         router::window_days()?;
         let available = self.usage.recent().await?;
-        router::Facts::read(&available, &self.sync.failures().await, now_ms())
+        router::Facts::read(&available, &self.store.failures(now_ms()).await?, now_ms())
     }
 
     /// `caller` is `lead` or an agent, which hears only what to avoid.
@@ -847,7 +854,7 @@ impl Daemon {
             ),
             false => (None, Vec::new()),
         };
-        let failures = self.sync.failures().await;
+        let failures = self.store.failures(now_ms()).await?;
         facts.guide(&failures, graded.as_deref(), &tallies, now_ms())
     }
 

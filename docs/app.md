@@ -169,7 +169,7 @@ How changes are measured:
 | Permissions | Session grants |
 | Personalization | [Saved notes and corrections](learning.md#what-you-prefer), and whether Heldout keeps [results of tasks](learning.md#results-of-tasks) |
 | Event log | Search, export or delete what Heldout recorded in this workspace. Deleting includes the results of its project's tasks |
-| Advanced | Accounts, preferences, failures and stopping Heldout |
+| Advanced | Status, preferences, failures, signing out and stopping Heldout |
 | Privacy, Terms | Open [Privacy](privacy.md) or Terms in your browser |
 
 ### Keep awake
@@ -202,7 +202,7 @@ Heldout keeps the computer awake while the Orchestrator replies or an agent's pr
 
 ## Advanced
 
-- **Open** runs Preferences, Status & accounts (with plan usage), Failure history, Sign in, Sign out or Command help in a terminal inside the window. **Back to chat** closes it.
+- **Open** runs Preferences, Status & accounts (with plan usage), Failure history, Sign out or Command help in a terminal inside the window. **Back to chat** closes it.
 - **Stop Fern and all agents**, in the same list, stops the daemon, the Orchestrator and every agent. They stay stopped until you choose **Try again**, send a message or open the app again.
 - With Antigravity as Orchestrator, **Open Agent View** opens Antigravity's own list of conversations and approvals.
 - **Desktop failures** lists up to 100 grouped problems with client, stage, code, time and count, never messages or paths.

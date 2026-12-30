@@ -82,7 +82,6 @@ h1 {
 .head { display: flex; align-items: center; gap: 12px; }
 .icon { flex: none; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .icon.bad { color: var(--danger); }
-.note { font-size: 14px; line-height: 1.5; }
 @media (prefers-reduced-motion: no-preference) {
   .card { animation: appear .24s cubic-bezier(.4, 0, .2, 1); }
   @keyframes appear { from { opacity: 0; transform: translateY(5px); } }
@@ -104,7 +103,6 @@ h1 {
 <section aria-labelledby="error-title">
 <div class="head"><svg class="icon bad" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7"/></svg><h1 id="error-title">Sign-in didn't finish</h1></div>
 <p class="lead">Go back to Fern and try again.</p>
-<p class="note">Settings, Advanced, Sign in.</p>
 </section>
 </div>
 </main>

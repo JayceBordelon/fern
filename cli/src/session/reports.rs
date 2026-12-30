@@ -99,6 +99,10 @@ impl Hub {
             return self.took(letter.through).await;
         }
         let Some(turn) = &self.turn else {
+            if signed_in().await.is_err() {
+                self.mail = Some(time::Instant::now() + AGAIN);
+                return;
+            }
             return self.open_with(letter, true).await;
         };
         let action = Action::Steer {

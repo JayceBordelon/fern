@@ -16,13 +16,13 @@ Heldout records how each task went and keeps the preferences you save. The Orche
 - Nothing you say becomes a note until you save it.
 - Notes, corrections and ratings stay on your computer. A note you tick goes to your model provider with that message.
 - Results of tasks stay on your computer too, each in its own project.
-- Nothing is pooled between users.
+- Nothing is pooled between users, and no failure report leaves your computer.
 
 ## When a task goes wrong
 
 Heldout records each failure: the kind of task, the model, what happened and who was at fault. The two rules below use these records.
 
-- **Stored:** on your computer, up to 1,000 records. They survive a restart and [never hold text](account.md#what-stays-on-your-computer). Each Heldout account has its own, and so does working signed out.
+- **Stored:** on your computer, up to 1,000 records. They survive a restart and [never hold text](account.md#what-stays-on-your-computer). They count for this computer, whoever signs in.
 - **Default:** on.
 - **See it:** **Settings > Advanced**, set **Open** to **Failure history**, counted by agent model and by Orchestrator model.
 - **Undo it:** name the model you want. A record stops counting after 14 days, or the days set in `FERN_FAILURE_WINDOW_DAYS` before the daemon starts.
@@ -91,7 +91,3 @@ These ship with Heldout. They don't change as you work, only when you update.
   - Independent reviews go to another model family and stay apart until all are collected.
   - Failures are recorded before a retry, and your decisions are left to you.
 - Each agent gets one of 19 [roles](multi-model.md#roles), whose short instructions open its brief.
-
-## Sharing failure reports
-
-Sharing is not available in this version. Heldout records failures on your computer only, and deletes any report an earlier version left waiting to be sent. `fern pref --share-failures off` still turns the old setting off, also offline.

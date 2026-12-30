@@ -219,6 +219,10 @@ impl Hub {
                 Some(_) => self.steer(at, message).await,
             };
             if let Err(fault) = handed {
+                if fault.code == "signed_out" {
+                    self.pause(Pause::SignedOut).await;
+                    return self.list();
+                }
                 self.waiting[at].paused = Some(Pause::Failed);
                 self.tell(json!({"type":"notice","message":fault.message}));
             }
@@ -244,6 +248,7 @@ impl Hub {
 
     /// Opens a turn with a message. The client and the windows get it once it is on disk.
     async fn start(&mut self, mut message: Waiting) -> Result<(), Fault> {
+        signed_in().await?;
         let wire = self.address(&mut message).await?;
         let row = self.enter(&message, "turn").await?;
         self.begin(row);
@@ -627,6 +632,42 @@ mod tests {
             codex.hub.app.store.close().await.unwrap();
         }
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn signed_out_no_turn_starts_and_what_waits_stays() {
+        let file = crate::config_dir().join("session.json");
+        let session = std::fs::read(&file).unwrap();
+        let mut codex = Codex::start().await;
+        codex.send("one").await;
+        assert_eq!(codex.gets().await, ["one opens"]);
+        codex.starts("t1").await;
+        codex.hub.open.insert(1, json!({}));
+        codex.send("two").await;
+        codex.send("three").await;
+        let (app, run) = (codex.hub.app.clone(), codex.hub.session.run.clone());
+        let row = message(&run, "w1", "lead", "question", "Which one?");
+        app.record(|_| Ok(vec![row])).await.unwrap();
+        std::fs::remove_file(&file).unwrap();
+        codex.ends().await;
+        assert!(codex.gets().await.is_empty());
+        assert_eq!(codex.hub.waiting.len(), 2);
+        assert_eq!(codex.hub.hold(), Some("signed_out"));
+        let approve = json!({"op":"handoff","request":1,"action":"approve","client":"claude"});
+        for body in [json!({"op":"resume"}), approve] {
+            let fault = codex.hub.call(body.clone()).await.err().unwrap();
+            assert_eq!(fault.code, "signed_out", "{body}");
+        }
+
+        std::fs::write(&file, session).unwrap();
+        assert!(codex.hub.call(json!({"op":"resume"})).await.is_ok());
+        assert_eq!(codex.gets().await, ["two opens"]);
+        codex.starts("t2").await;
+        assert_eq!(codex.gets().await, ["three joins"]);
+        codex.answers(true).await;
+        codex.waits(Duration::from_secs(5)).await;
+        assert_eq!(codex.gets().await, ["letter joins"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_reply_ends_the_mark_of_the_questions_it_is_for() {
         // Q1 and Q2 went to the Orchestrator, and Q3 to another agent. Q4 is the copy of Q3.
