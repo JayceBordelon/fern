@@ -5,6 +5,9 @@ import { Message } from "../src/state/conversation"
 import { fault } from "./page"
 import { show } from "./show"
 
+// The window loads the screens on demand. The first test that opens one would wait for all of their code.
+await import("../src/screens/Stage")
+
 test("While a long answer streams into 200 messages, only its own components render", async () => {
   // The old messages are short, because drawing them is most of the work here and none may render again.
   const { daemon, session, wait, entries, all } = await show("first", { before(daemon) {
