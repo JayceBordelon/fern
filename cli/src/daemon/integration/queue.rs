@@ -2572,12 +2572,16 @@ isolated_test!(signed_out_starts_nothing_but_lets_work_finish, async {
         ("task_queue", json!({"tasks":[task("three")]})),
         ("task_release", json!({"task":"t2"})),
         ("task_retry", json!({"task":"t1"})),
+        ("task_claim", json!({"task":"t2"})),
     ] {
         let error = lead(&app, "r", tool, args).await.unwrap_err();
         assert_eq!(error.to_string(), crate::account::NEEDED, "{tool}");
     }
     go("w1");
     until(&app, "r", "t1", "state", "done").await;
+    let follow_up = json!({"worker":"w1","message":"Go on."});
+    let error = lead(&app, "r", "worker_send", follow_up).await.unwrap_err();
+    assert_eq!(error.to_string(), crate::account::NEEDED);
 
     // What was queued before the sign-out waits too, and goes on after the next sign-in.
     until(&app, "r", "t2", "reason", "Not signed in").await;

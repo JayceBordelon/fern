@@ -57,6 +57,7 @@ pub(crate) enum Pause {
     Failed,
     /// The turn ended without a result, for example because the daemon did.
     Ended,
+    SignedOut,
 }
 
 impl Pause {
@@ -65,6 +66,7 @@ impl Pause {
             Self::Stopped => "stopped",
             Self::Failed => "failed",
             Self::Ended => "ended",
+            Self::SignedOut => "signed_out",
         }
     }
 }

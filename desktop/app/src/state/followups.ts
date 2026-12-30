@@ -7,6 +7,7 @@ const pauses: Record<string, string> = {
   stopped: "Paused after you stopped the response",
   failed: "Paused after an error",
   ended: "Paused because the last turn did not finish",
+  signed_out: "Paused because nobody is signed in",
 }
 // Claude takes a follow-up only between steps, which a long command can delay for minutes.
 const moving: Record<string, string> = { sending: "Sending…", steering: "Goes in after the current step" }

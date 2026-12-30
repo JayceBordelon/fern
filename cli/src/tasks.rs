@@ -799,7 +799,10 @@ impl Daemon {
         name: &str,
         args: &Value,
     ) -> Result<Value> {
-        if matches!(name, "task_queue" | "task_release" | "task_retry") {
+        if matches!(
+            name,
+            "task_queue" | "task_release" | "task_retry" | "task_claim"
+        ) {
             crate::account::require().await?;
         }
         match name {

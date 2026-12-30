@@ -182,6 +182,8 @@ pub(crate) struct Waking {
     run: String,
     id: String,
     was: &'static str,
+    /// Its last turn has only just ended, so this one belongs to work that already runs.
+    goes_on: bool,
     stop: CancellationToken,
     done: CancellationToken,
 }
@@ -881,6 +883,7 @@ impl Daemon {
             run: run.into(),
             id: id.into(),
             was,
+            goes_on: false,
             stop,
             done,
         })
@@ -1142,7 +1145,7 @@ impl Daemon {
         // Only a worktree of its own has a branch somebody still has to merge.
         let own = std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id);
         task.extra.branch = w.branch.clone().filter(|_| own);
-        let launch = self.launch_prepared(&w, prepared).await?;
+        let launch = self.launch_prepared(&w, prepared, false).await?;
         self.store.count_start(w.run.clone()).await?;
         let (role, base) = (w.role.clone(), w.base.clone());
         self.activate(w, launch, kind, &[], vec![task.clone()])
@@ -1228,11 +1231,17 @@ impl Daemon {
         }
     }
 
+    /// Starts the client of an agent. Every one starts here, so nothing gets past the sign-in. Work
+    /// that already runs `goes_on` without one.
     async fn launch_prepared(
         self: &Arc<Self>,
         w: &Worker,
         mut prepared: harness::Prepared,
+        goes_on: bool,
     ) -> Result<Launch> {
+        if !goes_on {
+            crate::account::require().await?;
+        }
         // Routing, failure capture and earlier broadcasts can take time after
         // preflight. Recheck this particular volume at every spawn boundary.
         disk::guard(&w.cwd).await?;
@@ -1514,7 +1523,8 @@ impl Daemon {
                         let _ = app.workers.with(&run, &id, |w| w.stored(&note));
                         reply.clear();
                         match app.waking(&run, &id) {
-                            Ok(waking) => {
+                            Ok(mut waking) => {
+                                waking.goes_on = true;
                                 drop(guard);
                                 let resumed = app.next_turn(&waking, None, None).await;
                                 guard = app.workers.changes.lock().await;
@@ -1946,7 +1956,8 @@ impl Daemon {
             task.extra.reported = true;
         }
         tasks.extend(self.reopened(run, id).await?);
-        let launch = self.launch_prepared(&w, prepared).await?;
+        let launch = self.launch_prepared(&w, prepared, waking.goes_on);
+        let launch = launch.await?;
         self.activate(w, launch, "worker.followed_up", &batch, tasks)
             .await?;
         self.workers.with(run, id, |w| {
