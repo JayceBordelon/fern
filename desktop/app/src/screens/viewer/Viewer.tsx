@@ -87,6 +87,6 @@ export function Viewer({ beside, inert, asked }: ViewerProps) {
 
 // A link in a file leads from where the file is.
 function Linked({ shown: { item }, children }: { shown: Shown; children: ReactNode }) {
-  const { follow } = useApp(), { path = "", agent } = item
-  return <LinkContext value={(href) => follow(href, agent ? { path, agent } : { path })}>{children}</LinkContext>
+  const { follow } = useApp(), { path = "", rooted = false, agent } = item
+  return <LinkContext value={(href) => follow(href, { path, rooted, ...(agent ? { agent } : {}) })}>{children}</LinkContext>
 }

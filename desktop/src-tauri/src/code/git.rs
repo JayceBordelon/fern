@@ -1,4 +1,4 @@
-// Git paths are literal, relative to the watched directory, even in a subdirectory.
+// Git paths are literal and start at the root of the repository, also where a chat started below it.
 use super::{MAX_FILES, Result, Side};
 use rustix::fs::{Mode, OFlags, openat};
 use serde::Deserialize;
@@ -20,9 +20,10 @@ pub(super) const LIMIT: usize = 2 * 1024 * 1024;
 const LARGE: &str = "Too large to preview.";
 const BINARY: &str = "Binary file.";
 const UNAVAILABLE: &str = "Cannot read this checkout.";
+const NO_BASE: &str = "No Git base for this checkout.";
 const REMOVED: &str = "Worktree and branch removed.";
 const PRIVATE: &str = "Private file.";
-const INVALID: &str = "Choose a changed file in this checkout.";
+pub(super) const INVALID: &str = "Choose a changed file in this checkout.";
 const SPECIAL: &str = "Only regular files can be previewed.";
 
 #[derive(Default)]
@@ -39,11 +40,67 @@ struct Kept {
 }
 
 pub(super) struct Checkout {
-    pub path: PathBuf,
-    base: String,
+    /// Where the chat or the agent started.
+    path: PathBuf,
+    pub root: PathBuf,
+    /// Leads from the root to `path`, as in `apps/web/`. Empty if they are the same.
+    pub start: String,
+    /// The folder of the main checkout, or `path` without Git. It names the project.
+    pub project: PathBuf,
+    base: Result<String>,
     kept: Option<Kept>,
-    // Files that Git did not track before the first message, and when each was modified.
+    // Files in `path` that Git did not track before the first message, and when each was modified.
     untracked: Untracked,
+    // Those elsewhere in the repository, by their path from the root. None if they are unknown.
+    outside: Option<Untracked>,
+}
+
+/// The root of the checkout that holds a folder, and the Git folder that all its worktrees share.
+async fn repository(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let find = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ];
+    let found = String::from_utf8(git(dir, &find).await.ok()?).ok()?;
+    let (root, common) = found.strip_suffix('\n')?.split_once('\n')?;
+    let root = tokio::fs::canonicalize(root).await.ok()?;
+    Some((root, common.into()))
+}
+
+/// The root above a folder, and what leads from there to the folder. Without Git it is its own root.
+pub(super) async fn top(dir: &Path) -> (PathBuf, String) {
+    let found = repository(dir).await;
+    found
+        .and_then(|(root, _)| Some((below(&root, dir)?, root)))
+        .map_or_else(
+            || (dir.into(), String::new()),
+            |(start, root)| (root, start),
+        )
+}
+
+fn below(root: &Path, dir: &Path) -> Option<String> {
+    let start = dir.strip_prefix(root).ok()?.to_str()?;
+    Some(if start.is_empty() {
+        String::new()
+    } else {
+        format!("{start}/")
+    })
+}
+
+async fn main_checkout(common: &Path) -> PathBuf {
+    if common.file_name().is_some_and(|name| name == ".git")
+        && let Some(folder) = common.parent()
+    {
+        return folder.into();
+    }
+    // The Git folder of a submodule knows where the files are. A bare repository has none.
+    match git(common, &["rev-parse", "--show-toplevel"]).await {
+        Ok(root) => String::from_utf8_lossy(&root).trim_end().into(),
+        Err(_) if common.extension().is_some_and(|end| end == "git") => common.with_extension(""),
+        Err(_) => common.into(),
+    }
 }
 
 // The enclosing command has one deadline for all its Git processes. Dropping
@@ -197,31 +254,104 @@ fn text(bytes: Vec<u8>) -> Result<String> {
 
 impl Checkout {
     async fn read(&self, path: &str, limit: usize) -> Result<Option<Vec<u8>>> {
-        let (root, path) = (self.path.clone(), path.to_owned());
+        let (root, path) = self.locate(path);
+        let (root, path) = (root.to_owned(), path.to_owned());
         tokio::task::spawn_blocking(move || read_file(&root, &path, limit))
             .await
             .map_err(|_| UNAVAILABLE)?
     }
 
     /// `place` is what the daemon says about one checkout.
-    pub fn new(place: &Value) -> Result<Self> {
+    pub async fn open(author: &str, place: &Value) -> Result<Self> {
         let field = |name: &str| place[name].as_str();
-        let base = field("base").unwrap_or_default();
-        if !matches!(base.len(), 40 | 64) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("No Git base for this checkout.");
+        let path = PathBuf::from(field("path").ok_or(UNAVAILABLE)?);
+        let kept = field("repo")
+            .zip(field("branch"))
+            .map(|(repo, branch)| Kept {
+                repo: repo.into(),
+                branch: format!("refs/heads/{branch}"),
+            });
+        let found = match kept {
+            Some(_) => None,
+            None => repository(&path).await,
+        };
+        let found = found.and_then(|(root, common)| Some((below(&root, &path)?, root, common)));
+        // An agent's own folder is a root. Without a usable .git there, Git answers for a repository
+        // further up.
+        let found = found.filter(|(start, ..)| author == "lead" || start.is_empty());
+
+        let mut common = kept.as_ref().map(|kept| kept.repo.clone());
+        common = common.or_else(|| found.as_ref().map(|(.., common)| common.clone()));
+        let mut folder = path.clone();
+        if common.is_none()
+            && let Some(source) = field("source")
+        {
+            folder = tokio::fs::canonicalize(source)
+                .await
+                .unwrap_or_else(|_| source.into());
+            common = repository(&folder).await.map(|(_, common)| common);
         }
+        let project = match common {
+            Some(common) => main_checkout(&common).await,
+            None => folder,
+        };
+
+        let base = field("base").unwrap_or_default();
+        let known = matches!(base.len(), 40 | 64) && base.bytes().all(|b| b.is_ascii_hexdigit());
+        let base = match (known, found.is_some() || kept.is_some()) {
+            (false, _) => Err(NO_BASE),
+            (true, false) => Err(UNAVAILABLE),
+            (true, true) => Ok(base.into()),
+        };
+        let (start, root, _) =
+            found.unwrap_or_else(|| (String::new(), path.clone(), PathBuf::new()));
         Ok(Self {
-            path: field("path").ok_or(UNAVAILABLE)?.into(),
-            base: base.into(),
-            kept: field("repo")
-                .zip(field("branch"))
-                .map(|(repo, branch)| Kept {
-                    repo: repo.into(),
-                    branch: format!("refs/heads/{branch}"),
-                }),
+            path,
+            root,
+            start,
+            project,
+            base,
+            kept,
             // Only the session's own folder can hold files from before its first message.
             untracked: Untracked::deserialize(&place["untracked"]).unwrap_or_default(),
+            outside: Deserialize::deserialize(&place["outside"]).unwrap_or_default(),
         })
+    }
+
+    /// The path from the root of what somebody named. A name from the list starts there already, and
+    /// any other one where the chat or the agent did.
+    pub fn name(&self, asked: &str, rooted: bool) -> Option<String> {
+        let path = match Path::new(asked).strip_prefix(&self.root) {
+            Ok(path) => path.to_str()?.to_owned(),
+            Err(_) if rooted => asked.to_owned(),
+            Err(_) => format!("{}{asked}", self.start),
+        };
+        (!asked.is_empty() && safe(&path)).then_some(path)
+    }
+
+    /// The folder through which a file is read, and its path there. What is above the start of the
+    /// chat counts only for a file elsewhere.
+    pub fn locate<'a>(&self, path: &'a str) -> (&Path, &'a str) {
+        match path.strip_prefix(&self.start) {
+            Some(inner) => (&self.path, inner),
+            None => (&self.root, path),
+        }
+    }
+
+    /// Whether this is a file of the user from before the first message.
+    fn earlier(&self, path: &str, kind: char) -> bool {
+        let known = match (path.strip_prefix(&self.start), &self.outside) {
+            (Some(inner), _) => self.untracked.get(inner),
+            (None, Some(outside)) => outside.get(path),
+            // It can be one, and nobody can tell any more.
+            (None, None) => return matches!(kind, 'A' | '?'),
+        };
+        // Adding or committing a file does not change it.
+        known.is_some_and(|at| *at == modified(&self.root.join(path)))
+    }
+
+    pub async fn changed(&self, path: &str) -> Result<bool> {
+        Ok(self.changes(path).await?.files.contains_key(path))
     }
 
     pub fn removed(&self) -> bool {
@@ -229,17 +359,16 @@ impl Checkout {
     }
 
     fn directory(&self) -> &Path {
-        self.kept.as_ref().map_or(&self.path, |kept| &kept.repo)
+        self.kept.as_ref().map_or(&self.root, |kept| &kept.repo)
     }
 
     async fn blob(&self, revision: &str, path: &str) -> Result<Vec<u8>> {
-        // A repository has no current folder to start from.
-        let start = if self.removed() { "" } else { "./" };
-        let name = format!("{revision}:{start}{path}");
+        let name = format!("{revision}:{path}");
         git(self.directory(), &["cat-file", "blob", &name]).await
     }
 
     pub async fn changes(&self, scope: &str) -> Result<Changes> {
+        let base = self.base.as_ref().map_err(|reason| *reason)?;
         if let Some(Kept { repo, branch }) = &self.kept {
             let find = ["rev-parse", "--verify", "--quiet", branch];
             git(repo, &find).await.map_err(|_| REMOVED)?;
@@ -250,11 +379,10 @@ impl Checkout {
             "diff",
             "--no-ext-diff",
             "--no-textconv",
-            "--relative",
             "--no-renames",
             "--name-status",
             "-z",
-            &self.base,
+            base,
         ];
         diff.extend(self.kept.as_ref().map(|kept| kept.branch.as_str()));
         diff.extend(["--", scope]);
@@ -292,9 +420,7 @@ impl Checkout {
                 if !safe(path.strip_suffix('/').unwrap_or(&path)) {
                     continue;
                 }
-                // Adding or committing a file does not change it.
-                let earlier = self.untracked.get(&path);
-                if earlier.is_some_and(|at| *at == modified(&self.path.join(&path))) {
+                if self.earlier(&path, kind) {
                     continue;
                 }
                 if changes.files.len() < MAX_FILES {
@@ -310,16 +436,15 @@ impl Checkout {
         Ok(changes)
     }
 
-    pub async fn preview(&self, name: &str, side: Side) -> Result<String> {
-        if name.ends_with('/') {
+    /// `path` starts at the root.
+    pub async fn preview(&self, path: &str, side: Side) -> Result<String> {
+        let base = self.base.as_ref().map_err(|reason| *reason)?;
+        if path.ends_with('/') {
             return Err("Untracked folder. Open it in your project to see its files.");
         }
-        let path = Path::new(name)
-            .strip_prefix(&self.path)
-            .unwrap_or(Path::new(name))
-            .to_str()
-            .filter(|s| safe(s))
-            .ok_or(INVALID)?;
+        if !safe(path) {
+            return Err(INVALID);
+        }
         let kind = *self
             .changes(path)
             .await?
@@ -340,7 +465,7 @@ impl Checkout {
         let old = if matches!(kind, 'A' | '?') {
             None
         } else {
-            Some(text(self.blob(&self.base, path).await?)?)
+            Some(text(self.blob(base, path).await?)?)
         };
         if matches!(side, Side::Base) {
             return old.ok_or("New file.");
@@ -358,7 +483,7 @@ impl Checkout {
         if kind == '?' {
             args.extend(["--no-index", "--", "/dev/null", &relative]);
         } else {
-            args.push(&self.base);
+            args.push(base);
             args.extend(self.kept.as_ref().map(|kept| kept.branch.as_str()));
             args.extend(["--", path]);
         }

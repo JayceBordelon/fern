@@ -4,6 +4,7 @@ import type { Printout } from "@app/state/screens"
 import { Store } from "@app/state/store"
 import type { Session } from "../session"
 import type { Trouble } from "./clients"
+import { projects } from "./documents"
 import { never, refuse, type Options } from "./made"
 
 export interface Scene {
@@ -137,7 +138,7 @@ export const places: readonly { screen: string; label: string; scenes: readonly 
     change("failed", "It cannot start", { switches: { reason: "Its limit is used up until 18:00." }, waiting: { hold: "busy", items: [step] }, busy: false }, ...now),
   ] },
   { screen: "viewer", label: "Files", scenes: [
-    file("", "Changes of the agents"), file("live", "A change arrives", { path: changed, agent: "w2", view: "diff" }, { live: true }), file("no-changes", "No changes yet", undefined, { empty: true }),
+    file("", "Changes of the agents"), file("projects", "Changes in several projects", undefined, { answers: { code_files: () => projects } }), file("live", "A change arrives", { path: changed, agent: "w2", view: "diff" }, { live: true }), file("no-changes", "No changes yet", undefined, { empty: true }),
     file("code", "Code", { path: changed, agent: "w2" }), file("lines", "Marked lines", { path: changed, agent: "w2", line: 31, endLine: 38 }), file("long", "4,000 lines", { path: "src/queue/events.ts", line: 2600 }),
     file("wide", "In the whole window", { path: changed, agent: "w2" }, {}, ["Use the whole window"]),
     file("markdown", "Markdown", { path: "docs/queue.md" }), file("html", "HTML", { path: "coverage/index.html" }), file("svg", "SVG", { path: "docs/queue.svg" }), file("image", "Image", { path: "bench/latency.png" }),

@@ -285,6 +285,8 @@ export interface ViewRequest {
   run?: string
   agent?: string
   path?: string
+  // The path starts at the root of the repository, and not where the chat or the agent did.
+  rooted?: boolean
   view?: "file" | "diff" | "render"
   title?: string
   line?: number
@@ -511,6 +513,8 @@ export interface Awake {
 }
 
 export interface ChangedFiles {
+  // The folder of the repository, with as much of its path as tells it from the others. Its authors follow each other.
+  project: string
   author: string
   files: Record<string, string>
   notice?: string | null
@@ -521,7 +525,10 @@ export interface ChangedFiles {
 export interface Document {
   kind: string
   title?: string
+  // From the root of the repository.
   path?: string
+  // Leads from there to the folder where the chat or the agent started, as in "web/".
+  start?: string
   agent?: string
   reveal?: boolean
   text?: string

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest"
 import type { Document, ViewRequest } from "@app/bridge/data"
+import { projects } from "../src/preview/screens/documents"
 import { outside, type Options } from "../src/preview/screens/made"
 import { enter } from "./screen"
 
@@ -41,6 +42,33 @@ test("Changes say in words what came and what went, and the open file how much o
   expect([title(), lines().length, lines()[1]]).toEqual(["0042_jobs.sql", 10, "+added:   id bigserial PRIMARY KEY,"])
   await tap("DDeletedsrc/queue/redis.ts")
   expect([title(), lines()[0], texts(".counts")]).toEqual(["redis.ts", '−removed: import { createClient } from "redis"', ["−5"]])
+})
+
+// What a screen reader calls them.
+const names = (nodes: Iterable<Element>) => [...nodes].map((node) => node.getAttribute("aria-label"))
+
+test("Files stand under their author, and authors under the project that they changed", async () => {
+  const { all, tap, title } = await inside(undefined, { answers: { code_files: () => projects } })
+  const groups = all(".changed > section"), authors = groups.map((group) => names(group.querySelectorAll("li > section")))
+  expect(names(groups)).toEqual(["shop/api", "billing/api", expect.stringContaining("dashboards-")])
+  expect(authors).toEqual([["Orchestrator", "w1", "w2"], ["w3", "w4"], ["w5"]])
+  expect(all(".changed section").every((node) => node.querySelector(":scope > ul[role=list]"))).toBe(true)
+  expect(groups.map((group) => group.querySelector(".changed-top")?.textContent)).toEqual(["shop/api 4 files", "billing/api 1 file", expect.stringMatching(/ 1 file$/)])
+  expect(all(".changed section").at(-3)?.textContent).toBe("w4 Worktree and branch removed.")
+  expect(title()).toBe("README.md")
+  await tap("MChangedsrc/queue/retry.ts")
+  expect([title(), all(".changed-file[aria-current]").length]).toEqual(["retry.ts", 1])
+})
+
+test("A link in a file at the root of the repository counts from there", async () => {
+  const asked: ViewRequest[] = [], load = ({ request }: { request: ViewRequest }): Document => {
+    asked.push(request)
+    return { kind: "markdown", text: "[next](b.md) and [far](/tmp/c.md)", path: request.path ?? "", start: "web/", agent: "lead" }
+  }
+  const { tap } = await inside({ path: "a.md", rooted: true }, { answers: { view_load: load } })
+  await tap("next")
+  await tap("far")
+  expect(asked.map(({ path, rooted }) => [path, !!rooted])).toEqual([["a.md", true], ["b.md", true], ["/tmp/c.md", false]])
 })
 
 test("Lines are marked with a click, with Shift up to another one, and by their numbers", async () => {

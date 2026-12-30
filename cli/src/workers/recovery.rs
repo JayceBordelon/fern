@@ -8,7 +8,7 @@ impl Worker {
     pub(super) fn resume_info(&self) -> Value {
         json!({"id":self.id,"title":self.title,"task":self.task,"role":self.role,
             "task_id":self.task_id,"creator":self.creator,
-            "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
+            "cwd":self.cwd,"source":self.source,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
             "process":self.pid.and_then(crate::process::identity),
             "attempt":self.attempt,"owner":self.owner,"route":self.route,"session":self.output.session,
             "delivered_seq":self.delivered_seq,"unanswered":self.unanswered,"briefed":self.briefed})
@@ -25,6 +25,7 @@ impl Worker {
             creator: owned("creator").unwrap_or_default(),
             role: owned("role").unwrap_or_default(),
             cwd: owned("cwd").context("Missing worker directory")?,
+            source: owned("source"),
             workspace: owned("workspace"),
             branch: owned("branch"),
             base: owned("base"),

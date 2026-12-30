@@ -171,7 +171,8 @@ The viewer on the right shows files and diffs, read only. In a narrow window it 
 - The Orchestrator opens important files itself, one at a time: a critical change, a finished page or something you must judge. Ask it to open anything else.
 - It never replaces what you're reading. While you read a file, or type where the viewer would cover your message, it only offers the next one with **Show**.
 - Switch with **Diff** and **File**, or **Render** and **Source**. Back and forward return to earlier views.
-- Select the name of an agent in the chat and choose **View changes** to see what it changed, grouped by author.
+- Select the name of an agent in the chat and choose **View changes** to see what it changed. **Files and changes** in Search has the changes of everybody.
+- The changed files stand under their project and the author who changed them. A project is a Git repository, named by the folder of its main checkout. Two folders with the same name also show enough of the path above them. Paths start at the root of the repository, also if the chat started in a subfolder.
 - Expand an edit in chat for the file's current diff.
 
 Limits:
@@ -185,8 +186,10 @@ How changes are measured:
 
 - An agent with its own worktree is compared with its starting commit, including new commits and untracked files. Once its folder is removed, Heldout compares its branch.
 - Edits in a shared folder show under the Orchestrator.
-- The Orchestrator's changes start at your first message, so your own earlier edits and untracked files stay out.
-- Heldout keeps your uncommitted edits from that moment in `refs/heldout/<run>` until `/restart`. If Git needs more than a second to record the starting point, your own changes can show too.
+- The Orchestrator's changes start at your first message, so your own earlier edits and untracked files stay out, in the whole repository.
+- Heldout does not always know which untracked files outside the folder of the chat are yours: the chat began before Heldout looked there, there are more than 4,000, or Git needed more than a second. New files outside that folder then stay out of the list, also those of the Orchestrator.
+- An open list follows changes in the folder of the chat and in the folders of agents. For a change elsewhere in the repository, open the list again.
+- Heldout keeps your uncommitted edits from that moment in `refs/heldout/<run>` until `/restart`. If Git needs more than a second to record the starting point, your own changes in the folder of the chat and your edits to tracked files can show too.
 
 ## Settings
 

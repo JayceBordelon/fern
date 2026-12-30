@@ -7,16 +7,20 @@ mod preview;
 mod tests;
 pub mod viewer;
 
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use git::Checkout;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tauri::State;
 use tokio::{sync::Mutex, time::timeout};
 
 type Result<T> = std::result::Result<T, &'static str>;
-type Tree = Result<Arc<Checkout>>;
 const MAX_FILES: usize = 4000;
 const TIMEOUT: &str = "Git took too long.";
 
@@ -39,19 +43,17 @@ impl Code {
         *self.session.lock().await = Some(run.into());
     }
 
-    async fn trees(&self, run: &str, author: Option<&str>) -> Result<BTreeMap<String, Tree>> {
+    /// What the daemon says about the checkouts of a run.
+    async fn places(&self, run: &str) -> Result<Value> {
         if self.session.lock().await.as_deref() != Some(run) {
             return Err(CLOSED);
         }
-        let mut trees = BTreeMap::new();
-        let reply = registered(run).await?;
-        for (id, value) in reply.as_object().ok_or(CLOSED)? {
-            if author.is_some_and(|wanted| id != wanted) {
-                continue;
-            }
-            trees.insert(id.clone(), Checkout::new(value).map(Arc::new));
-        }
-        Ok(trees)
+        registered(run).await
+    }
+
+    async fn tree(&self, run: &str, author: &str) -> Result<Checkout> {
+        let places = self.places(run).await?;
+        Checkout::open(author, places.get(author).ok_or(CLOSED)?).await
     }
 }
 
@@ -61,19 +63,58 @@ async fn registered(run: &str) -> Result<Value> {
         .map_err(|_| "Cannot reach Heldout.")
 }
 
-/// An author, whether their worktree is gone, and what they changed.
-type Listed = (String, bool, Result<git::Changes>);
-
-async fn list((author, tree): (String, Tree)) -> Listed {
-    match tree {
-        Ok(tree) => (author, tree.removed(), tree.changes(".").await),
-        Err(reason) => (author, false, Err(reason)),
-    }
+/// What one author changed, if it can be told, and the folder that names the project.
+struct Listed {
+    author: String,
+    project: PathBuf,
+    removed: bool,
+    changes: Result<git::Changes>,
 }
 
-fn group((author, removed, changes): Listed, left: &mut usize) -> Value {
-    let mut row = json!({"author":author,"removed":removed});
-    match changes {
+async fn list(author: &str, place: &Value) -> Result<Listed> {
+    let tree = Checkout::open(author, place).await?;
+    Ok(Listed {
+        author: author.into(),
+        removed: tree.removed(),
+        changes: tree.changes(".").await,
+        project: tree.project,
+    })
+}
+
+/// The authors who have something to show, with those of one project in a row.
+fn projects(mut listed: Vec<Listed>) -> Vec<Value> {
+    listed.retain(|author| !matches!(&author.changes, Ok(changes) if changes.files.is_empty()));
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for Listed { project, .. } in &listed {
+        if !folders.contains(project) {
+            folders.push(project.clone());
+        }
+    }
+    // The sort is stable, so the authors keep their order.
+    listed.sort_by_key(|author| folders.iter().position(|folder| *folder == author.project));
+    let mut left = MAX_FILES;
+    let rows = listed.into_iter().map(|author| {
+        let name = label(&author.project, &folders);
+        group(author, &name, &mut left)
+    });
+    rows.collect()
+}
+
+/// The name of a folder, with as much of its path as tells it from the others.
+fn label(folder: &Path, all: &[PathBuf]) -> String {
+    let parts: Vec<_> = folder.components().collect();
+    let ends = (1..=parts.len()).map(|n| parts[parts.len() - n..].iter().collect::<PathBuf>());
+    let mut alone = ends.filter(|end| {
+        !all.iter()
+            .any(|other| other != folder && other.ends_with(end))
+    });
+    let name = alone.next().unwrap_or_else(|| folder.into());
+    name.display().to_string()
+}
+
+fn group(listed: Listed, project: &str, left: &mut usize) -> Value {
+    let mut row = json!({"project":project,"author":listed.author,"removed":listed.removed});
+    match listed.changes {
         Ok(changes) => {
             let shown = changes.files.len().min(*left);
             *left -= shown;
@@ -96,14 +137,12 @@ pub async fn code_files(
     author: Option<String>,
 ) -> Result<Vec<Value>> {
     timeout(Duration::from_secs(6), async {
-        let trees = code.trees(&run, author.as_deref()).await?;
-        let mut groups = stream::iter(trees.into_iter().map(list).collect::<Vec<_>>()).buffered(4);
-        let mut result = Vec::new();
-        let mut left = MAX_FILES;
-        while let Some(entry) = groups.next().await {
-            result.push(group(entry, &mut left));
-        }
-        Ok(result)
+        let places = code.places(&run).await?;
+        let wanted = places.as_object().ok_or(CLOSED)?.iter();
+        let wanted = wanted.filter(|(id, _)| author.as_ref().is_none_or(|author| author == *id));
+        let lists: Vec<_> = wanted.map(|(id, place)| list(id, place)).collect();
+        let listed = stream::iter(lists).buffered(4).try_collect().await?;
+        Ok(projects(listed))
     })
     .await
     .map_err(|_| TIMEOUT)?
@@ -118,11 +157,8 @@ pub async fn code_preview(
     side: Side,
 ) -> Result<String> {
     timeout(Duration::from_secs(4), async {
-        let tree = code
-            .trees(&run, Some(&author))
-            .await?
-            .remove(&author)
-            .ok_or(CLOSED)??;
+        let tree = code.tree(&run, &author).await?;
+        let path = tree.name(&path, false).ok_or(git::INVALID)?;
         tree.preview(&path, side).await
     })
     .await

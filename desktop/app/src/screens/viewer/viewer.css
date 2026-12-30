@@ -8,7 +8,9 @@
 
 /* The changed files, printed like the agents. A long list scrolls and leaves the room to the file. */
 .changed { --line: var(--control-s); max-height: min(30vh, 220px); overflow-y: auto; overscroll-behavior: contain }
-.changed > section + section { margin-top: var(--space-xs) }
+.changed > section + section { margin-top: var(--space-s) }
+.changed-top { display: flex; align-items: center; gap: 1ch; min-height: var(--line) }
+.changed-top > .quiet { flex: none }
 .changed-file { display: flex; align-items: center; gap: 1ch; width: 100%; min-height: var(--line); padding: 0 var(--space-xs); border-radius: var(--round) }
 .changed-file:hover { background: var(--hover) }
 .changed-file:active { background: var(--pressed) }

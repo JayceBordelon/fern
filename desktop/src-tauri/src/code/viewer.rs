@@ -1,6 +1,6 @@
 // Viewer content is returned only to the requesting window. No snapshots on disk.
 use super::preview::{Kind, Unpacked};
-use super::{Code, Side, TIMEOUT, git, preview, registered};
+use super::{Checkout, Code, Side, TIMEOUT, git, preview, registered};
 use crate::chat::{Chat, reference};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -27,6 +27,9 @@ pub struct Request {
     run: String,
     agent: Option<String>,
     path: String,
+    /// The path starts at the root of the repository, as in the list of changes.
+    #[serde(default)]
+    rooted: bool,
     view: Option<String>,
 }
 
@@ -34,6 +37,10 @@ struct File {
     root: PathBuf,
     path: String,
     agent: String,
+    /// Leads from the root of the repository to `root`.
+    above: String,
+    /// Leads from there to the folder where the chat or the agent started.
+    start: String,
 }
 
 fn extension(path: &str) -> String {
@@ -55,6 +62,8 @@ impl File {
             root: root.into(),
             path: relative.into(),
             agent: agent.into(),
+            above: String::new(),
+            start: String::new(),
         })
     }
 
@@ -68,7 +77,8 @@ impl File {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("Workspace");
-        let mut result = json!({"title":title,"path":self.path,"agent":self.agent});
+        let path = format!("{}{}", self.above, self.path);
+        let mut result = json!({"title":title,"path":path,"start":self.start,"agent":self.agent});
         if git::private(&self.path) {
             return Err(PRIVATE.into());
         }
@@ -189,13 +199,35 @@ impl File {
 impl Request {
     // A relative path has exactly one root. An absolute link may identify a
     // registered worker, but never a different worker than the one requested.
-    async fn resolve(&self, chat: &Chat) -> Result<File> {
+    async fn resolve(&self, chat: &Chat, code: &Code) -> Result<File> {
         let workspace = chat.workspace(&self.run).await?;
-        let path = self.path.clone();
+        let mut path = self.path.clone();
         if path.is_empty() || path.len() > 8192 || path.contains('\0') || path.starts_with("//") {
             return Err(MISSING.into());
         }
         let agent = self.agent.as_deref().unwrap_or("lead");
+        let (top, start) = match &workspace {
+            Some(folder) if agent == "lead" => git::top(folder).await,
+            _ => Default::default(),
+        };
+        // Everything where the chat started can be viewed, and elsewhere in the repository what changed.
+        if agent == "lead" && self.rooted {
+            let found = tokio::task::spawn_blocking(move || File::resolve(&top, "lead", &path));
+            let mut file = found.await.map_err(|_| MISSING)?.ok_or(MISSING)?;
+            match file.path.strip_prefix(&start) {
+                Some(inner) => path = inner.into(),
+                None => {
+                    let tree = code.tree(&self.run, agent).await?;
+                    let changed = tree.changed(&file.path);
+                    let changed = tokio::time::timeout(Duration::from_secs(4), changed).await;
+                    if !changed.map_err(|_| TIMEOUT)?? {
+                        return Err(MISSING.into());
+                    }
+                    file.start = start;
+                    return Ok(file);
+                }
+            }
+        }
         let absolute = Path::new(&path).is_absolute();
         let mut roots = Vec::new();
         if agent == "lead"
@@ -228,12 +260,40 @@ impl Request {
             let gone = roots.iter().any(|(id, root)| {
                 id != "lead" && root.join(&path).starts_with(root) && !root.exists()
             });
-            file.ok_or(if gone { REMOVED } else { MISSING })
+            let mut file = file.ok_or(if gone { REMOVED } else { MISSING })?;
+            if file.agent == "lead" {
+                (file.above, file.start) = (start.clone(), start);
+            }
+            Ok::<_, &str>(file)
         })
         .await
         .map_err(|_| MISSING)?
         .map_err(Into::into)
     }
+}
+
+async fn diff(tree: &Checkout, author: &str, asked: &str, rooted: bool) -> Result<Value> {
+    let name = tree
+        .name(asked, rooted)
+        .filter(|name| !git::private(tree.locate(name).1))
+        .ok_or(MISSING)?;
+    let mut shown = json!({"path":name,"start":tree.start,"agent":author});
+    let patch = tokio::time::timeout(Duration::from_secs(4), tree.preview(&name, Side::Diff));
+    match patch.await.unwrap_or(Err(TIMEOUT)) {
+        Ok(text) => {
+            let (root, inner) = tree.locate(&name);
+            let file = File::resolve(root, author, inner);
+            shown["kind"] = "diff".into();
+            shown["title"] = name.rsplit('/').next().into();
+            shown["text"] = text.into();
+            shown["reveal"] = file.is_some_and(|file| file.target().is_file()).into();
+        }
+        Err(reason) => {
+            shown["kind"] = "notice".into();
+            shown["notice"] = reason.into();
+        }
+    }
+    Ok(shown)
 }
 
 #[tauri::command]
@@ -247,27 +307,10 @@ pub async fn view_load(
         // Deleted files have no destination on disk. Git verifies their names
         // against the registered checkout and reads the old blob by its base.
         let author = request.agent.as_deref().unwrap_or("lead");
-        let tree = code
-            .trees(&request.run, Some(author))
-            .await?
-            .remove(author)
-            .ok_or(MISSING)??;
-        let path = Path::new(&request.path)
-            .strip_prefix(&tree.path)
-            .unwrap_or(Path::new(&request.path));
-        let name = path
-            .to_str()
-            .filter(|p| git::safe(p) && !git::private(p))
-            .ok_or(MISSING)?;
-        let text = tokio::time::timeout(Duration::from_secs(4), tree.preview(name, Side::Diff))
-            .await
-            .map_err(|_| TIMEOUT)??;
-        let reveal = File::resolve(&tree.path, author, name).is_some_and(|f| f.target().is_file());
-        return Ok(
-            json!({"kind":"diff","title":path.file_name().and_then(|s| s.to_str()),"path":name,"text":text,"agent":author,"reveal":reveal}),
-        );
+        let tree = code.tree(&request.run, author).await?;
+        return diff(&tree, author, &request.path, request.rooted).await;
     }
-    let file = request.resolve(&chat).await?;
+    let file = request.resolve(&chat, &code).await?;
     let source = request.view.as_deref() == Some("file");
     tokio::task::spawn_blocking(move || file.read(source))
         .await
@@ -275,8 +318,13 @@ pub async fn view_load(
 }
 
 #[tauri::command]
-pub async fn view_reveal(chat: State<'_, Chat>, request: Request, browser: bool) -> Result<()> {
-    let file = request.resolve(&chat).await?;
+pub async fn view_reveal(
+    chat: State<'_, Chat>,
+    code: State<'_, Code>,
+    request: Request,
+    browser: bool,
+) -> Result<()> {
+    let file = request.resolve(&chat, &code).await?;
     let target = file.target();
     if git::private(&file.path)
         || !(target.is_dir() || target.is_file())
@@ -321,6 +369,126 @@ mod tests {
         symlink(parent.join("other"), file.target()).unwrap();
         let changed = file.read(false).unwrap();
         assert!(changed["text"].is_null() && changed["notice"].is_string());
+    }
+
+    /// Says about every run that its checkouts are these.
+    fn daemon(home: &Path, places: Value) {
+        use std::io::Write;
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+        let socket = home.join("ipc/desktop.sock");
+        fs::create_dir(home.join("ipc")).unwrap();
+        fs::set_permissions(home.join("ipc"), fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        // SAFETY: cargo nextest gives each test a process of its own, and nothing else runs yet.
+        unsafe { std::env::set_var("HELDOUT_HOME", home) };
+        let reply = json!({"ok":true,"data":places}).to_string();
+        std::thread::spawn(move || {
+            for mut io in listener.incoming().flatten() {
+                let mut size = [0; 4];
+                io.read_exact(&mut size).unwrap();
+                let mut request = vec![0; u32::from_be_bytes(size) as usize];
+                io.read_exact(&mut request).unwrap();
+                io.write_all(&(reply.len() as u32).to_be_bytes()).unwrap();
+                io.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn a_chat_in_a_subfolder_opens_what_changed_in_its_repository_and_nothing_else_there() {
+        use crate::chat::Shown;
+        use tauri::{Manager, async_runtime::block_on};
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let root = dir.join("shop");
+        let run = |args: &[&str]| {
+            let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+            let mut git = std::process::Command::new("git");
+            let done = git.current_dir(&root).args(who).args(args).output();
+            let done = done.unwrap();
+            assert!(done.status.success(), "{args:?} {done:?}");
+            String::from_utf8(done.stdout).unwrap().trim().to_owned()
+        };
+        fs::create_dir_all(root.join("web/docs")).unwrap();
+        for name in ["a.md", "b.md", "web/a.md", "web/b.md", "web/docs/c.md"] {
+            fs::write(root.join(name), "old\n").unwrap();
+        }
+        run(&["init", "-q"]);
+        run(&["add", "."]);
+        run(&["commit", "-qm1"]);
+        let base = run(&["rev-parse", "HEAD"]);
+        fs::write(root.join("a.md"), "at the root\n").unwrap();
+        fs::write(root.join("web/a.md"), "of the chat\n").unwrap();
+        fs::write(root.join(".env"), "TOKEN=1\n").unwrap();
+        symlink(dir.join("shop/b.md"), root.join("web/link")).unwrap();
+        let web = root.join("web");
+        daemon(
+            &dir,
+            json!({"lead":{"path":web,"base":base,"untracked":{},"outside":{}}}),
+        );
+
+        let app = tauri::test::mock_app();
+        app.manage(Chat::default());
+        app.manage(Code::default());
+        let opened = json!({"type":"session","run":"r","workspace":web});
+        *block_on(app.state::<Chat>().shown.lock()) = Shown::of(&opened);
+        block_on(app.state::<Code>().show("r"));
+        let request = |path: &str, rooted: bool, view: &str| -> Request {
+            let request = json!({"run":"r","path":path,"rooted":rooted,"view":view});
+            serde_json::from_value(request).unwrap()
+        };
+        let load = |path: &str, rooted: bool, view: &str| {
+            block_on(view_load(
+                app.state(),
+                app.state(),
+                request(path, rooted, view),
+            ))
+        };
+        let absolute = web.join("a.md").to_str().unwrap().to_owned();
+        for (asked, rooted, path, text) in [
+            ("a.md", false, "web/a.md", "of the chat"),
+            (&*absolute, false, "web/a.md", "of the chat"),
+            ("web/a.md", true, "web/a.md", "of the chat"),
+            ("a.md", true, "a.md", "at the root"),
+        ] {
+            for view in ["diff", "file", "render"] {
+                let shown = load(asked, rooted, view).unwrap();
+                assert_eq!(
+                    (&shown["path"], &shown["start"], &shown["reveal"]),
+                    (&json!(path), &json!("web/"), &json!(true)),
+                    "{asked} {view}"
+                );
+                assert!(shown["text"].as_str().unwrap().contains(text), "{shown}");
+            }
+            // The file manager and the browser get the same one.
+            let (chat, code) = (app.state::<Chat>(), app.state::<Code>());
+            let file = block_on(request(asked, rooted, "file").resolve(&chat, &code));
+            assert_eq!(file.ok().unwrap().target(), root.join(path));
+        }
+        // A link in a file can go up and down again.
+        let linked = load("web/docs/../b.md", true, "file").unwrap();
+        assert_eq!(linked["path"], "web/b.md");
+        for (path, rooted) in [
+            ("../a.md", false),
+            ("b.md", true),
+            ("web/../b.md", true),
+            ("web/link", true),
+            ("link", false),
+            (".env", true),
+            (".git/config", true),
+            ("../secret", true),
+            ("/etc/hosts", true),
+        ] {
+            assert!(load(path, rooted, "file").is_err(), "{path}");
+        }
+        assert!(load(".env", true, "diff").is_err());
+        // The name of a file without changes still starts at the root.
+        let same = load("b.md", false, "diff").unwrap();
+        assert_eq!(
+            (&same["kind"], &same["path"]),
+            (&json!("notice"), &json!("web/b.md"))
+        );
     }
 
     fn view(name: &str, bytes: &[u8], source: bool) -> Value {
