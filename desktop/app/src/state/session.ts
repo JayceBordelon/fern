@@ -9,7 +9,7 @@ import { pageTimers, type Timers } from "../lib/clock"
 import type { openImage } from "../lib/images"
 import { clientName } from "../lib/models"
 import type { Clock } from "../lib/stream"
-import { product } from "../product"
+import { product, renamed } from "../product"
 import { adopt, adoptRoute } from "./adopt"
 import { Approvals } from "./approvals"
 import { Composer } from "./composer"
@@ -82,10 +82,12 @@ interface Delivery {
   answer: QuotedAnswer | null
 }
 
+// How long stopping may take before the daemon is asked for a new chat all the same.
+const patience = 10_000
 const wait = (timers: Timers, ms: number) => new Promise<void>((done) => void timers.later(ms, done))
 const codeOf = (reason: unknown) => (reason as { code?: string } | undefined)?.code
 const messageOf = (reason: unknown) => String((reason as Error | undefined)?.message ?? reason)
-const folderName = (path: string | null) => path?.split("/").at(-1)
+export const folderName = (path: string | null) => path?.split("/").at(-1)
 
 export interface SessionOptions {
   bridge: Bridge
@@ -94,12 +96,14 @@ export interface SessionOptions {
   follow: (run: string) => void
   // The Orchestrator, or an agent through it, wants a file to be seen.
   view: (request: ViewRequest) => void
+  // The daemon refused something because nobody is signed in.
+  signedOut: () => void
   openImage?: typeof openImage
   clock?: Clock
   timers?: Timers
 }
 
-export type Place = "attach" | "settings" | "tools"
+export type Place = "attach" | "model" | "settings" | "tools" | "chat"
 
 export class Session {
   readonly state = new Store<SessionState>(initial)
@@ -113,7 +117,7 @@ export class Session {
   readonly memory: Memory
   readonly history: History
   readonly connections: Connections
-  // Set by the screen: opens the file picker or a part of Settings.
+  // Set by the app: opens the file picker, the menu with the models, a screen or a new chat.
   open: (place: Place) => void = () => {}
 
   private catalog: Model[] = []
@@ -163,8 +167,8 @@ export class Session {
     this.composer = new Composer({
       attach: { title: "Attach an image", run: () => this.open("attach") },
       settings: { title: "Open Settings", run: () => this.open("settings") },
-      model: { title: "Model and settings", run: () => this.open("settings") },
-      restart: { title: "Start a new session with an empty context", run: () => void this.restart(), whole: true },
+      model: { title: "Choose the model and effort", run: () => this.open("model") },
+      restart: { title: "Start a new chat with an empty context", run: () => this.open("chat"), whole: true },
       tools: { title: "Interactive clients and tools", run: () => this.open("tools") },
       transcript: { title: "Expand or collapse tool calls", run: () => this.conversation.expand() },
     }, () => this.state.get().online, () => this.typed())
@@ -203,8 +207,13 @@ export class Session {
   // ---- the daemon
 
   // "offline" means that nobody answered, any other error is a no.
-  private request(body: SessionBody) {
-    return this.options.bridge.invoke("session", { body })
+  private async request(body: SessionBody) {
+    try {
+      return await this.options.bridge.invoke("session", { body })
+    } catch (reason) {
+      if (codeOf(reason) === "signed_out") this.options.signedOut()
+      throw reason
+    }
   }
 
   private async local(...[area, body]: ["ledger", LedgerBody] | ["memory", MemoryBody]) {
@@ -233,7 +242,8 @@ export class Session {
     void this.recall.loadUsage()
   }
 
-  private readonly error = (reason: unknown) => this.state.patch({ error: reason ? messageOf(reason) : "" })
+  // The sign-in screen says enough about a missing sign-in.
+  private readonly error = (reason: unknown) => this.state.patch({ error: reason && codeOf(reason) !== "signed_out" ? messageOf(reason) : "" })
 
   private receipt(receipt: string) {
     this.state.patch({ receipt })
@@ -285,7 +295,7 @@ export class Session {
 
   private elsewhere() {
     const { workspace } = this.state.get()
-    if (this.asked && this.asked !== workspace) this.receipt("This session runs in " + workspace + ". Run /restart to change the folder.")
+    if (this.asked && this.asked !== workspace) this.receipt("This session runs in " + workspace + ". Start a new chat to change the folder.")
   }
 
   // Everything on the page comes from here and from the events that follow.
@@ -308,7 +318,7 @@ export class Session {
     this.queue.clear(!other)
     this.inventory(null)
     this.applyRoute(frame)
-    if (!this.state.get().model) this.error("The session’s model is no longer in the catalog. Select another one in Settings.")
+    if (!this.state.get().model) this.error("The session’s model is no longer in the catalog. Choose another one at the message box.")
     this.options.follow(frame.run)
     this.composer.forget()
     this.conversation.open(frame.rows, frame.more)
@@ -317,7 +327,7 @@ export class Session {
       this.state.patch({ phase: "turn" })
       this.turn = frame.rows.findLast((row): row is TurnRow & { seq?: number } => row.type === "turn") ?? null
     }
-    if (frame.empty) this.receipt(frame.rows.flatMap((row) => (row.type === "note" ? row.text : [])).join(" "))
+    if (frame.empty) this.receipt(renamed(frame.rows.flatMap((row) => (row.type === "note" ? row.text : [])).join(" ")))
     else if (first) this.elsewhere()
     // Text in the window is newer than what the daemon has.
     this.drafts++
@@ -356,7 +366,7 @@ export class Session {
       case "trouble":
         // Without a connection it is the reason why the app no longer tries.
         if (!state.get().online) this.receipt("")
-        this.setTrouble(event.message ? event : null)
+        this.setTrouble(event.message ? { ...event, message: renamed(event.message) } : null)
         break
       case "turn":
         this.turn = event
@@ -391,7 +401,7 @@ export class Session {
         return
       case "note":
         // An empty session shows no rows. What /restart cleaned up comes here.
-        if (state.get().empty) this.receipt(event.text)
+        if (state.get().empty) this.receipt(renamed(event.text))
         conversation.draw(event)
         return
       case "done": {
@@ -432,7 +442,7 @@ export class Session {
         else if (state.get().receipt === tidying) this.receipt("")
         break
       case "notice":
-        this.error(event.message)
+        this.error(renamed(event.message))
         if (event.stopping === false && conversation.running) {
           state.patch({ phase: "turn" })
           this.stopLater = false
@@ -461,9 +471,14 @@ export class Session {
     else this.connections.reset()
   }
 
-  // Whether the reader answers an agent. Then the text is a quote with a reply, and a "!" is only a letter.
+  // Whether the reader answers a question. Then a "!" is only a letter.
   private get answering() {
-    return !!this.options.questions.state.get().context
+    return !!this.options.questions.state.get().context || !!this.inquiry
+  }
+
+  // The question of the Orchestrator that the message field answers. A decision comes first.
+  private get inquiry() {
+    return this.approvals.review.get() ? undefined : this.approvals.asked.get()[0]
   }
 
   private canSend() {
@@ -509,7 +524,7 @@ export class Session {
     const { refused, trouble } = this, held = refused ?? trouble
     if (!held) return this.state.patch({ blocked: null })
     const replace = { label: "Restart " + clientName(this.state.get().driver, product), run: () => void this.replace() }
-    const restart = { label: "Run /restart", run: () => void this.restart() }
+    const restart = { label: "Start a new chat", run: () => this.open("chat") }
     this.state.patch({
       blocked: {
         message: held.message,
@@ -589,6 +604,8 @@ export class Session {
     })())
   }
 
+  readonly setWorkspace = (workspace: string) => this.changeRoute({ workspace })
+
   readonly chooseWorkspace = async () => {
     const { run, empty } = this.state.get()
     if (run && !empty) return
@@ -653,8 +670,14 @@ export class Session {
   // `now` ends the running turn first.
   async submit(now = false) {
     if (this.composer.text.get().startsWith("!") && !this.answering) return this.runCommand()
-    const { composer, images, recall } = this
+    const { composer, images, recall, inquiry } = this
     if (!this.canSend() || composer.select()) return
+    if (inquiry && !now && !images.urls.length) {
+      inquiry.answer(composer.text.get())
+      this.write("")
+      void this.saveDraft()
+      return
+    }
     if (images.urls.length && this.state.get().driver === "agy") return this.error("Image input is unavailable for this Antigravity client.")
     if (now && this.handoffs.size) return this.error("Finish the handoff before sending.")
     if (!(await this.reach())) return
@@ -705,8 +728,15 @@ export class Session {
     return !!this.state.get().workspace && this.canSend()
   }
 
-  // Set by the screen: the reader wants to see the newest text again.
-  sent: () => void = () => {}
+  // Whoever sends a message wants to see the newest text again. The window follows it until the returned function is called.
+  readonly onSent = (act: () => void) => {
+    this.sent = act
+    return () => {
+      this.sent = () => {}
+    }
+  }
+
+  private sent: () => void = () => {}
 
   private send(delivery: Delivery) {
     this.sending = delivery
@@ -801,14 +831,32 @@ export class Session {
     return !!act
   }
 
-  readonly restart = async () => {
+  // `stop` ends all that still runs or waits first, also the agents.
+  readonly restart = async (stop = false) => {
     this.refuse(null)
+    if (stop) await this.end()
     // The new session takes the draft over.
     await this.saveDraft()
     try {
-      await this.request({ op: "restart" })
+      await this.request({ op: "restart", cancel: stop })
     } catch (reason) {
       this.refuse({ message: messageOf(reason), agents: (reason as { agents?: Blocked["agents"] }).agents })
+    }
+  }
+
+  // Takes back what waits, so that nothing follows, and stops the turn, the commands and a handoff. The daemon says in the
+  // events when they have ended. If one does not, it refuses the new chat and names it.
+  private async end() {
+    const { handoffs, queue, state, timers } = this
+    for (const { id } of queue.state.get().rows) await queue.remove(id)
+    const card = handoffs.card.get()
+    if (card) await (card.ask ? handoffs.decide(null) : handoffs.stop())
+    if (state.get().commands) await this.stopCommand()
+    await this.stop()
+    for (let waited = 0; waited < patience && (state.get().phase || state.get().commands || handoffs.size); waited += 100) {
+      // The first Stop lets a compaction finish.
+      if (this.stopLater) await this.stop()
+      await wait(timers, 100)
     }
   }
 

@@ -1,0 +1,16 @@
+.ask { display: flex; align-items: baseline; gap: var(--space-s); font-size: var(--body); line-height: var(--body-line); font-weight: var(--strong); overflow-wrap: anywhere }
+.ask svg { flex: none; align-self: flex-start; margin-top: var(--space-xs); color: var(--accent) }
+.ask .quiet { flex: none; margin-left: auto; font-weight: var(--regular) }
+/* A long answer gets a second line. */
+.answers { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); margin: var(--space-s) 0 var(--space-l) }
+.answers .button { flex-shrink: 1; padding-block: var(--space-xs); text-align: left; white-space: normal }
+.answers .button[aria-pressed="true"] { border-color: var(--accent); background: var(--chosen) }
+.answers .button .quiet { display: block; font-weight: var(--regular) }
+.answers[data-explained] > .button:not(.main, :last-child) { flex: 1 1 100%; flex-direction: column; align-items: flex-start }
+.covers { flex-basis: 100% }
+
+/* What the user decides about. */
+.asked { max-height: 200px; margin: var(--space-s) 0; padding: var(--space-s) var(--space-m); overflow-y: auto; border: 1px solid var(--border); border-radius: var(--round); font-size: var(--small); line-height: var(--small-line); white-space: pre-wrap; overflow-wrap: anywhere }
+.asked-line { margin: var(--space-xs) 0; overflow-wrap: anywhere }
+.entry { display: flex; flex-direction: column; gap: var(--space-xs); margin: var(--space-s) 0 }
+.entry > :is(input, select) { height: var(--control-l); padding: 0 var(--space-s); border: 1px solid var(--edge); border-radius: var(--round); background: var(--window); color: var(--text); font: inherit }

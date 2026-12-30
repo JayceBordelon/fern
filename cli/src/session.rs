@@ -75,6 +75,11 @@ async fn signed_in() -> Result<(), Fault> {
     signed_in.map_err(|error| fault("signed_out", error.to_string()))
 }
 
+fn unread(error: anyhow::Error) -> Fault {
+    eprintln!("fern: could not read the sessions: {error:#}");
+    fault("store", "Fern could not read its database.")
+}
+
 /// The error names the reason in SQLite's words, which hold no text of the conversation.
 fn unsaved(error: anyhow::Error) -> Fault {
     eprintln!("fern: could not save the session: {error:#}");
@@ -702,7 +707,7 @@ impl Hub {
             "resume" => self.resume().await,
             "stop" => self.stop().await,
             "replace" => self.relaunch().await,
-            "restart" => self.restart().await,
+            "restart" => self.restart(body["cancel"] == true).await,
             "answer" => self.answer(&body).await,
             "handoff" => self.handoff(&body).await,
             "route" => self.route(&body).await,
@@ -726,10 +731,17 @@ impl Hub {
                 }
                 Ok(json!({}))
             }
+            "chats" => {
+                self.save().await;
+                let chats = self.app.store.session_chats().await.map_err(unread)?;
+                Ok(json!({"chats":chats}))
+            }
+            // Of the open session, or of a closed one that is still stored.
             "page" => {
+                let run = body["run"].as_str().unwrap_or(&self.session.run);
                 let before = body["before"].as_i64().unwrap_or(i64::MAX);
-                let page = self.app.store.session_page(&self.session.run, before).await;
-                let (rows, more) = page.map_err(unsaved)?;
+                let page = self.app.store.session_page(run, before).await;
+                let (rows, more) = page.map_err(unread)?;
                 Ok(json!({"rows":rows,"more":more}))
             }
             _ => Err(fault(

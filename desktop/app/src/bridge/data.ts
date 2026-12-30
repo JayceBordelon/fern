@@ -265,6 +265,17 @@ export interface ViewRequest {
   hunk?: number
 }
 
+// A chat that the daemon holds: the open one, and those that /restart closed.
+export interface StoredChat {
+  run: string
+  // The first thing that the user wrote.
+  title: string
+  workspace: string | null
+  // When its last row was stored, and when it was closed.
+  at_ms: number
+  closed_ms: number | null
+}
+
 export type SessionEvent =
   | SessionFrame
   | Row
@@ -359,6 +370,8 @@ export interface TaskRow {
   after?: string[]
   position?: number
   attempt?: number
+  created_ms?: number
+  finished_ms?: number | null
   rubric?: Rubric | null
 }
 
@@ -586,12 +599,15 @@ export type LedgerBody =
 export type SessionBody =
   | { op: "send"; id: string; text: string; wire?: string; offered?: boolean; images?: string[]; now?: boolean }
   | { op: "command"; id: string; text: string }
-  | { op: "stop" | "resume" | "replace" | "restart" }
+  | { op: "stop" | "resume" | "replace" | "chats" }
+  // `cancel` ends what the agents still do.
+  | { op: "restart"; cancel?: boolean }
   | { op: "stop_command"; id?: string }
   | { op: "answer"; request: number; allow: boolean; choice?: string; answers?: Record<string, string> }
   | { op: "route"; model?: string; effort?: string; workspace?: string }
   | { op: "draft"; text: string; number: number }
-  | { op: "page"; before: number }
+  // Without a run, the open chat.
+  | { op: "page"; before?: number; run?: string }
   | { op: "edit"; id: string; text?: string; cancel?: boolean }
   | { op: "remove" | "again"; id: string }
   | { op: "viewing"; agent: string | null }

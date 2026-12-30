@@ -4,8 +4,8 @@ import { useEffect, useState } from "react"
 import type { Appearance } from "@app/state/settings"
 import type { Store } from "@app/state/store"
 import { useStore } from "@app/state/use"
-import { Window } from "../window/Window"
-import { follow, read, show } from "./address"
+import { Window } from "@app/window/Window"
+import { follow, read } from "./address"
 import { begin, type Session } from "./session"
 import "./preview.css"
 
@@ -15,10 +15,10 @@ export function Preview({ first, appearance }: { first: Session; appearance: Sto
   useEffect(() => playback.start(), [playback])
   useEffect(() => follow(app), [app])
   useEffect(() => {
-    const changed = () => (read().at === undefined ? show(app, read()) : setSession(begin(read(), appearance)))
+    const changed = () => setSession(begin(read(), appearance))
     addEventListener("hashchange", changed)
     return () => removeEventListener("hashchange", changed)
-  }, [app, appearance])
+  }, [appearance])
 
   function restart() {
     const next = begin({ ...read(), at: 0 }, appearance)
@@ -33,7 +33,7 @@ export function Preview({ first, appearance }: { first: Session; appearance: Sto
         <button type="button" onClick={restart}><ArrowCounterClockwiseIcon />Restart</button>
         <button type="button" aria-pressed={slow} onClick={() => playback.slow.set(!slow)}>Half speed</button>
       </header>
-      <div className="frame">
+      <div className="frame" data-lights>
         <div className="lights" aria-hidden><i /><i /><i /></div>
         <Window key={session.id} app={app} />
       </div>

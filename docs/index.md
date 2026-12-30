@@ -107,7 +107,7 @@ To build the app yourself on either system, follow the [local builds](../desktop
 3. Press **Enter** and choose the folder to work in.
 4. Watch agents in the sidebar and open their changes in the viewer.
 
-Heldout keeps [one session](app.md#one-session), so closing the window loses nothing.
+Heldout keeps [one chat open](app.md#one-open-chat), so closing the window loses nothing.
 
 ## Upgrade
 

@@ -1,5 +1,6 @@
 // What a turn did, in words: tool calls, their details, and how long they took.
 import type { CallStatus, Item, Source } from "../bridge/data"
+import { product } from "../product"
 
 const operations: Record<string, [label: string, verb: string]> = {
   commandExecution: ["Run command", "Running command"], fileChange: ["Edit files", "Editing files"],
@@ -56,7 +57,7 @@ export function operation({ kind, action: step, text = "", target = "", worker =
   const tool = kind === "dynamicToolCall" ? name : text
   const action = name.replaceAll("_", " ").trim() || "Tool"
   if (server.toLowerCase() === "fern")
-    return { label: "Fern", verb: "Fern · " + action, detail: join(action, target, worker, model), command: "", target, tool, icon: "fern" }
+    return { label: product, verb: product + " · " + action, detail: join(action, target, worker, model), command: "", target, tool, icon: "fern" }
   const place = places.exec((server + " " + name).replace(/[_-]+/g, " "))
   if (place) {
     const icon = place[1] ? "computer" : "browser", [label, verb] = operations[icon]!

@@ -3,7 +3,7 @@
   "version": "1.1.0",
   "identifier": "com.fern-agent.desktop",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../app/dist"
   },
   "app": {
     "withGlobalTauri": true,
@@ -11,7 +11,11 @@
       {
         "label": "main",
         "create": false,
-        "title": "Fern",
+        "title": "Heldout",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 18, "y": 24 },
+        "backgroundColor": "#0a0a0a",
         "width": 1160,
         "height": 800,
         "minWidth": 580,
@@ -26,6 +30,11 @@
           "identifier": "events",
           "windows": ["main"],
           "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+        },
+        {
+          "identifier": "title-bar",
+          "windows": ["main"],
+          "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
         }
       ]
     }

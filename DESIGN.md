@@ -2,7 +2,7 @@
 
 Read this before changing anything drawn: the app, the website, the docs, the command line or the artwork.
 
-Heldout is the new name of Fern. The website, the docs and [the next window of the app](heldout-app/README.md) have the look of Heldout. The window that ships today (`desktop/ui`) and the command line keep the look of Fern until they change over.
+Heldout is the new name of Fern. The website, the docs and [the window of the app](desktop/README.md#the-page) have the look of Heldout. The command line and the earlier window (`desktop/ui`) keep the look of Fern.
 
 ## The look of Heldout
 
@@ -10,7 +10,7 @@ One dark surface like a terminal, divided by space and thin square lines. No pla
 
 ### Theme
 
-- [The theme](heldout-app/src/tokens.css) gives every color, type size, space, corner and sign one name and says what each is for. Use its names, never a color of your own.
+- [The theme](desktop/app/src/tokens.css) gives every color, type size, space, corner and sign one name and says what each is for. Use its names, never a color of your own.
 - `site/tokens.css` is a copy of it for the website, the docs, their diagrams and the animation. A test compares the two.
 - Dark is the default, also where the system is light. The app and the docs offer a light choice.
 - Blue is for the main action, links, the focus and whatever needs the user. Red, yellow and green each stand for one state of an agent.
@@ -50,7 +50,7 @@ Agents stand in a tree, and so do the tasks in the diagrams. Each has a line wit
 ### Color
 
 - Every color comes from [the palette](cli/assets/palette.json). Keep the order of its numeric paint IDs.
-- The app is dark by design. Light mode mixes the same colors into new roles (`desktop/ui/themes.css`).
+- The earlier window is dark by design. Light mode mixes the same colors into new roles (`desktop/ui/themes.css`).
 - Eight crew colors tell agents apart. Always name the agent in text too.
 
 The crew colors pass these [contrast tests](cli/tests/contrast.rs):

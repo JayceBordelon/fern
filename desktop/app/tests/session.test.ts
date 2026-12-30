@@ -11,11 +11,11 @@ const tidying = "Compacting the context between turns, so your next message does
 test.each<[string, (page: Page) => unknown, unknown]>([
   ["first", ({ state }) => [state().start, state().phase, state().blocked], [true, "", null]],
   ["working", ({ session }) => [session.conversation.status.get().label, session.composer.text.get()], ["Writing…", "Also check that webhooks keep their order"]],
-  ["rebooted", ({ notes, app }) => [notes(), app.agents.totals.get().paused], [["The daemon restarted. It interrupted 3 agents: w4, w5, w6."], "Waiting for your next message"]],
-  ["foreign", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Run /restart"]],
+  ["rebooted", ({ notes, app }) => [notes(), app.agents.outline.get()!.paused], [["The daemon restarted. It interrupted 3 agents: w4, w5, w6."], "Waiting for your next message"]],
+  ["foreign", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Start a new chat"]],
   ["unreadable", ({ state }) => /fern\.db was damaged/.test(state().receipt), true],
   ["stuck", ({ session }) => [session.conversation.status.get().silent, /^No update from Claude Code for 1m 4s/.test(session.conversation.status.get().metrics)], [true, true]],
-  ["lost", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Restart Claude Code", "Run /restart"]],
+  ["lost", ({ state }) => state().blocked!.offers.map(({ label }) => label), ["Restart Claude Code", "Start a new chat"]],
   ["compacting", ({ session }) => session.conversation.status.get().label, "Compacting context…"],
   ["tidying", ({ state }) => [state().receipt, state().phase], [tidying, ""]],
   ["queued", ({ session }) => [session.queue.state.get().title, session.queue.state.get().status], ["2 follow-ups", "Queued for the next reply"]],
@@ -35,7 +35,7 @@ test("After an interruption the page equals what the daemon holds, no row twice 
   daemon.items.pop()
   daemon.back()
   await wait()
-  expect(said()).toHaveLength(daemon.rows.filter(({ type, item, from }) => (type === "item" && item.role === "assistant") || (type === "turn" && from === "user")).length)
+  expect(said()).toHaveLength(daemon.rows.filter((row) => (row.type === "item" ? row.item.role === "assistant" : row.type === "turn" && row.from === "user")).length)
   expect(said().filter((text) => /own worktree\.\s+The migration is next\.$/.test(text))).toHaveLength(1)
   expect(entries().flatMap((entry) => (entry instanceof ToolGroup ? entry.state.get().calls : []))).toHaveLength(3)
   expect([state().receipt, session.queue.state.get().title]).toEqual(["", "1 follow-up"])
@@ -203,6 +203,14 @@ test("Stop pauses what waited, a held key stops only once, and Resume sends in o
   expect(sent("again")).toHaveLength(1)
 })
 
+test("The chat names the notes that went along and those a model saved, in their own words", async () => {
+  const { daemon, notes, wait } = await openPage("finished"), saved = "The Orchestrator saved a note: “Fern uses npm”. Edit, pause or delete it in Settings, Personalization."
+  const along = "Notes that went along with this message: “Fern uses npm”, “Reply in German”"
+  for (const text of [along, saved, "Fern was stopped."]) daemon.store({ type: "note", text })
+  await wait()
+  expect(notes().slice(-3)).toEqual([along, saved, "Heldout was stopped."])
+})
+
 test("Stop waits for a compaction, a second Stop does not, and a failed Stop returns to the turn", async () => {
   const { session, daemon, wait, sent, send, text, state, chat } = await openPage("compacting")
   const label = () => session.conversation.status.get().label
@@ -283,7 +291,7 @@ test.each(["stuck", "lost"])("A restarted client keeps the agents and takes the 
   const { app, session, wait, state, notes, send, said } = await openPage(scene)
   await session.replace()
   await wait()
-  expect([state().phase, state().blocked, /Agents keep running\.$/.test(notes().at(-1)!), app.agents.totals.get().running]).toEqual(["", null, true, 3])
+  expect([state().phase, state().blocked, /Agents keep running\.$/.test(notes().at(-1)!), app.agents.running.get().filter(({ state }) => state === "working").length]).toEqual(["", null, true, 3])
   await send("Go on")
   expect(said().at(-1)).toBe("Go on")
 })
@@ -316,7 +324,7 @@ test("The list of MCP servers belongs to the running client process", async () =
 
 test("A window that cannot open says why and can try again, and one that waits says for what", async () => {
   const { daemon, state, wait, send, text, sent, said } = await openPage("working", { before: (daemon) => void (daemon.refuse.open = fault("offline", "The Fern daemon did not start.")) })
-  expect(state().blocked).toMatchObject({ message: "The Fern daemon did not start.", offers: [{ label: "Try again" }] })
+  expect(state().blocked).toMatchObject({ message: "The Heldout daemon did not start.", offers: [{ label: "Try again" }] })
   daemon.refuse = {}
   daemon.busy = true
   state().blocked!.offers[0]!.run()
@@ -340,7 +348,7 @@ test.each<[string, (page: Page) => void, string[]]>([
   chat("trouble", { message: "Fern is stopped.", offer: [] })
   type("Go on")
   await wait(1000)
-  expect([state().blocked!.message, state().receipt, opened()]).toEqual(["Fern is stopped.", "", 1])
+  expect([state().blocked!.message, state().receipt, opened()]).toEqual(["Heldout is stopped.", "", 1])
   daemon.down = false
   ask(page)
   await wait()
@@ -402,7 +410,7 @@ test("The last model chosen wins however late the answers come, and a message wa
     await wait()
     seen.add(state().model)
   }
-  expect([[...seen], daemon.model, daemon.rows.find(({ text }) => text === "Hello")!.model]).toEqual([["gpt-6.3-astra"], "gpt-6.3-astra", "gpt-6.3-astra"])
+  expect([[...seen], daemon.model, daemon.rows.find((row) => row.type === "turn" && row.text === "Hello")]).toEqual([["gpt-6.3-astra"], "gpt-6.3-astra", expect.objectContaining({ model: "gpt-6.3-astra" })])
 })
 
 test("Launching the app again in another folder moves only an empty session", async () => {
@@ -415,14 +423,14 @@ test("Launching the app again in another folder moves only an empty session", as
     }
     bridge.emit("launched-again", "/orchid")
     await wait()
-    expect([daemon.workspace, state().receipt]).toEqual(moved ? ["/orchid", ""] : [home, "This session runs in " + home + ". Run /restart to change the folder."])
+    expect([daemon.workspace, state().receipt]).toEqual(moved ? ["/orchid", ""] : [home, "This session runs in " + home + ". Start a new chat to change the folder."])
   }
 })
 
 test("A first message asks for a folder, and none means nothing is sent", async () => {
   let folder: string | null = null
   const { session, daemon, state, send, text, sent, wait } = await openPage("first", { before: (daemon, bridge) => {
-    daemon.workspace = null
+    Object.assign(daemon, { workspace: null })
     bridge.answers.choose_workspace = () => folder
   } })
   await send("Hello")
@@ -522,7 +530,7 @@ test("The conversation shows a command once, however the daemon answers, and a r
   expect([ids.length > 1, new Set(ids).size, entries().filter((entry) => entry instanceof Command).length, text()]).toEqual([true, 1, 1, ""])
   daemon.refuse.command = fault("window", "Only the window of Fern Desktop can run a command.")
   await send("!ls")
-  expect([text(), state().error]).toEqual(["!ls", "Only the window of Fern Desktop can run a command."])
+  expect([text(), state().error]).toEqual(["!ls", "Only the window of Heldout Desktop can run a command."])
 })
 
 test("A handoff keeps its card and then its result, once, until the person sends or dismisses it", async () => {
@@ -539,7 +547,7 @@ test("A handoff keeps its card and then its result, once, until the person sends
   again()
   expect(handoffs.card.get()!.title).toBe("Checking what Codex can reach…")
   await handoffs.stop()
-  const stopped = "Handoff update from Fern: The handoff was stopped before linear · create_issue ran."
+  const stopped = "Handoff update from Heldout: The handoff was stopped before linear · create_issue ran."
   expect(results().map(({ text }) => text)).toEqual([stopped])
   again()
   expect(results().map(({ text }) => text)).toEqual([stopped])

@@ -163,7 +163,7 @@ pub async fn discover_connections(workspace: PathBuf, harness: String) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use fern::{local::workspace_id, store::Store};
     use std::{
@@ -183,14 +183,14 @@ mod tests {
 
     /// The folder of Fern comes from the environment. So the test runs once more, in a process
     /// with a folder of its own, no program to find and ports that nobody may take.
-    fn own_process(test: &str) -> Option<PathBuf> {
+    pub fn own_process(test: &str) -> Option<PathBuf> {
         if std::env::var_os("TEST_FERN_HISTORY").is_some() {
             fern::configure_ports().unwrap();
             return Some(fern::state_dir());
         }
         let home = tempfile::tempdir().unwrap();
         let run = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("history::tests::{test}")])
+            .args(["--exact", test])
             .env("TEST_FERN_HISTORY", "1")
             .envs(["HOME", "PATH", "FERN_HOME"].map(|name| (name, home.path())))
             .envs([("FERN_HTTP_PORT", "1"), ("FERN_OTLP_PORT", "2")])
@@ -282,9 +282,9 @@ mod tests {
 
     #[tokio::test]
     async fn settings_reach_only_the_open_folder_and_the_operations_they_offer() {
-        let Some(home) =
-            own_process("settings_reach_only_the_open_folder_and_the_operations_they_offer")
-        else {
+        let Some(home) = own_process(
+            "history::tests::settings_reach_only_the_open_folder_and_the_operations_they_offer",
+        ) else {
             return;
         };
         let ([here, there], store) = history(&home, [2, 3]).await;
@@ -400,7 +400,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_export_holds_every_event_of_the_folder_in_order() {
-        let Some(home) = own_process("an_export_holds_every_event_of_the_folder_in_order") else {
+        let Some(home) =
+            own_process("history::tests::an_export_holds_every_event_of_the_folder_in_order")
+        else {
             return;
         };
         // Fern asks for 100 events at a time.
@@ -445,7 +447,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_export_that_fails_says_so_and_harms_no_other_file() {
-        let Some(home) = own_process("an_export_that_fails_says_so_and_harms_no_other_file") else {
+        let Some(home) =
+            own_process("history::tests::an_export_that_fails_says_so_and_harms_no_other_file")
+        else {
             return;
         };
         const NAME: &str = "Choose a new filename in a writable directory.";
@@ -568,9 +572,9 @@ mod tests {
 
     #[tokio::test]
     async fn connections_are_only_looked_up_in_a_folder_for_a_known_client() {
-        let Some(home) =
-            own_process("connections_are_only_looked_up_in_a_folder_for_a_known_client")
-        else {
+        let Some(home) = own_process(
+            "history::tests::connections_are_only_looked_up_in_a_folder_for_a_known_client",
+        ) else {
             return;
         };
         fs::write(home.join("file"), "").unwrap();

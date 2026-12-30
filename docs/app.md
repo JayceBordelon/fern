@@ -1,23 +1,24 @@
 ---
 title: The app
-description: The session, the agent sidebar, the viewer and Settings in the desktop app.
+description: The chat, the agents, the viewer and Settings in the desktop app.
 ---
 
-The desktop app is one window: agents on the left, the chat in the middle and files on the right.
+The desktop app is one window: the chat with the Orchestrator in the middle, its agents on the left while they work and files on the right. It is dark unless you choose the light appearance in Search.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/app-window-dark.svg">
   <img src="diagrams/app-window-light.svg" alt="The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. In the middle, the chat with the Orchestrator. On the right, the viewer with a diff." width="440">
 </picture>
 
-## One session
+## One open chat
 
-- Heldout keeps one session open. The daemon runs the Orchestrator and saves the conversation on this computer, so closing the window stops nothing.
+- Heldout keeps one chat open. The daemon runs the Orchestrator and saves the conversation on this computer, so closing the window stops nothing.
 - Opening Heldout again shows the conversation. A second launch brings the open window forward.
 - The folder and the client are fixed from the first message. The model and effort can change between turns.
-- `/restart` opens an empty session with the same folder, client, model, effort and draft. Heldout deletes the old conversation 30 days later.
-- `/restart` is refused while a turn, a handoff or [a command](#run-a-command) runs, a message waits or an agent or task is unfinished, and Heldout says what to finish first. A task the Orchestrator claimed itself is cancelled instead. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
-- `/restart` also [removes the worktrees](multi-model.md#worktree-cleanup) of finished agents at once, unless something would be lost. It keeps the branches and says why a worktree stayed.
+- **New chat** and `/restart` close it and open an empty one with the same folder, client, model, effort and draft.
+- **Search** lists the open chat and the closed ones, by the first message in each. A closed chat opens to be read, and nothing can be sent in it. Heldout deletes it 30 days after it was closed.
+- While a turn, a handoff or [a command](#run-a-command) runs, a message waits or an agent or task is unfinished, Heldout says what a new chat would end and asks first. A task the Orchestrator claimed itself is cancelled without asking. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
+- A new chat also [removes the worktrees](multi-model.md#worktree-cleanup) of finished agents at once, unless something would be lost. It keeps the branches and says why a worktree stayed.
 - A daemon restart ends the running reply and unfinished agents, and the Orchestrator waits for your next message. See [what a restart does](messages.md#after-a-restart).
 - If the client no longer has its session, the next turn starts a new one, and the chat says that it does not know the earlier messages.
 - If the folder is gone, Heldout asks you to restore it or run `/restart`.
@@ -27,7 +28,7 @@ The desktop app is one window: agents on the left, the chat in the middle and fi
 - **Enter** sends. During a reply, Codex and Claude Code can take a follow-up into the current turn. Otherwise it waits in order in the daemon, also with the window closed, and you can edit or cancel it.
 - **Cmd+Enter** (**Ctrl+Enter** on Linux) stops the reply and sends your message now.
 - **Escape** stops the reply. Waiting messages stay paused until you press **Resume**.
-- **Escape** does nothing while an approval or a question from the client is open. Answer it, or click **esc stop**. In the viewer or a menu, **Escape** closes that first.
+- **Escape** does nothing while an approval or a question from the client is open. Answer it, or press the stop button. In the viewer or a menu, **Escape** closes that first.
 - **Restore prompt** brings a stopped or failed request back to the editor without sending it. Partial replies stay.
 - A failed turn that used no tokens is retried once. If it fails again, you get the client's error and your prompt back.
 - After 60 seconds without output, Heldout offers to restart the client. It reopens the same session in a new process, and agents keep working.
@@ -76,8 +77,9 @@ Agents cannot start a command this way. See [who can start one](account.md#who-c
 | Stop the reply and send now | Cmd+Enter | Ctrl+Enter |
 | Stop running commands, then the reply unless an approval or a question is open | Escape | Escape |
 | Run a [shell command](#run-a-command) | ! at the start | ! at the start |
+| Search chats and actions | Cmd+K | Ctrl+K |
+| New chat | Cmd+N | Ctrl+N |
 | Settings | Cmd+, | Ctrl+, |
-| Show or hide the sidebar | Cmd+B | Ctrl+B |
 | Show or hide the viewer | Cmd+\ | Ctrl+\ |
 | Expand or restore the viewer | Cmd+Shift+\ | Ctrl+Shift+\ |
 | Reply to a waiting question, or jump to the message box | Cmd+J | Ctrl+J |
@@ -106,15 +108,14 @@ Heldout shows the choices each client offers. A one-time decision ends with that
 - Codex keeps session grants in its process, so they end with it.
 - Permanent rules and computer access stay in the client and your system settings. Heldout can't install plugins or grant OS access.
 
-## Agent sidebar
+## Agents
 
-- The Orchestrator and its tasks form a tree. Each row shows the task, agent ID, role, model, progress and why it is waiting. Once an agent is done, its row also shows how many criteria pass.
-- Claude's own subagents (`s1`, `s2`) appear once they report starting. One cut off when its agent ends shows as stopped.
-- Select a row for effort, access, estimated cost, brief, result, messages and the rubric: each criterion with its basis, check, grade and evidence, and what changed or went back.
-- **Arrow keys**, **Home**, **End**, **Enter** and **Space** move and fold. **Escape** closes.
-- A message between agents shows on its way from the sender to the recipient.
-- The tree is read only. A turn that agents' messages started names them beside the model.
-- When the Orchestrator needs your decision on an agent's question, the chat offers **Reply in chat**. Your answer goes to the Orchestrator, which passes it on. See [how questions travel](messages.md#questions-and-answers).
+- While agents work, a panel on the left shows each one with its task, its state, what it does right now and whom it waits for. It is there to be watched, and nothing in it opens. A window narrower than 832 px has one line for all of them instead.
+- Whoever started an agent stands above it. A message between agents shows on its way from the sender to the recipient.
+- Claude's own subagents appear once they report starting. One cut off when its agent ends shows as stopped.
+- When the last one is done, the panel leaves, and a line in the chat names them. A failed agent stays in the panel as long as others still work.
+- Select the name of an agent in the chat for what is known about its task: model, effort, access, estimated cost, brief, result, messages and the rubric, which is each criterion with its basis, check, grade and evidence, and what changed or went back.
+- When the Orchestrator needs your decision on an agent's question, the question stands above the message box, and your next message answers it. **Write something else** sends a message of its own instead. Your answer goes to the Orchestrator, which passes it on. See [how questions travel](messages.md#questions-and-answers).
 
 ### Cost estimates
 
@@ -139,7 +140,7 @@ The viewer on the right shows files and diffs, read only.
 - The Orchestrator opens important files itself, one at a time: a critical change, a finished page or something you must judge. Ask it to open anything else.
 - It never replaces what you're reading. While you read a file, or type where the viewer would cover your message, it only offers the next one with **Show**.
 - Switch with **Diff** and **File**, or **Render** and **Source**. Back and forward return to earlier views.
-- Select an agent and choose **View changes** to see what it changed, grouped by author.
+- Select the name of an agent in the chat and choose **View changes** to see what it changed, grouped by author.
 - Expand an edit in chat for the file's current diff. Select a line to read the file, and **← Diff** to return. Removed lines open the original.
 
 Limits:
@@ -161,7 +162,7 @@ How changes are measured:
 | Setting | What it changes |
 |---|---|
 | Model, Reasoning effort | The Orchestrator's, from the next turn |
-| Appearance | System, Light or Dark |
+| Appearance | Dark, or Light on request |
 | Keep awake while agents work | See [Keep awake](#keep-awake) |
 | Dock icon (macOS) | The icon while Heldout runs: System, Light or Dark |
 | Workspace | The session's folder, until the first message |

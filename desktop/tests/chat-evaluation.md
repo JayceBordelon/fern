@@ -43,7 +43,7 @@ These use your signed-in clients and quota.
 ### Native Orchestrator test (macOS)
 
 ```sh
-app=$(python3 desktop/tests/build-fixture.py --native)
+app=$(python3 desktop/tests/build-fixture.py --old --native)
 output=$(mktemp -d)
 for harness in claude codex agy; do
   python3 desktop/tests/native.py "$app" "$output" "$harness"
@@ -92,9 +92,13 @@ dbus-run-session -- xvfb-run -a "$exe"
 dbus-run-session -- xvfb-run -a "$exe" --narrow
 ```
 
-On macOS, `--visual` also saves snapshots of the synthetic webview in the app's sibling `visual` folder. Snapshot pauses skew timings, so measure frame intervals without them, and compare only runs on the same hardware, build profile and window size.
+Both runs send messages, stop a reply, allow a request, run and stop a command, answer an agent, end the daemon and read an earlier chat. A failure names the step it waited for and prints the end of the page.
 
-One run walks through these journeys, each surface once and all three clients where they differ:
+### The page before it
+
+`--old` builds `desktop/ui`, the page that shipped before, and runs the same way. On macOS, `--visual` also saves snapshots of the synthetic webview in the app's sibling `visual` folder. Snapshot pauses skew timings, so measure frame intervals without them, and compare only runs on the same hardware, build profile and window size.
+
+Its run walks through these journeys, each surface once and all three clients where they differ:
 
 | Journey | Steps |
 |---|---|
@@ -106,7 +110,7 @@ One run walks through these journeys, each surface once and all three clients wh
 | What Fern keeps | Correction, note, recall, Event log, export, erase |
 | Terminal | Open Preferences, press a key, resize, end the session |
 
-The three agents of `demo` are synthetic, so their timings stay comparable. The export goes to a fixed file, because the system dialog can't be pressed. Agent View is left out: it asks for a sign-in first.
+The three agents of `demo` are synthetic, so their timings stay comparable. The export of the earlier page goes to a fixed file, because the system dialog can't be pressed. Agent View is left out: it asks for a sign-in first.
 
 ### Manual walkthrough
 

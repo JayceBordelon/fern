@@ -11,7 +11,8 @@ use crate::{
 const NAMED: usize = 5;
 
 impl Hub {
-    pub(super) async fn restart(&mut self) -> Answer {
+    /// `cancel` first ends the agents and tasks that it would wait for.
+    pub(super) async fn restart(&mut self, cancel: bool) -> Answer {
         if self.turn.is_some() || self.flight.is_some() {
             return Err(fault("busy", "A turn is running. Stop it first."));
         }
@@ -30,6 +31,9 @@ impl Hub {
             }
         }
         let (app, old) = (self.app.clone(), self.session.clone());
+        if cancel {
+            self.cancel_all().await.map_err(unsaved)?;
+        }
         // No agent starts or ends until the new session is open.
         let guard = app.workers.changes.lock().await;
         let mut tasks = app.store.tasks(Some(old.run.clone())).await;
@@ -90,6 +94,28 @@ impl Hub {
             }
         });
         Ok(json!({}))
+    }
+
+    /// Cancels every open task and stops every agent. Whatever goes on regardless is among the
+    /// unfinished ones afterwards.
+    async fn cancel_all(&self) -> anyhow::Result<()> {
+        let (app, run) = (&self.app, &*self.session.run);
+        let mut tasks = app.store.tasks(Some(run.into())).await?;
+        tasks.retain(|task| task.state.open());
+        // Those in the queue go first, or they would start in the place of a cancelled one.
+        tasks.sort_by_key(|task| task.state != State::Queued);
+        for task in tasks {
+            // A task ends with the one above it, so it can be over by now.
+            let _ = app.cancel_task(run, LEAD, &task.id).await;
+        }
+        // An agent whose task is done can still answer a message.
+        for agent in app.workers.list() {
+            if agent["run"] == *run {
+                app.halt_worker(run, agent["id"].as_str().unwrap_or_default())
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// The agents and tasks that are not finished. A subagent of a client that never reported its end

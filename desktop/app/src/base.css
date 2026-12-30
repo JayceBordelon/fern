@@ -1,0 +1,87 @@
+/* What every part of the window has in common. */
+*, ::before, ::after { box-sizing: border-box }
+html, body, #root { height: 100% }
+
+body {
+  margin: 0;
+  background: var(--window);
+  color: var(--text);
+  font: var(--regular) var(--ui) / var(--ui-line) var(--sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; caret-color: var(--caret) }
+button { border: 0; background: none; padding: 0; text-align: left; cursor: default }
+h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; padding: 0 }
+ul, ol { list-style: none }
+svg { display: block; flex: none }
+code, pre, kbd { font-family: var(--mono) }
+[hidden] { display: none !important }
+* { scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent }
+::selection { background: var(--selection) }
+
+/* The focus lies inside a control, so nothing cuts it off. */
+:focus { outline: 0 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+
+.quiet { color: var(--quiet) }
+.small { font-size: var(--small); line-height: var(--small-line) }
+.strong { font-weight: var(--strong) }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mono { font: var(--small) / var(--small-line) var(--mono) }
+.plain { white-space: pre-wrap; overflow-wrap: anywhere }
+.link { display: inline; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere }
+.link:hover { color: var(--accent-hover) }
+.number { font-variant-numeric: tabular-nums }
+/* Only for assistive technology. */
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs); flex: none;
+  min-height: var(--control-l); padding: 0 var(--space-m); border: 1px solid var(--edge); border-radius: var(--round);
+  color: var(--text); font-weight: var(--medium); white-space: nowrap;
+}
+.button:disabled, .pick:disabled, .project:disabled { color: var(--quiet) }
+.button:not(:disabled):hover { background: var(--hover) }
+.button:active { background: var(--pressed) }
+.button.main { border-color: transparent; background: var(--accent); color: var(--window) }
+.button.main:disabled { background: var(--edge); color: var(--window) }
+.button.main:not(:disabled):hover { background: var(--accent-hover) }
+.button.main:active { background: var(--accent-pressed) }
+.button.main:focus-visible { outline-offset: 2px }
+
+.icon-button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: var(--control-l); height: var(--control-l); border-radius: var(--round); color: var(--quiet);
+}
+.icon-button:hover, .icon-button[data-popup-open] { background: var(--hover); color: var(--text) }
+.icon-button:active { background: var(--pressed); color: var(--text) }
+
+kbd { font-family: var(--sans); font-size: var(--small); color: var(--quiet) }
+
+input::placeholder, textarea::placeholder { color: var(--quiet); opacity: 1 }
+
+/* What opens on top of the window. */
+.above { z-index: 10; outline: 0 }
+.popup {
+  border: 1px solid var(--edge); border-radius: var(--round-large); background: var(--window);
+  box-shadow: var(--shadow); color: var(--text); outline: 0;
+}
+/* The entry that the pointer or the keys have chosen, in Search and in menus. */
+.popup [role][data-highlighted] { background: var(--chosen); outline: 1px solid var(--edge); outline-offset: -1px }
+.popup-label { padding: var(--space-xs) var(--space-s); color: var(--quiet); font-size: var(--small); line-height: var(--small-line) }
+.tip { display: flex; gap: var(--space-s); padding: var(--space-xs) var(--space-s); border-radius: var(--round); font-size: var(--small); line-height: var(--small-line) }
+
+/* In a contrast theme, the browser would replace every color and drop the signs with it. So the names of the theme stand for the
+   colors of the system there, and it has nothing to replace. */
+@media (forced-colors: active) {
+  :root, :root[data-appearance] {
+    forced-color-adjust: none; --window: Canvas; --accent: Highlight; --accent-hover: Highlight; --accent-pressed: Highlight; --shadow: none;
+    --text: CanvasText; --quiet: CanvasText; --border: CanvasText; --edge: CanvasText; --failed: CanvasText; --returned: CanvasText; --finished: CanvasText;
+    --hover: color-mix(in srgb, CanvasText 15%, transparent); --chosen: color-mix(in srgb, CanvasText 25%, transparent); --pressed: color-mix(in srgb, CanvasText 35%, transparent);
+  }
+  /* Text on the accent has a color of its own there. */
+  .button.main, .send[data-ready], .state { --window: HighlightText }
+}

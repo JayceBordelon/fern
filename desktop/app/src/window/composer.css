@@ -1,0 +1,45 @@
+.field { border: 1px solid var(--edge); border-radius: var(--round-large) }
+/* It has the focus nearly all the time, so that stays without a color. */
+.field:has(textarea:focus) { border-color: var(--quiet) }
+/* With its border, the field has the same space all around. */
+.field-row { display: flex; align-items: flex-end; gap: var(--space-xs); padding: calc(var(--space-s) - 1px); padding-left: calc(var(--space-m) - 1px) }
+.field .prompt { align-self: flex-start; height: var(--control-l); margin-right: var(--space-xs) }
+/* The same text stands unseen below the field, so both are as high as it needs. */
+.grow { display: grid; flex: 1; min-width: 0; font: var(--ui) / var(--ui-line) var(--mono) }
+.grow::after { content: attr(data-text) " "; visibility: hidden; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word }
+.grow::after, .grow > textarea { grid-area: 1 / 1; min-width: 0; max-height: 200px; padding: calc((var(--control-l) - var(--ui-line)) / 2) var(--space-xs) }
+/* The caret covers a whole character. In the empty field, the words stand behind it, in one line. */
+.grow > textarea { border: 0; background: none; resize: none; caret-shape: block }
+.grow > textarea::placeholder { overflow: hidden; text-indent: 2ch; text-overflow: ellipsis; white-space: nowrap }
+.grow > textarea:focus-visible { outline: 0 }
+/* In a narrow chat, the text has a line of its own. */
+@container window (width < 512px) {
+  .field-row { flex-wrap: wrap }
+  .grow { flex-basis: calc(100% - 26px) }
+  .pick { margin-right: auto }
+}
+.pick { display: flex; align-items: center; gap: var(--space-xs); height: var(--control-l); padding: 0 var(--space-s); border-radius: var(--round); white-space: nowrap }
+.pick:hover, .pick[data-popup-open] { background: var(--hover) }
+.pick:active { background: var(--pressed) }
+.send { color: var(--text) }
+.send[aria-disabled="true"] { background: none; color: var(--quiet) }
+.send[data-ready] { background: var(--accent); color: var(--window) }
+.send[data-ready]:hover { background: var(--accent-hover); color: var(--window) }
+.send[data-ready]:active { background: var(--accent-pressed); color: var(--window) }
+.send[data-ready]:focus-visible { outline-offset: 2px }
+.composer { position: relative }
+/* A shell command is no message, so its field looks different. */
+.field[data-command] .grow > textarea { color: var(--returned) }
+.hint { margin-top: var(--space-xs) }
+.hint:empty, .files-note:empty { display: none }
+.files-note { padding: var(--space-xs) var(--space-m) 0 }
+.files img { width: 20px; height: 20px; margin-right: var(--space-xs); border-radius: 2px; object-fit: cover }
+.saved { margin: 0 0 var(--space-s) }
+.saved label { display: flex; align-items: flex-start; gap: var(--space-s); padding: var(--space-xs) 0 }
+.commands { position: absolute; z-index: 10; bottom: calc(100% + var(--space-s)); left: 0; min-width: min(420px, 100%) }
+.commands .menu-item { width: 100%; gap: var(--space-m) }
+/* A long list scrolls, so the message field stays in the window. Half a row shows that more follow. */
+.files { display: flex; flex-wrap: wrap; gap: var(--space-xs); max-height: 82px; margin: var(--space-s) var(--space-s) 0; overflow-y: auto }
+.files li { display: flex; align-items: center; max-width: 240px; padding-left: var(--space-s); border: 1px solid var(--border); border-radius: var(--round) }
+.files button { flex: none; display: grid; place-items: center; width: var(--control-m); height: var(--control-m); border-radius: var(--round) }
+.files button:hover { background: var(--hover) }

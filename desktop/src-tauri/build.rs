@@ -22,9 +22,6 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=../ui");
-    // Only there once FERN_DESKTOP_UI=react built it.
-    if Path::new("../app/dist").exists() {
-        println!("cargo:rerun-if-changed=../app/dist");
-    }
+    println!("cargo:rerun-if-changed=../app/dist");
     tauri_build::build()
 }

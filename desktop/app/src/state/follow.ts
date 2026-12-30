@@ -66,7 +66,7 @@ export class Follower {
     })
     on(document, "selectionchange", () => this.select())
     on(content, "click", ({ target }) => {
-      if (!(target as Element).closest("summary")) return
+      if (!(target as Element).closest("[aria-expanded]")) return
       this.sticky = false
       requestAnimationFrame(() => this.settle())
     })

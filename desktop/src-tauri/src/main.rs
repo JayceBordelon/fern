@@ -134,6 +134,8 @@ fn main() {
             account::signed_in,
             account::sign_in,
             account::sign_in_cancel,
+            account::account,
+            account::sign_out,
             settings::awake,
             settings::results,
             dock::dock_icon,

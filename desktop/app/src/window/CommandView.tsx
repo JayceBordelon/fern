@@ -1,0 +1,29 @@
+import { CaretRightIcon } from "@phosphor-icons/react"
+import { commandOutcome, linked } from "../lib/command"
+import { Sign } from "../parts/Sign"
+import type { Command, Conversation } from "../state/conversation"
+import { useStore } from "../state/use"
+import { useApp } from "./app"
+import { Link } from "./Call"
+
+const signs = { inProgress: "working", completed: "finished", failed: "failed", interrupted: "stopped" } as const
+
+// A command that the user ran after a "!", with what it printed so far.
+export function CommandView({ conversation, command }: { conversation: Conversation; command: Command }) {
+  const { session } = useApp(), { row, open } = useStore(command.state), { status, outcome, note } = commandOutcome(row)
+  const state = signs[status], folds = !!row.output || !!note
+  const line = <><Sign state={state} /><span className="cut">{row.command}</span><span className="call-end state" data-state={state}>{outcome}</span></>
+  return (
+    <div className="tools command">
+      <h2 className="unseen">Command</h2>
+      <div className="command-line">
+        {folds ? <button type="button" className="fold call" aria-expanded={open} onClick={() => conversation.toggle(command, !open)}>{line}<CaretRightIcon size={12} className="caret" /></button> : <div className="fold call">{line}</div>}
+        {row.status === "running" && <button type="button" className="button" onClick={() => void session.stopCommand(row.id)}>Stop command</button>}
+      </div>
+      {open && row.output && <pre className="output" role="group" aria-label="Output" tabIndex={0}>{linked(row.output).map((piece, i) => (
+        typeof piece === "string" ? piece : <Link key={i} href={piece.href}>{piece.href}</Link>
+      ))}</pre>}
+      {open && note && <p className="quiet">{note}</p>}
+    </div>
+  )
+}

@@ -29,7 +29,7 @@ Claude Code, Codex and Antigravity need their own installs.
 |---|---|
 | `cli/` | The `fern` binary: command line, relay and daemon |
 | `desktop/` | The Tauri app |
-| `heldout-app/` | The next window of the app, as a [preview for the browser](heldout-app/README.md) |
+| `heldout-app/` | A [preview for the browser](heldout-app/README.md) of the app's window, with scripted chats |
 | `prompts/`, `defaults/` | Text and roles sent to agents |
 | `server/` | Supabase Auth: its settings and migrations |
 | `docs/`, `docs-site/` | User docs and their site |
@@ -81,8 +81,8 @@ Install the packages with `bun install --cwd docs-site --frozen-lockfile`. `docs
 | Rebuild only the demo on the home page | `bun docs-site/demo/build.mjs` |
 
 - Edit `site/index.html`, `site/404.html` and `site/site.css` directly. The build adds the demo, the signs and the logo, which Git ignores.
-- The demo is the window in `heldout-app/` with a scripted job. After a change to its look, build it with `--stills` and commit the two pictures that stand in for it where scripts are off.
-- After a change to `heldout-app/src/tokens.css`, copy it to `site/tokens.css` and redraw the diagrams.
+- The demo is the window in `desktop/app/` with a scripted job of `heldout-app/`. After a change to its look, build it with `--stills` and commit the two pictures that stand in for it where scripts are off.
+- After a change to `desktop/app/src/tokens.css`, copy it to `site/tokens.css` and redraw the diagrams.
 - The How it works animation is `docs-site/src/pages/architecture.astro`, and its steps are in `docs-site/src/architecture/flows.mjs`.
 
 Maintainers release with [these rules](AGENTS.md#releases).

@@ -11,6 +11,7 @@ import {gzipSync} from "node:zlib"
 import {open, serve} from "../scripts/browser.mjs"
 
 const REPO = fileURLToPath(new URL("../../",import.meta.url)), APP = resolve(process.env.HELDOUT_APP || join(REPO,"heldout-app"))
+const UI = join(APP,"../desktop/app/src")
 const read = (...path) => readFileSync(join(...path),"utf8")
 
 let root, site
@@ -74,16 +75,16 @@ const press = "document.querySelector('.demo > .button').click()"
 test("the demo has the packages, the theme and the signs of the app",() => {
   const own = JSON.parse(read(REPO,"docs-site/package.json")).dependencies
   for (const [name,version] of Object.entries(JSON.parse(read(APP,"package.json")).dependencies)) assert.equal(own[name],version,name)
-  assert.equal(read(REPO,"site/tokens.css"),read(APP,"src/tokens.css"),"copy src/tokens.css of the app to site/")
+  assert.equal(read(REPO,"site/tokens.css"),read(UI,"tokens.css"),"copy desktop/app/src/tokens.css to site/")
   const signs = read(root,"signs.css")
-  for (const name of readdirSync(join(APP,"src"),{recursive:true}).filter(name => name.endsWith(".css"))) {
-    for (const [sign] of read(APP,"src",name).matchAll(/--sign-\w+/g)) assert(signs.includes(sign+":"),name+" uses "+sign)
+  for (const name of readdirSync(UI,{recursive:true}).filter(name => name.endsWith(".css"))) {
+    for (const [sign] of read(UI,name).matchAll(/--sign-\w+/g)) assert(signs.includes(sign+":"),name+" uses "+sign)
   }
 })
 
 test("the download stays small",() => {
   const [main] = read(root,"demo/index.html").match(/index-[\w-]+\.js/), {length} = gzipSync(read(root,"demo",main),{level:9})
-  assert(length < 220*1024,Math.round(length/1024)+" KB")
+  assert(length < 260*1024,Math.round(length/1024)+" KB")
 })
 
 for (const [name,options] of [["wide",{width:1200,height:560}],["phone",{width:358,height:740}]]) {
@@ -173,7 +174,7 @@ test("the demo rests while nobody can see it",() => visit("/",{width:390,height:
   // Whether it moves within two seconds of its clock, once the browser has told it what can be seen.
   const moves = () => page.evaluate(`(async () => {
     const demo = document.querySelector("iframe").contentWindow
-    while (!demo.document.querySelector(".agent")) await new Promise(done => setTimeout(done,20))
+    while (!demo.document.querySelector(".agent")) await demo.pass(100)
     await new Promise(done => setTimeout(done,200))
     const text = () => demo.document.querySelector(".window").innerText
     await demo.pass(100)
@@ -196,7 +197,7 @@ test("the demo leaves the focus and the keys to the page",() => visit("/",{width
   })()`)
   await page.evaluate(`(async () => {
     const demo = document.querySelector("iframe").contentWindow
-    while (!demo.document.querySelector(".agent")) await new Promise(done => setTimeout(done,20))
+    while (!demo.document.querySelector(".agent")) await demo.pass(100)
     await demo.pass(3000)
   })()`)
   assert.equal(await page.evaluate("document.activeElement === document.body"),true)

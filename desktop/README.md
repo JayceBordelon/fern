@@ -26,7 +26,7 @@ npm ci --prefix desktop --ignore-scripts
 
 ### macOS
 
-Install the Xcode Command Line Tools. The first script builds `desktop/dist/Fern Desktop.app`, the second packages it.
+Install the Xcode Command Line Tools. The first script builds [the page](#the-page) and `desktop/dist/Fern Desktop.app`, the second packages it.
 
 ```sh
 ./desktop/scripts/build-macos.sh
@@ -50,28 +50,34 @@ cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
 
 The script stages both executables, a desktop entry and an icon in `desktop/dist/linux`. The entry expects `fern-desktop` on `PATH`. Releases ship it prebuilt as `Fern-Desktop-linux-x64.tar.gz`.
 
-## The new page
+## The page
 
-`desktop/ui` ships by default. `desktop/app` (React, Vite, TypeScript) replaces it once its screens are drawn. Until then it shows a plain window that proves the parts below work.
+`desktop/app` (React, Vite, TypeScript) is the window that ships. The build scripts build it first. A plain `cargo` command in `src-tauri` needs its `dist` folder, which `npm run --prefix desktop/app build` writes.
 
 ```text
  Rust shell ── commands, events ── src/bridge   the only module that knows Tauri
                                       │
                                   src/state     stores without React, App joins them
-                                      │         src/lib: Markdown, diffs, streaming, routes of messages
-                                  src/parts     Markdown and code, kept by every screen
+                                      │         src/lib: Markdown, diffs, streaming, the tree of agents
+                                  src/parts     Markdown, code, signs, buttons, tips
                                       │
-                                  src/window    the plain window, replaced by the new screens
+                         ┌────────────┼────────────┐
+                   src/window    src/palette   src/screens
+                   the chat and  Search        what opens over the chat,
+                   the agents                  such as Settings
 ```
 
-A component reads a store with `useStore`, which renders it again only when that store changes. A streaming answer has a store of its own, so the conversation around it stays as it is.
+- A component reads a store with `useStore`, which renders it again only when that store changes. A streaming answer has a store of its own, so the conversation around it stays as it is.
+- A screen in `list` of `src/screens/screens.ts` has an entry in Search and its keys. `src/screens/Screens.tsx` draws the one that is open.
+- `src/screens/SignIn.tsx` stands in the place of the chat while `signedIn` of `src/state/app.ts` is false.
+- [The rules](../heldout-app/STANDARDS.md) say how the code is written, and [the preview](../heldout-app/README.md) plays scripted chats in the same window without Rust.
 
 | Task | Command, from the repository root |
 |---|---|
-| Build an app that ships it | `FERN_DESKTOP_UI=react ./desktop/scripts/build-macos.sh`, or `build-linux.sh` |
 | Develop with hot reload | `./desktop/scripts/dev.sh`, whose options go to the app |
-| Check its types, build and tests | `./scripts/ci desktop-page` |
-| Run it in the real shell with stand-in clients | `python3 desktop/tests/build-fixture.py --react --self-test`, then as under [Checks](#checks) |
+| Check its types, build, rules and tests, and those of the preview | `./scripts/ci desktop-page` |
+| Run it in the real shell with stand-in clients | [The automated run](tests/chat-evaluation.md#automated-run) |
+| Build an app with the page before it, `desktop/ui` | `FERN_DESKTOP_UI=old ./desktop/scripts/build-macos.sh`, or `build-linux.sh` |
 
 - `dev.sh` starts the engine it built, which would share the folder and the ports of an installed Fern. Set `FERN_HOME`, `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to keep them apart.
 - In development Vite sends the content security policy of `tauri.conf.json` plus what reloading needs. No build contains it.

@@ -4,17 +4,30 @@ import type { openImage } from "../lib/images"
 import { parseLink, viewerLink } from "../lib/links"
 import { pageTimers, type Timers } from "../lib/clock"
 import { pageClock, type Clock } from "../lib/stream"
+import { count } from "../lib/words"
+import { screens } from "../screens/screens"
 import { Agents } from "./agents"
+import { Chats } from "./chats"
 import { Edits } from "./edits"
 import { Questions } from "./questions"
 import { Session } from "./session"
-import { Settings } from "./settings"
+import { Settings, type Appearance } from "./settings"
 import { Store } from "./store"
 import { Terminal } from "./terminal"
 import { Viewer } from "./viewer"
 
+// What the user has to confirm, because it stops work or deletes something.
+export interface Confirmation {
+  title: string
+  text: string
+  // The words on the button that does it.
+  act: string
+  run: () => void
+}
+
 export interface AppOptions {
   bridge: Bridge
+  appearance?: Store<Appearance>
   // Whether the window is in the background, and whether the viewer would cover the message field.
   hidden?: () => boolean
   narrow?: () => boolean
@@ -31,13 +44,19 @@ export class App {
   readonly questions: Questions
   readonly settings: Settings
   readonly terminal: Terminal
-  // A page in the browser that the reader has to allow first.
-  readonly reference = new Store<string | null>(null)
+  readonly chats: Chats
+  readonly appearance: Store<Appearance>
+  // Whether somebody is signed in. Otherwise the daemon starts nothing, and the sign-in screen stands in the place of the chat.
+  readonly signedIn = new Store(true)
+  // Search. Once it is closed, the focus is back where it was. Once it is left, the focus belongs to what opens instead.
+  readonly search = new Store<"closed" | "open" | "left">("closed")
+  readonly confirmation = new Store<Confirmation | null>(null)
   private readonly bridge: Bridge
   private run = ""
 
-  constructor({ bridge, hidden = () => document.hidden, narrow = () => innerWidth < 960, openImage, clock = pageClock, timers = pageTimers }: AppOptions) {
+  constructor({ bridge, hidden = () => document.hidden, narrow = () => innerWidth < 960, openImage, clock = pageClock, timers = pageTimers, appearance = new Store("dark") }: AppOptions) {
     this.bridge = bridge
+    this.appearance = appearance
     const text = () => this.session.composer.text.get()
     this.questions = new Questions((text) => {
       const { conversation } = this.session
@@ -56,25 +75,52 @@ export class App {
       },
     })
     this.session = new Session({
-      bridge, clock, timers, openImage, questions: this.questions, view: this.viewer.suggest,
+      bridge, clock, timers, openImage, questions: this.questions, view: this.viewer.suggest, signedOut: () => this.signedIn.set(false),
       follow: (run) => {
         if (run === this.run) return
         this.run = run
-        this.reference.set(null)
         this.viewer.reset(run)
         this.edits.reset(run)
         void this.agents.follow(run)
       },
     })
-    this.session.state.subscribe(() => {
-      const { phase, model, driver, effort } = this.session.state.get()
+    const { state, conversation } = this.session
+    this.chats = new Chats((body) => bridge.invoke("session", { body }))
+    let known = ""
+    state.subscribe(() => {
+      const { phase, model, driver, effort, run, online, empty } = state.get(), now = [run, online, empty].join()
       this.agents.setLead({ state: phase ? "working" : "idle", model, harness: driver, effort })
+      // The first message names the chat, and a new one puts the last one among the earlier ones.
+      if (now === known || !online) return
+      known = now
+      void this.chats.refresh()
     })
+    const turns = () => {
+      const { waiting, more } = conversation.older.get()
+      this.agents.setTurns(conversation.turns, !waiting && !more)
+    }
+    for (const store of [conversation.past, conversation.live, conversation.older]) store.subscribe(turns)
+    this.session.open = (place) => {
+      if (place === "chat") this.newChat()
+      else if (place === "attach" || place === "model") this.session.composer.field?.[place]()
+      else screens.open(place)
+    }
     this.settings = new Settings(bridge, timers)
     this.terminal = new Terminal(bridge, (reason) => this.session.state.patch({ error: String(reason) }))
+    // Its commands can sign out too.
+    this.terminal.state.subscribe(() => {
+      if (!this.terminal.state.get()) void this.checkSignIn()
+    })
+    // Nothing leads around the sign-in screen.
+    this.signedIn.subscribe(() => {
+      if (this.signedIn.get()) return
+      this.search.set("closed")
+      this.confirmation.set(null)
+    })
   }
 
   async start() {
+    await this.checkSignIn()
     await this.agents.start()
     await this.terminal.start()
     void this.settings.checkTranslated()
@@ -84,6 +130,41 @@ export class App {
     } catch (reason) {
       this.session.state.patch({ error: String(reason) })
     }
+  }
+
+  // Signing out in a terminal, or a sign-in that the server ended, shows as soon as somebody looks. No answer changes nothing.
+  readonly checkSignIn = async () => {
+    try {
+      this.signedIn.set(await this.bridge.invoke("signed_in"))
+    } catch { /* The daemon still refuses what needs a sign-in. */ }
+  }
+
+  // Agents that run finish. Rejects with a reason to show.
+  readonly signOut = async () => {
+    await this.bridge.invoke("sign_out")
+    this.signedIn.set(false)
+  }
+
+  // A control that goes away with its click leaves the focus to the message field.
+  readonly focusField = () => this.session.composer.field?.focus()
+
+  // The daemon holds one open chat, so a new one closes it. What still runs ends with it, and the user has to say so.
+  readonly newChat = () => {
+    const { session, agents } = this, { run, empty, phase, commands } = session.state.get()
+    this.chats.close()
+    this.focusField()
+    if (!run || empty) return
+    const waiting = session.queue.size, working = agents.running.get().filter(({ state }) => !["failed", "stopped", "finished"].includes(state)).length
+    const work = [
+      phase && "the reply of the Orchestrator", working && count(working, "unfinished agent"), commands && count(commands, "command"),
+      session.handoffs.size && "a handoff", waiting && count(waiting, "waiting message"),
+    ].filter(Boolean)
+    if (!work.length) return void session.restart()
+    this.confirmation.set({
+      title: "Stop the work and start a new chat?",
+      text: "This ends " + new Intl.ListFormat("en").format(work as string[]) + ". What agents have changed on disk is kept.",
+      act: "Stop and start a new chat", run: () => void session.restart(true),
+    })
   }
 
   // The window goes to the background or closes, so what only it knows must not get lost.
@@ -96,17 +177,18 @@ export class App {
   // once.
   readonly follow = (href: string, from?: { path: string; agent?: string }) => {
     const link = parseLink(href)
-    if (link?.external) return this.reference.set(new URL(href).href)
+    if (link?.external) return this.browse(new URL(href).href)
     const file = viewerLink(href, from?.path)
     if (file) void this.viewer.open({ ...file, agent: from?.agent })
   }
 
-  readonly openReference = async (allowed: boolean) => {
-    const href = this.reference.get(), { run } = this
-    this.reference.set(null)
-    if (!allowed || !href) return
-    await this.bridge.invoke("open_reference", { href }).catch((reason) => {
-      if (run === this.run) this.session.state.patch({ error: String(reason) })
+  // A page in the browser, which the reader has to allow first.
+  private browse(href: string) {
+    const { run } = this
+    this.confirmation.set({
+      title: "Open this page in your browser?", text: href, act: "Open", run: () => void this.bridge.invoke("open_reference", { href }).catch((reason) => {
+        if (run === this.run) this.session.state.patch({ error: String(reason) })
+      }),
     })
   }
 }

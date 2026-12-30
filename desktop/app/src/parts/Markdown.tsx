@@ -23,7 +23,7 @@ function Plain({ node }: { node: Node }) {
     case "root": return <>{draw(children)}</>
     case "hr": case "br": { const Tag = tag; return <Tag /> }
     case "codeblock": return <pre data-language={node.language}><Code lines={children.filter((child) => Array.isArray(child))} /></pre>
-    case "link": return <button type="button" className="link" title={node.title} onClick={() => follow(node.href!)}>{draw(children)}</button>
+    case "link": return <button type="button" className="link" title={node.title} onClick={() => follow(node.href ?? "")}>{draw(children)}</button>
     case "check": return <input type="checkbox" aria-label="Task" checked={!!node.checked} disabled />
     case "table": return <div className="table" role="region" aria-label="Table" tabIndex={0}><table>{draw(children)}</table></div>
     case "th": case "td": { const Tag = tag; return <Tag style={{ textAlign: node.align }}>{draw(children)}</Tag> }
@@ -37,11 +37,13 @@ function Formula({ source, children }: { source: string; children: ReactNode }) 
   const host = useRef<HTMLDivElement>(null), [drawn, setDrawn] = useState(false)
   useEffect(() => {
     let gone = false
-    void Promise.all([import("temml"), import("temml/dist/Temml-Local.css")]).then(([{ default: temml }]) => {
-      if (gone) return
-      temml.render(source, host.current!, { displayMode: true, trust: false, throwOnError: true, maxExpand: 250, maxSize: [20, 20] })
+    const load = async () => {
+      const [{ default: temml }] = await Promise.all([import("temml"), import("temml/dist/Temml-Local.css")])
+      if (gone || !host.current) return
+      temml.render(source, host.current, { displayMode: true, trust: false, throwOnError: true, maxExpand: 250, maxSize: [20, 20] })
       setDrawn(true)
-    }).catch(() => {})
+    }
+    load().catch(() => {})
     return () => {
       gone = true
     }

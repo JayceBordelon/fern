@@ -12,8 +12,8 @@ function storedAppearance(): Appearance {
   let mode: string | null = null
   try {
     mode = localStorage.getItem(appearanceKey)
-  } catch { /* Follow the system without storage. */ }
-  return mode === "light" || mode === "dark" ? mode : "system"
+  } catch { /* Dark without storage. */ }
+  return mode === "light" || mode === "system" ? mode : "dark"
 }
 
 // The theme of the page: `data-appearance` on its root is always "light" or "dark".

@@ -36,7 +36,7 @@ IMAGE, MARGIN, RADIUS = 1024, 100, 214.3
 # The pixels of one unit of the mark on the app icon and on the link preview. 32 keeps the icon sharp at every size down to 32 px.
 ICON_UNIT, PREVIEW_UNIT, PREVIEW = 32, 12, (1200, 630)
 
-# The colors of the app, by their names in heldout-app/src/tokens.css.
+# The colors of the app, by their names in desktop/app/src/tokens.css.
 THEMES = {
     "dark": {"window": "#0a0a0a", "text": "#ededed", "accent": "#5cadff"},
     "light": {"text": "#1a1a1a", "accent": "#1f4e96"},

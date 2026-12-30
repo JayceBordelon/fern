@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "vitest"
 import { Crew } from "../src/lib/crew"
-import { branches, outline, route, type Branch, type Folds } from "../src/lib/outline"
+import { outline, route } from "../src/lib/outline"
 import { agent, event, run, task } from "./roster"
 
 const lead = { state: "working", model: "claude-opus-5-6" }
@@ -28,44 +28,28 @@ test("Rows join in either order, with assigned, waiting and inherited identities
     assert.equal(crew.row(task(4, { run_id: "r8" })), null)
     const data = outline(view(crew))
     assert.deepEqual(list(data.all), ["t2", "t1", "t3", "a01"])
-    assert.equal(data.count, 3)
-    assert.equal(data.queued, 1)
-    assert.equal(data.slots, 7)
-    assert.equal(data.nodes.get("t2")!.extra, "After t1")
+    assert.equal(data.nodes.get("t2")!.reason, "After t1")
     assert.equal(data.nodes.get("t1")!.status, "Waiting on CI")
     const sub = data.nodes.get("a01")!
     assert.equal(sub.id, "s1")
     assert.equal(sub.depth, 3)
     assert.equal(sub.model, "Opus 5.5")
-    assert.ok(sub.inherited && sub.via)
-    assert.deepEqual(list(data.running), ["t3"])
+    assert.ok(sub.via)
   }
 })
 
-test("The count of running agents agrees with their rows once Fern is gone", () => {
+test("An agent of a daemon that is gone is offline", () => {
   const crew = new Crew(run)
-  for (const row of [
-    task(1),
-    agent(1),
-    { event: { run_id: run, agent_id: "w1", kind: "agent_start" } },
-    { queue: { run_id: run, paused: null, running: 1 } },
-  ])
-    crew.row(row)
-  for (const [connection, slots, status] of [
-    ["live", 1, "In progress"],
-    ["connecting", 1, "Starting"],
-    ["disconnected", 0, "Offline"],
-  ] as const) {
-    const data = outline({ ...crew.view(connection), lead })
-    assert.deepEqual([data.slots, data.nodes.get("t1")!.status], [slots, status], connection)
-  }
+  for (const row of [task(1), agent(1), event("w1", "agent_start")]) crew.row(row)
+  for (const [connection, status] of [["live", "In progress"], ["connecting", "Starting"], ["disconnected", "Offline"]] as const)
+    assert.equal(outline({ ...crew.view(connection), lead }).nodes.get("t1")!.status, status, connection)
 })
 
 test("An Orchestrator without agents says so", () => {
   assert.equal(outline(view(new Crew(run))).nodes.get("lead")!.status, "No tasks yet")
 })
 
-test("A subagent that never reports a start stays out of the tree and the count", () => {
+test("A subagent that never reports a start stays out of the tree", () => {
   const crew = new Crew(run)
   const rows = () => list(outline(view(crew)).all)
   for (const row of [
@@ -76,11 +60,8 @@ test("A subagent that never reports a start stays out of the tree and the count"
   ])
     crew.row(row)
   assert.deepEqual(rows(), ["t1"])
-  assert.equal(outline(view(crew)).count, 1)
   crew.row({ event: { run_id: run, agent_id: "a01", kind: "agent_start" } })
   assert.deepEqual(rows(), ["t1", "a01"])
-  crew.row({ event: { run_id: run, agent_id: "a01", kind: "agent_end", ok: 1 } })
-  assert.equal(outline(view(crew)).count, 1)
 })
 
 test("Helpers cut off with their worker stop, even through a follow-up, and a late end corrects them", () => {
@@ -128,63 +109,23 @@ test("Parent and Orchestrator claims retain the task id without adding agents", 
     task(3, { claimed_by: "w1", parent_task_id: "t1", created_by: "w1" }),
   ])
     crew.row(row)
-  const { agents, count, nodes } = outline(view(crew))
-  assert.equal(count, 1)
+  const { agents, nodes } = outline(view(crew))
   assert.equal(agents.get("w1")!.key, "t1")
   assert.equal(nodes.get("t2")!.role, "Orchestrator")
   assert.equal(nodes.get("t3")!.role, "Coder")
   assert.equal(nodes.get("t3")!.parent!.key, "t1")
 })
 
-test("A fold hides its rows, a long queue ends after five and finished work folds into a count", () => {
-  const crew = new Crew(run)
-  crew.row(task(1))
-  const child = { parent_task_id: "t1", created_by: "w1" }
-  for (const n of Array.from({ length: 9 }, (_, i) => i + 2)) crew.row(task(n, { ...child, state: "queued", claimed_by: null }))
-  const folds = (): { [name in keyof Folds]: Set<string> } => ({ folded: new Set(), history: new Set(), extra: new Set() })
-  const prefs = folds()
-  const rows = (settings = prefs) => branches(outline(view(crew)).root, settings)
-  const title = (branch?: Branch) => branch && branch.type !== "row" && branch.title
-  const row = (key: string) => rows().flatMap((branch) => (branch.type === "row" && branch.key === key ? branch.row : []))[0]!
-  assert.equal(title(rows().at(-1)), "+4 queued")
-  crew.row(task(9, child))
-  assert.equal(rows().at(-1)?.key, "t9")
-  prefs.folded.add("t1")
-  prefs.extra.add("t1")
-  assert.deepEqual(list(rows()), ["lead", "t1"])
-  assert.equal(title(rows(folds()).at(-2)), "+3 queued")
-  prefs.folded.clear()
-  assert.deepEqual(list(rows()).slice(-3), ["t8", "t9", "t10"])
-  crew.row(task(8, { ...child, state: "done", result: "Passed" }))
-  crew.row(task(9, { ...child, state: "cancelled" }))
-  crew.row(task(12, { parent_task_id: "t8", state: "stopped" }))
-  crew.row(task(10, { ...child, state: "cancelled", reason: "Interrupted by a restart" }))
-  assert.equal(title(rows().find(({ type }) => type === "history")), "1 done · 1 cancelled · 1 stopped · 1 ended")
-  prefs.history.add("t1")
-  assert.equal(row("t8").result, "Passed")
-  const ended = row("t10")
-  assert.equal(ended.status + " · " + ended.extra, "Ended · Interrupted by a restart")
-})
-
-test("An unsettled descendant keeps finished parents in place and the queue explains pauses", () => {
+test("The queue explains its pause, and a restart ends a task that nobody cancelled", () => {
   const crew = new Crew(run)
   for (const row of [
-    task(1, { state: "done" }),
-    task(2, { parent_task_id: "t1", state: "failed" }),
-    task(3, { state: "queued", claimed_by: null }),
+    task(1, { state: "cancelled", reason: "Interrupted by a restart" }),
+    task(2, { state: "queued", claimed_by: null }),
     { queue: { run_id: run, running: 0, paused: "Start limit" } },
   ])
     crew.row(row)
-  const data = outline(view(crew))
-  assert.equal(data.paused, "Start limit")
-  assert.equal(data.queued, 1)
-  assert.equal(data.done, 1)
-  assert.deepEqual(list(branches(data.root, { folded: new Set(), history: new Set(), extra: new Set() })), [
-    "lead",
-    "t1",
-    "t2",
-    "t3",
-  ])
+  const { paused, nodes } = outline(view(crew))
+  assert.deepEqual([paused, nodes.get("t2")!.reason, nodes.get("t1")!.status], ["Start limit", "Paused", "Ended"])
 })
 
 test("Trace both directions through the actual fork and light a hidden endpoint's visible ancestor", () => {
@@ -246,5 +187,4 @@ test("Engine stream joins pickup, repeated referral and relay with no extra exch
     crew.traffic.map((m) => m.kind),
     ["brief", "question", "answer"],
   )
-  assert.equal(outline(view(crew)).slots, 1)
 })

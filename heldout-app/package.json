@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
-    "check": "tsc -b && oxlint",
+    "build": "tsc && vite build",
+    "check": "tsc && cd .. && oxlint -c heldout-app/.oxlintrc.json heldout-app/src heldout-app/tests heldout-app/vite.config.ts desktop/app/src/window desktop/app/src/palette desktop/app/src/parts desktop/app/src/screens",
     "test": "vitest run",
     "preview": "vite preview"
   },

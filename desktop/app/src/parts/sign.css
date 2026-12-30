@@ -1,0 +1,45 @@
+/* How an agent, a tool call or a step stands: the drawing of its state, as wide as one character. */
+.sign { display: grid; flex: none; place-items: center; width: 1ch; height: var(--small-line); margin-right: 1ch; color: var(--quiet) }
+.sign::before { content: ""; width: 12px; height: 12px; background: currentcolor; mask: var(--drawing) center / contain no-repeat }
+.sign[data-state="asks"] { --drawing: var(--sign-asks); color: var(--accent) }
+.sign[data-state="failed"] { --drawing: var(--sign-failed); color: var(--failed) }
+.sign[data-state="returned"] { --drawing: var(--sign-returned); color: var(--returned) }
+.sign:is([data-state="queued"], [data-state="stopped"]) { --drawing: var(--sign-queued) }
+.sign[data-state="finished"] { --drawing: var(--sign-finished); color: var(--finished) }
+/* Work is a circle that fills up with the progress. It is never empty like the one for queued, and half full where nobody knows
+   the progress. */
+@property --share { syntax: "<number>"; inherits: true; initial-value: 0.5 }
+.sign[data-state="working"] { color: var(--text); transition: --share 0.3s steps(6) }
+.sign[data-state="working"]::before {
+  width: 10px; height: 10px; padding: 1px; border: 1px solid; border-radius: 50%; mask: none;
+  background: conic-gradient(currentcolor calc(max(0.1, var(--share)) * 1turn), transparent 0) content-box;
+}
+
+/* The word for a state. What goes as planned is quiet, a failure is red, and what needs the user is inverse text, the strongest
+   of all. */
+.state { color: var(--quiet) }
+.state[data-state="returned"] { color: var(--returned) }
+.state[data-state="failed"] { color: var(--failed); font-weight: var(--strong) }
+.state[data-state="asks"] { background: var(--accent); box-shadow: 3px 0 var(--accent), -3px 0 var(--accent); color: var(--window); font-weight: var(--strong) }
+
+/* Stands before what the user writes, in the message field and in the conversation. */
+.prompt { flex: none; width: 14px; height: var(--ui-line); background: var(--accent); mask: var(--sign-prompt) center / contain no-repeat }
+
+/* Lines as the command `tree` prints them, down from the entry above and across to each one. The first line of an entry is
+   --line high. */
+.branches > li { position: relative; padding-left: 3ch }
+.branches > li::before, .branches > li:not(:last-child)::after { content: ""; position: absolute; top: 0; left: 0.5ch; border-left: 1px solid var(--edge) }
+.branches > li::before { width: 2ch; height: calc(var(--line) / 2 + 0.5px); border-bottom: 1px solid var(--edge) }
+.branches > li:not(:last-child)::after { bottom: 0 }
+
+/* What runs right now. The text gets wider by one character at a time, and the block behind it follows in the layout, so nothing
+   can come between them. It blinks for a few seconds after each new text. */
+.printed { display: flex; min-width: 0 }
+.printed > .cut { animation: print calc(var(--length) * 14ms) steps(var(--length)) }
+.printed::after { content: ""; flex: none; width: 1ch; height: 13px; margin-top: 2.5px; background: var(--quiet); animation: blink 1.1s step-end 4 }
+@keyframes print { from { max-width: 0; text-overflow: clip } to { max-width: calc(var(--length) * 1ch); text-overflow: clip } }
+@keyframes blink { 55% { opacity: 0 } }
+@media (prefers-reduced-motion: reduce) {
+  .sign[data-state="working"] { transition: none }
+  .printed > .cut, .printed::after { animation: none }
+}

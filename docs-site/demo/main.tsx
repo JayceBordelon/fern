@@ -8,10 +8,10 @@ import type { Appearance } from "@app/state/settings"
 import { Store } from "@app/state/store"
 import { useStore } from "@app/state/use"
 import { begin } from "@heldout/preview/session"
-import { Window } from "@heldout/window/Window"
+import { Window } from "@app/window/Window"
 import "@fontsource-variable/geist/wght.css"
 import "@fontsource-variable/geist-mono/wght.css"
-import "@heldout/base.css"
+import "@app/base.css"
 import "@heldout/preview/preview.css"
 import "./demo.css"
 
@@ -19,13 +19,14 @@ import "./demo.css"
 const busy = 16, still = 30
 // Milliseconds to read the question and the last message.
 const reading = 6000, resting = 9000
+const answer = "Run them over 10 minutes"
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)")
 const appearance = new Store<Appearance>("dark")
 const session = (at: number) => begin({ chat: "run", at, pause: false }, appearance)
 
 function Demo() {
-  const [{ id, app, playback }, setSession] = useState(() => session(calm.matches ? still : busy))
+  const [{ id, app, host, playback }, setSession] = useState(() => session(calm.matches ? still : busy))
   const [wanted, setWanted] = useState(!calm.matches), [seen, setSeen] = useState(true), node = useRef<HTMLDivElement>(null)
   const playing = useStore(playback.playing)
   useEffect(() => playback.start(), [playback])
@@ -43,28 +44,31 @@ function Demo() {
   }, [])
   // The demo does what the user would do.
   useEffect(() => {
-    const chat = app.current.get()
+    const { questions } = app
     let cancel = () => {}
-    const answer = () => {
-      const [question] = chat.questions.get()
+    const reply = () => {
+      const { open } = questions.state.get()
       cancel()
-      if (question) cancel = playback.later(reading, () => chat.send(question.options[0]!))
+      if (open) cancel = playback.later(reading, () => {
+        app.session.composer.type(answer)
+        void app.session.submit()
+      })
     }
-    answer()
+    reply()
     const stops = [
-      chat.questions.subscribe(answer),
-      chat.head.subscribe(() => {
-        if (chat.head.get().state === "finished") playback.later(resting, () => setSession(session(0)))
+      questions.state.subscribe(reply),
+      host.job.finished.subscribe(() => {
+        if (host.job.finished.get()) playback.later(resting, () => setSession(session(0)))
       }),
     ]
     return () => {
       cancel()
       for (const stop of stops) stop()
     }
-  }, [app, playback])
+  }, [app, host, playback])
   return (
     <div className="demo" ref={node} data-paused={!playing || undefined}>
-      <div className="frame" inert>
+      <div className="frame" data-lights inert>
         <div className="lights"><i /><i /><i /></div>
         <Window key={id} app={app} />
       </div>

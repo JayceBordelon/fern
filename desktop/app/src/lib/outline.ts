@@ -7,7 +7,6 @@ import { clean, line } from "./text"
 
 const over = ["done", "cancelled", "stopped", "ended"]
 export const closed = (row: { state: string }) => over.includes(row.state)
-export const busy = (row: { state: string }) => row.state === "working" || row.state === "starting"
 
 export interface Node {
   key: string
@@ -22,7 +21,6 @@ export interface Node {
   // Who has to answer its first open question.
   asked?: string
   questionCount?: number
-  questionText?: string
   children: Node[]
   // Everything below it, in the order of the tree.
   nested: Node[]
@@ -34,8 +32,6 @@ export interface Node {
   model: string
   // Reached through Antigravity.
   via: boolean
-  // It shows the model of its parent, because its own is not known.
-  inherited?: boolean
   // How its model and effort were chosen.
   choice: string[]
   brief?: string
@@ -48,9 +44,11 @@ export interface Node {
   access?: string
   workspace?: string
   position: number
-  // What the row says about its state, and a second line for why.
+  // When it began, and when it was over.
+  since: number
+  ended: number
+  // What it says about its state.
   status: string
-  extra: string
 }
 
 export interface Lead {
@@ -114,7 +112,7 @@ export type Outline = ReturnType<typeof outline>
 export function outline({ lead, tasks, queue, workers, connection }: OutlineView) {
   const root: Node = {
     key: "lead", agent: "lead", role: "Orchestrator", title: "Orchestrator", state: lead.state, choice: choice(null, lead.effort),
-    children: [], nested: [], depth: 0, position: 0, status: "", extra: "", ...identity(lead.model, lead.harness),
+    children: [], nested: [], depth: 0, position: 0, since: 0, ended: 0, status: "", ...identity(lead.model, lead.harness),
   }
   const nodes = new Map([[root.key, root]]), agents = new Map([["lead", root]])
   const roster = new Map(workers.map((worker) => [worker.id, worker]))
@@ -142,7 +140,7 @@ export function outline({ lead, tasks, queue, workers, connection }: OutlineView
       key, agent, id: (self ? task!.task_id : agent && (worker?.alias || agent)) || key, role, sub, state, asked,
       children: [], nested: [], depth: 0, task, grade: grade(task, queue?.attempts),
       title: line(task?.title || worker?.title, 16384) || role,
-      questionCount: questions.length, questionText: questions.map(({ text }) => text).join(" · "),
+      questionCount: questions.length,
       brief: clean(task?.brief, 16384), result: clean(task?.result || worker?.reply?.text, 16384),
       progress: worker?.progress?.join("/"),
       reason: state === "queued" ? queuedReason(task!, tasks, paused) : line(task?.reason || worker?.reason),
@@ -150,7 +148,8 @@ export function outline({ lead, tasks, queue, workers, connection }: OutlineView
       choice: choice(task?.chosen_by, worker?.effort || task?.effort, worker?.effortSource),
       access: worker?.access ?? (task?.full_access == null ? "" : task.full_access ? "full" : "limited"),
       workspace: worker?.workspace || task?.workspace,
-      position: task?.position ?? worker?.order ?? 0, status: "", extra: "",
+      position: task?.position ?? worker?.order ?? 0, since: task?.created_ms ?? worker?.since ?? 0,
+      ended: task?.finished_ms ?? worker?.changed ?? 0, status: "",
       ...identity(self ? lead.model : worker?.model || task?.model, self ? lead.harness : worker?.harness),
     }
     nodes.set(key, row)
@@ -170,86 +169,15 @@ export function outline({ lead, tasks, queue, workers, connection }: OutlineView
     row.depth = depth
     if (row.sub && row.family === "pending") {
       const { family, model, via } = row.parent!
-      Object.assign(row, { family, model, via, inherited: true })
+      Object.assign(row, { family, model, via })
     }
     row.children.sort((a, b) => Number(a.sub) - Number(b.sub) || a.position - b.position)
     for (const child of row.children) visit(child, depth + 1)
     row.nested = row.children.flatMap((child) => [child, ...child.nested])
-    const graded = row.state === "done" ? row.grade : undefined
-    row.status = graded ? graded.label : status(row)
-    row.extra = graded ? "" : closed(row) || row.state === "failed" ? line(row.reason || row.result, 90) :
-      row.state === "queued" ? row.reason! : ""
+    row.status = (row.state === "done" && row.grade?.label) || status(row)
   }
   visit(root, 0)
-  const active = [...agents.values()].filter((row) => row !== root && !closed(row))
-  const running = active.filter((row) => !row.sub && busy(row)), all = root.nested
-  const count = (test: (row: Node) => boolean) => all.filter(test).length
-  return {
-    root, nodes, agents, all, running, paused, count: active.length,
-    // The queue counts for a live daemon only. Without one the rows know better.
-    slots: connection === "live" ? queue?.running ?? running.length : running.length,
-    queued: count(({ state }) => state === "queued"), done: count(({ state }) => state === "done"), finished: count(closed),
-  }
-}
-
-// What the reader opened and closed, by the key of a row.
-export interface Folds {
-  folded: ReadonlySet<string>
-  history: ReadonlySet<string>
-  extra: ReadonlySet<string>
-}
-
-// A line that stands for several rows: finished work, or a long queue.
-export interface Group {
-  type: "history" | "more"
-  key: string
-  parent: Node
-  depth: number
-  title: string
-  expanded: boolean
-  done?: boolean
-  recheck?: string
-}
-
-export type Branch = { type: "row"; key: string; row: Node; depth: number; folded: boolean } | Group
-
-// The rows on screen. Finished work folds into one line, except the rows in `hold`.
-export function branches(root: Node, { folded, history, extra }: Folds, hold: ReadonlySet<string> = new Set()) {
-  const list: Branch[] = []
-  const settled = (row: Node): boolean => closed(row) && !hold.has(row.key) && row.children.every(settled)
-  function walk(row: Node) {
-    const { key, children } = row, shut = folded.has(key) && !!children.length
-    list.push({ type: "row", key, row, depth: row.depth, folded: shut })
-    if (shut) return
-    const group = (type: Group["type"], title: string, expanded: boolean, more: Partial<Group> = {}) =>
-      list.push({ type, key: type + "-" + key, parent: row, depth: row.depth + 1, title, expanded, ...more })
-    const past = children.filter(settled), pending = children.filter(({ state }) => state === "queued")
-    const show = history.has(key)
-    let counted = false
-    for (const child of children) {
-      if (past.includes(child)) {
-        if (!counted) {
-          const results = past.flatMap((result) => [result, ...result.nested])
-          const title = over.flatMap((state) => {
-            const count = results.filter((result) => result.state === state).length
-            return count ? [count + " " + state] : []
-          }).join(" · ")
-          const check = show ? undefined : results.find(({ grade }) => grade?.tone === "recheck")
-          group("history", title, show, { done: results.some(({ state }) => state === "done"), recheck: check?.grade?.note })
-          counted = true
-        }
-        if (!show) continue
-      }
-      if (pending.length > 6 && pending.indexOf(child) >= 5) {
-        const open = extra.has(key)
-        if (pending[5] === child) group("more", "+" + (pending.length - 5) + " queued", open)
-        if (!open) continue
-      }
-      walk(child)
-    }
-  }
-  walk(root)
-  return list
+  return { nodes, agents, all: root.nested, paused }
 }
 
 export interface Route {

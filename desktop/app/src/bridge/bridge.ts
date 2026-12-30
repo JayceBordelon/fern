@@ -1,9 +1,10 @@
 // The only module that talks to the Rust shell. Tests hand the app another `Bridge`.
+import { renamed } from "../product"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import type {
   AgentMessage, Awake, ChangedFiles, ChatInfo, Connections, ConsoleEvent, Document, Failure, Harness, Impact, LedgerBody,
-  LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, ViewRequest,
+  LedgerRow, LiveStatus, MemoryBody, MemoryChange, MemoryList, Recalled, RosterRow, Row, SessionBody, SessionEvent, StoredChat, ViewRequest,
 } from "./data"
 
 type Reply<Args, Result> = { args: Args; result: Result }
@@ -12,6 +13,13 @@ type Shell = { key: number; workspace: string; cols: number; rows: number; mode:
 // Every command of the shell with its arguments and its result. A new command needs one line here.
 export interface Commands {
   chat_info: Reply<undefined, ChatInfo>
+  signed_in: Reply<undefined, boolean>
+  // The email is for the window alone.
+  account: Reply<undefined, { email: string } | null>
+  // Ends once the browser has come back, and rejects with a reason to show.
+  sign_in: Reply<undefined, null>
+  sign_in_cancel: Reply<undefined, null>
+  sign_out: Reply<undefined, null>
   session_open: Reply<undefined, null>
   session: Reply<{ body: SessionBody }, SessionResult>
   follow: Reply<{ run: string }, null>
@@ -52,7 +60,7 @@ export interface Events {
 }
 
 // These two commands answer each operation differently, so whoever asks knows what comes back.
-export type SessionResult = { rows?: Row[]; more?: boolean } | null
+export type SessionResult = { rows?: Row[]; more?: boolean; chats?: StoredChat[] } | null
 export type LocalResult =
   | MemoryList
   | Recalled
@@ -77,7 +85,7 @@ export class BridgeError extends Error {
 
   constructor(reason: unknown) {
     const { message, code, agents } = (typeof reason === "object" && reason ? reason : {}) as Partial<BridgeError>
-    super(String(message ?? reason))
+    super(renamed(String(message ?? reason)))
     this.name = "BridgeError"
     this.code = code
     this.agents = agents

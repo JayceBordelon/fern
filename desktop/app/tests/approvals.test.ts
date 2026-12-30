@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 import type { ApprovalRequest, QuestionsRequest } from "../src/bridge/data"
-import { Approvals, inquiryAnswer, type Inquiry } from "../src/state/approvals"
+import { Approvals, type Inquiry } from "../src/state/approvals"
 import { handClock } from "./clock"
 
 const tick = () => new Promise((resolve) => setTimeout(resolve))
@@ -185,7 +185,7 @@ test("Questions and forms send only filled fields", async () => {
   const { approvals, sent, wait, review } = setup()
   approvals.add({ type: "questions", request: 1, questions: [{ id: "color", question: "Which color?" }, { id: "why", question: "Why?" }] })
   approvals.add(tool(2, undefined, { fields: [{ id: "app", label: "App", options: ["Preview"], required: true }] }))
-  expect(review()).toMatchObject({ title: "Fern needs your input", deny: "Skip", allow: "Reply", status: "1 more waiting" })
+  expect(review()).toMatchObject({ title: "Heldout needs your input", deny: "Skip", allow: "Reply", status: "1 more waiting" })
   await approvals.decide("once", { color: "Green", why: "" })
   wait(400)
   await approvals.decide("once", { app: "Preview" })
@@ -200,22 +200,30 @@ const questions: QuestionsRequest = { type: "questions", claude: true, request: 
 ] }
 const single = { ...questions, questions: questions.questions.slice(0, 1) }
 
-test("Questions of Claude stay in the conversation and need every answer or a skip", async () => {
-  const { approvals, inquiries, sent } = setup()
+test("Questions of Claude come one at a time, and all answers go out after the last one", async () => {
+  const { approvals, inquiries, sent } = setup(), sentAnswers = () => sent.map(({ answers }) => answers)
   approvals.add(questions)
   const [inquiry] = inquiries
-  await inquiry!.submit({ 0: "Next" }, false)
-  expect([sent, inquiry!.state.get().problem, approvals.size, approvals.review.get()]).toEqual([[], "Answer each question or skip.", 1, null])
-  const answers = { 0: "Next", 1: inquiryAnswer(["Tests", "Lint"], " <script> ") }
-  await Promise.all([inquiry!.submit(answers, false), inquiry!.submit(answers, false)])
-  expect(sent).toEqual([{ request: 8, allow: true, answers: { 0: "Next", 1: "Tests, Lint, <script>" } }])
-  expect([approvals.size, inquiry!.state.get().state]).toEqual([0, "answered"])
-  // Skipping keeps the answers that are there, except for a single question.
+  expect([approvals.size, approvals.review.get(), approvals.asked.get()]).toEqual([1, null, [inquiry]])
+  inquiry!.answer("Main")
+  inquiry!.back()
+  inquiry!.answer(" Next ")
+  expect([sent, inquiry!.state.get().at]).toEqual([[], 1])
+  inquiry!.answer("Tests, <script>")
+  inquiry!.answer("Tests again")
+  await tick()
+  expect(sent).toEqual([{ request: 8, allow: true, answers: { 0: "Next", 1: "Tests, <script>" } }])
+  expect([approvals.size, approvals.asked.get(), inquiry!.state.get().state]).toEqual([0, [], "answered"])
+  // Skipping one keeps the answer to the other, also when it takes an answer back.
   approvals.add(questions)
-  await inquiries[1]!.submit({ 1: "Lint" }, true)
+  inquiries[1]!.answer("Main")
+  inquiries[1]!.back()
+  inquiries[1]!.answer()
+  inquiries[1]!.answer("Lint")
   approvals.add(single)
-  await inquiries[2]!.submit({ 0: "Next" }, true)
-  expect(sent.slice(1).map(({ answers }) => answers)).toEqual([{ 1: "Lint" }, {}])
+  inquiries[2]!.answer()
+  await tick()
+  expect(sentAnswers().slice(1)).toEqual([{ 1: "Lint" }, {}])
 })
 
 test("A failed answer can be sent again, and a withdrawn question cannot", async () => {
@@ -224,10 +232,11 @@ test("A failed answer can be sent again, and a withdrawn question cannot", async
     throw "offline"
   }
   approvals.add(single)
-  await inquiries[0]!.submit({ 0: "release" }, false)
+  inquiries[0]!.answer("release")
+  await tick()
   expect([errors, approvals.size, inquiries[0]!.state.get().state]).toEqual([["offline"], 1, "open"])
   approvals.remove(8)
-  await inquiries[0]!.submit({ 0: "release" }, false)
+  inquiries[0]!.answer("release")
   expect([sent.length, inquiries[0]!.state.get().state]).toEqual([1, "closed"])
 })
 
@@ -237,11 +246,11 @@ test.each([[null, "answered"], [{ code: "offline" }, "answered"], [{ code: "gone
     let answered = () => {}
     ui.reply = () => new Promise<void>((resolve, reject) => (answered = () => (failure ? reject(failure) : resolve())))
     approvals.add(single)
-    const answer = inquiries[0]!.submit({ 0: "Next" }, false)
+    inquiries[0]!.answer("Next")
     // The daemon tells every window before it answers this one, and the number can already belong to another question.
     approvals.remove(8)
     approvals.add(questions)
     answered()
-    await answer
-    expect([inquiries[0]!.state.get(), approvals.size, errors]).toEqual([{ state, answers: { 0: "Next" }, problem: "" }, 1, []])
+    await tick()
+    expect([inquiries[0]!.state.get(), approvals.size, errors]).toEqual([{ state, answers: { 0: "Next" }, at: 0 }, 1, []])
   })

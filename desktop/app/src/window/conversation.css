@@ -1,0 +1,101 @@
+/* Text for assistive technology has no place in the layout. Here it scrolls with the rest. */
+.log { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; padding: var(--space-m) var(--margin) }
+/* The line with the agents lies over the first space, also before there is one, so it moves nothing. */
+@container window (width < 832px) { .log { padding-top: calc(var(--space-m) + var(--control-m)); scroll-padding-top: calc(var(--space-m) + var(--control-m)) } }
+/* Its height counts every margin, so the text can keep its place to the pixel. */
+.log > .column { display: flow-root }
+
+/* Reading. */
+.said {
+  position: relative; margin: var(--space-xxl) 0 var(--space-xl); padding-left: var(--space-xl);
+  font: var(--medium) var(--ui) / var(--ui-line) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.said > .prompt { position: absolute; top: 0; left: 0 }
+.column > :first-child + .said, .column > [role="log"]:first-child > :first-child + .said { margin-top: var(--space-s) }
+.reply { max-width: 680px; font-size: var(--body); line-height: var(--body-line); overflow-wrap: anywhere }
+/* Text keeps the distance of a paragraph from other text, from the end of a turn and from an opened list. A folded line stays
+   close to its reply. */
+.reply > * + *, :is(.reply, .ending, .tools:has([aria-expanded="true"])) + .reply { margin-top: var(--space-m) }
+.reply :is(ul, ol) { padding-left: var(--space-xl) }
+.reply ul { list-style: disc }
+.reply ol { list-style: decimal }
+.reply li + li { margin-top: var(--space-xs) }
+.reply li::marker { color: var(--quiet) }
+.reply strong { font-weight: var(--strong) }
+.reply :is(h1, h2, h3, h4) { font-size: var(--body); font-weight: var(--strong); margin-top: var(--space-xl) }
+.reply :not(pre) > code { font-size: var(--ui) }
+.reply .table { overflow-x: auto }
+.reply table { border-collapse: collapse; font-size: var(--ui); line-height: var(--ui-line) }
+.reply :is(th, td) { padding: var(--space-xs) var(--space-l) var(--space-xs) 0; border-bottom: 1px solid var(--border); text-align: left }
+.reply th { font-weight: var(--strong) }
+
+.turn { display: flex; align-items: center; gap: var(--space-s); margin: var(--space-xl) 0 var(--space-xs); font: var(--strong) var(--ui) / var(--ui-line) var(--mono) }
+.turn .quiet { font-weight: var(--regular) }
+.note { margin: var(--space-m) 0 }
+.settled { margin: var(--space-l) 0 }
+.settled > p { display: flex; gap: 1ch }
+/* The name of a task, which opens the report about it. */
+.name { display: inline; border-radius: var(--round); font-weight: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px }
+.settled .name { color: var(--quiet) }
+.name:hover { color: var(--text); text-decoration-color: currentcolor }
+.reason { margin-top: var(--space-s); overflow-wrap: anywhere }
+.ending { display: flex; align-items: center; gap: var(--space-s); margin-top: var(--space-s); min-height: var(--control-l) }
+/* Without words before it, the sign itself stands at the edge of the text. */
+.ending > .icon-button:first-child { margin-left: calc((16px - var(--control-l)) / 2) }
+
+/* What the Orchestrator did, in one line each. */
+.tools { --line: var(--control-s); margin: var(--space-xs) 0; font: var(--small) / var(--small-line) var(--mono) }
+.fold { display: flex; align-items: center; gap: 1ch; max-width: 100%; min-height: var(--control-s); border-radius: var(--round); color: var(--quiet); text-align: left }
+button.fold:hover { background: var(--hover); color: var(--text) }
+button.fold:active { background: var(--pressed); color: var(--text) }
+.caret { transition: transform 0.12s ease }
+[aria-expanded="true"] > .caret { transform: rotate(90deg) }
+.call { width: 100% }
+.call-name { flex: none }
+.call > :is(.cut, .printed) { color: var(--text) }
+.command-line { display: flex; align-items: center; gap: var(--space-s) }
+.command { margin: var(--space-m) 0 }
+.sent-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); min-height: var(--control-s); padding-bottom: var(--space-xs) }
+.handoff { margin: var(--space-l) 0; padding-left: calc(var(--space-l) - 1px); border-left: 1px solid var(--edge) }
+.call-end { flex: none; margin-left: auto; padding-left: var(--space-m) }
+.step { display: flex; align-items: center; gap: 1ch; min-height: var(--control-s); color: var(--quiet) }
+.step[data-status="inProgress"] { color: var(--text); font-weight: var(--medium) }
+
+/* Long lines wrap. WebKit has no way to scroll sideways with the keyboard. */
+.output, .reply pre {
+  margin: var(--space-m) 0; padding-left: calc(var(--space-l) - 1px); border-left: 1px solid var(--border);
+  font-size: var(--small); line-height: var(--small-line); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+}
+.output { margin: 0 0 var(--space-xs) 0.5ch; padding-left: calc(1.5ch - 1px); max-height: 320px; overflow-y: auto }
+/* Code has no colors of its own: words of the language are strong, comments are quiet. */
+[data-token="tok-keyword"] { font-weight: var(--strong) }
+[data-token="tok-comment"] { color: var(--quiet) }
+
+/* What is known about a call, below its line. */
+.facts { margin: 0 0 var(--space-xs) 0.5ch; padding-left: calc(1.5ch - 1px); border-left: 1px solid var(--border) }
+.facts > div { display: grid; grid-template-columns: 9ch minmax(0, 1fr); gap: 1ch }
+.facts dt { color: var(--quiet) }
+.facts dd { white-space: pre-wrap; overflow-wrap: anywhere }
+
+/* A diff has a sign before each changed line, so the color only repeats it. */
+.change { margin: 0 0 var(--space-s) 0.5ch; padding-left: calc(1.5ch - 1px); border-left: 1px solid var(--border) }
+.hunks { max-height: 420px; margin-top: var(--space-xs); overflow: auto }
+.diff { width: 100%; border-collapse: collapse; font: var(--small) / var(--small-line) var(--mono) }
+.diff caption { padding: var(--space-xs) 0; color: var(--quiet); text-align: left }
+.diff td { padding: 0 1ch 0 0; color: var(--quiet); text-align: right; vertical-align: top; user-select: none }
+.diff td:last-child { width: 100%; color: var(--text); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text }
+.diff [data-change="added"] { background: color-mix(in srgb, var(--finished) 16%, transparent) }
+.diff [data-change="removed"] { background: color-mix(in srgb, var(--failed) 16%, transparent) }
+/* The web view lays out only the parts of a long text that are near the screen. */
+.lines { display: block; content-visibility: auto; contain-intrinsic-size: auto calc(var(--lines) * var(--small-line)) }
+
+/* The report about a task. */
+.report { --line: var(--small-line); display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-m); margin: var(--space-s) 0 var(--space-l); padding: var(--space-xs) 0 var(--space-xs) calc(var(--space-l) - 1px); border-left: 1px solid var(--edge); font: var(--small) / var(--small-line) var(--mono); overflow-wrap: anywhere }
+.report h3 { font-weight: var(--strong) }
+.report > p + p { margin-top: calc(-1 * var(--space-m)) }
+.report .plain { max-height: 320px; overflow-y: auto }
+.criterion { display: flex }
+
+.earlier { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-m) }
+
+@media (prefers-reduced-motion: reduce) { .caret { transition: none } }

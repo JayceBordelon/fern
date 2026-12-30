@@ -1,8 +1,8 @@
-// What the Orchestrator and the agents of a scripted chat can do. The scripts in `chats/` say what and when.
-import type { Item, Step as PlanStep, TurnRow } from "@app/bridge/data"
-import { lead, type Agent, type AgentRow } from "../state/agents"
-import { Chat, type Head, type Question } from "../state/chat"
-import type { Playback } from "./playback"
+// What the Orchestrator and the agents of a scripted chat can do. The scripts in `chats/` say what and when, and all of it
+// reaches the window as events of the daemon.
+import type { Criterion, Item, Step as PlanStep, TaskRow, TurnRow } from "@app/bridge/data"
+import { Store } from "@app/state/store"
+import type { Host } from "./host"
 import { Stage, type Script } from "./stage"
 
 // One step of an agent. It takes seconds of the replay.
@@ -23,14 +23,29 @@ export interface Asked {
   why: string
   text: string
   options: readonly string[]
-  // The agent has failed, and the answer starts it again.
-  failed?: boolean
 }
 
 // What the Orchestrator says to an answer. If the user leaves the agent as it is, it does not go on.
 export interface Reply {
   says: string
   leaves?: boolean
+}
+
+export type State = "queued" | "working" | "reported" | "returned" | "failed" | "finished"
+const states: Record<State, string> = { queued: "queued", working: "in_progress", reported: "done", returned: "in_progress", failed: "failed", finished: "done" }
+
+export class Agent {
+  state: State = "queued"
+  now = ""
+  // How much of its work is done, from 0 to 1.
+  share = 0
+  // Its number for the daemon, once somebody has started it.
+  id = ""
+  criteria: Criterion[] = []
+  sent = 0
+
+  // `parent` started it, if that was not the Orchestrator, and those in `after` have to finish first.
+  constructor(readonly key: string, readonly title: string, readonly parent = "", readonly after: readonly string[] = []) {}
 }
 
 // How long a message is on its way to whoever gets it.
@@ -40,128 +55,108 @@ export const arrival = 700
 const speed = 190
 const ending = "This is where the scripted preview ends, because no model stands behind it. In the app, I would start on this now."
 
+type Start = Partial<TurnRow>
 interface Turn {
-  // Only a turn about the work of an agent has a cause.
-  start: Partial<TurnRow>
+  start: Start
   body: () => Script
 }
 
-interface Running {
-  turn: Turn
-  since: number
-  // It is about the work of an agent, so with it the whole job can end.
-  whole: boolean
-  stop: () => void
+const words = (from: string) => new Set(from.toLowerCase().match(/[a-z]{3,}/g))
+
+// The offered answer that a text means: the same words, or a word that only this one has.
+function choice(text: string, options: readonly string[]) {
+  const said = words(text)
+  const meant = options.filter((option) => [...words(option)].some((word) => said.has(word) && options.every((other) => other === option || !words(other).has(word))))
+  return options.find((option) => option === text) ?? (meant.length === 1 ? meant[0] : undefined)
 }
 
 export class Job {
   readonly stage: Stage
-  readonly chat: Chat
+  readonly agents: Agent[] = []
+  // Everything is accepted, and nobody works any more.
+  readonly finished = new Store(false)
   // What the Orchestrator says to a message that the script does not expect.
   heard: (text: string) => () => Script = () => () => this.say(this.open ? "Noted. I check the open tasks against it." : ending)
-  // What comes next: a turn that was interrupted, then the answers to the user in the order of the messages, then the results
-  // of the agents.
+  // What comes next: a turn that was stopped, and then the results of the agents.
   private readonly turns: Turn[] = []
-  private running: Running | null = null
+  private running: (Turn & { stop: () => void }) | null = null
   private halted = false
+  // What the Orchestrator does with an answer, by the agent that waits for it, and which requests wait for an offered answer.
+  private readonly asking = new Map<string, (text: string) => () => Script>()
+  private readonly requests = new Map<number, (text: string) => void>()
   private serial = 0
 
-  constructor(id: string, head: Pick<Head, "title" | "project">, readonly playback: Playback, readonly pace = 1) {
-    const { clock, beat } = playback, from = playback.now(), past = (time: number) => (time - from) * pace
-    this.stage = new Stage(playback)
-    this.chat = new Chat(id, head, { clock, timers: playback, now: () => past(playback.now()), beat: { get: () => past(beat.get()), subscribe: beat.subscribe } })
-    this.chat.react = { send: (text) => this.hear(text), stop: () => this.stop(), resume: () => this.resume() }
+  constructor(private readonly host: Host) {
+    this.stage = new Stage(host.playback)
   }
 
-  private get rows() {
-    return this.chat.agents.all.map(({ row }) => row.get())
+  get open() {
+    return this.agents.some(({ state }) => !["finished", "failed"].includes(state))
   }
 
-  private get open() {
-    return this.chat.agents.running.get().some(({ open }) => open)
+  // Whether the user has to answer something.
+  get asks() {
+    return this.asking.size + this.requests.size > 0
   }
 
   // The Orchestrator does one thing at a time.
-  think(start: Partial<TurnRow>, body: () => Script) {
-    this.turns.push({ start, body })
+  think(agent: Agent, kind: string, body: () => Script) {
+    this.turns.push({ start: { from: "agents", text: "", cause: [{ from: agent.id, kind, status: agent.state === "failed" ? "failed" : "idle" }] }, body })
     this.next()
   }
 
-  // The user wrote something. A turn that still runs goes on, and the answer comes after it. Until then, the message stands
-  // in the conversation without one.
-  hear(text: string, body = this.heard(text)) {
-    const place = this.turns.findLastIndex(({ start }) => start.from !== "agent") + 1, waits = !!this.running || place > 0
-    if (waits) this.chat.conversation.draw({ type: "said", id: this.id("said"), text, images: 0 })
-    this.turns.splice(place, 0, { start: waits ? { from: "fern", text: "" } : { from: "user", text }, body })
-    this.resume()
-  }
-
-  private resume() {
+  // The user wrote something. The daemon passes it on once nothing else runs. An answer quotes the question of the agent.
+  hear(text: string, body = this.heard(text), id = this.id("said")) {
+    const [, agent = ""] = /^> .* (\w+) asks \(#\d+\)\n/.exec(text) ?? [], own = text.replace(/^(> .*\n)+\n/, "")
     this.halted = false
-    this.next()
+    this.begin({ start: { id, from: "user", text }, body: this.asking.get(agent)?.(own) ?? body })
   }
 
-  private next() {
+  // The daemon calls this whenever nothing runs any more.
+  next() {
     if (this.running || this.halted) return
     const turn = this.turns.shift()
-    if (!turn) {
-      this.update()
-      return
-    }
-    const { conversation, choice, time } = this.chat, { model, effort } = choice.get()
-    conversation.draw({ type: "turn", id: this.id("turn"), text: "", images: 0, model, effort, ...turn.start })
-    conversation.setPhase("turn", { driver: "Codex" })
-    const running: Running = { turn, since: time.now(), whole: this.open || !!turn.start.cause, stop: () => {} }
+    if (turn) this.begin(turn)
+    else this.finished.set(this.agents.length > 0 && !this.open)
+  }
+
+  private begin(turn: Turn) {
+    const { host } = this, running = { ...turn, stop: () => {} }
     this.running = running
-    this.update()
-    const job = this
+    host.begin({ id: this.id("turn"), ...turn.start })
     running.stop = this.stage.play((function* () {
-      yield* turn.body()
-      job.finish(running, "completed")
+      yield* running.body()
+      host.finish()
     })())
   }
 
-  private finish({ since, whole }: Running, status: "completed" | "interrupted") {
-    const { conversation, time, finished } = this.chat, now = time.now()
-    conversation.draw({ type: "done", status, ms: now - since })
-    conversation.setPhase("")
-    this.running = null
-    const ended = conversation.live.get().at(-1)
-    if (ended && status === "completed" && !this.open) finished.set(new Map([...finished.get(), [ended.key, whole ? now : now - since]]))
-    this.next()
-  }
-
-  // What was interrupted comes again once the user continues or writes something.
-  private stop() {
+  // What was stopped comes again after the next message of the user.
+  ended(status: string) {
     const { running } = this
-    if (!running) return
-    const { start, body } = running.turn
+    this.running = null
+    if (!running || status === "completed") return
     running.stop()
     this.halted = true
-    this.turns.unshift({ start: { ...start, from: "fern", text: "" }, body })
-    this.finish(running, "interrupted")
-    this.update()
+    this.turns.unshift({ body: running.body, start: { from: "agents", text: "", cause: running.start.cause ?? [] } })
   }
 
-  // The state of the whole chat follows from everybody in it.
-  private update() {
-    const { questions, head } = this.chat, { rows, open, running } = this
-    const state = rows.some((row) => row.state === "failed") ? "failed" : questions.get().length ? "asks" : running || open ? "working" : rows.length ? "finished" : ""
-    head.patch({ state, ended: rows.length && !running && !open ? head.get().ended || "Just now" : "" })
+  // The chat is closed, so nothing of its script goes on.
+  end() {
+    this.halted = true
+    this.stage.close()
   }
 
   // A tool call of the Orchestrator.
   *call(item: Omit<Item, "id" | "role">, takes: number, report = "", failed = false): Script {
-    const { conversation } = this.chat, id = this.id("call")
-    const draw = (more: Partial<Item>) => conversation.draw({ type: "item", item: { id, role: "activity", ...item, ...more } })
+    const { host } = this, id = this.id("call"), draw = (more: Partial<Item>) => host.store({ type: "item", item: { id, role: "activity", ...item, ...more } })
     draw({ status: "inProgress" })
     yield takes * 1000
-    draw({ status: failed ? "failed" : "completed", report, durationMs: Math.round(takes * 1000 * this.pace) })
+    draw({ status: failed ? "failed" : "completed", report, durationMs: Math.round(takes * 1000 * host.pace) })
   }
 
   plan(steps: readonly string[], done: number) {
     const status = (i: number): PlanStep["status"] => (i < done ? "completed" : i === done ? "inProgress" : "pending")
-    this.chat.conversation.draw({ type: "plan", steps: steps.map((step, i) => ({ step, status: status(i) })) })
+    this.host.store({ type: "plan", steps: steps.map((step, i) => ({ step, status: status(i) })) })
   }
 
   // A reply arrives in uneven pieces, as a model sends it.
@@ -171,7 +166,7 @@ export class Job {
     for (let at = 0; at < text.length; ) {
       dice = (dice * 37 + 11) % 97
       const size = 8 + (dice % 11)
-      this.chat.conversation.draw({ type: "delta", id, text: text.slice(at, at + size) })
+      this.host.delta(id, text.slice(at, at + size))
       at += size
       yield (size / speed) * 1000 * (0.8 + (dice % 5) / 10)
     }
@@ -179,45 +174,80 @@ export class Job {
   }
 
   add(...agents: readonly Agent[]) {
-    this.chat.agents.add(...agents)
-    this.update()
+    this.agents.push(...agents)
+    for (const agent of agents) this.show(agent)
   }
 
-  change(agent: Agent, fields: Partial<AgentRow>) {
-    agent.row.patch(fields)
-    this.update()
+  // Tells the window what an agent does. The daemon keeps it for a window that opens later.
+  change(agent: Agent, fields: Partial<Pick<Agent, "state" | "now" | "share" | "criteria">>) {
+    const { host } = this, before = agent.state
+    Object.assign(agent, fields)
+    const { state, id, title, now, share } = agent, starts = state !== before && ["working", "returned"].includes(state)
+    if (now) host.steps[id] = [Math.round(share * 100), 100, now]
+    if (starts) host.row("agent", { agent_id: id, task_id: agent.key, parent_id: this.who(agent.parent)?.id ?? "lead", role: "implementer", model: "claude-opus-5-6", effort: "high", title, access: "full", workspace: "own" })
+    if (state !== before || fields.criteria) this.show(agent)
+    if (starts) host.row("event", { agent_id: id, kind: "agent_start", seq: ++host.seq, ts_ms: host.now() })
+    if (state === "failed") host.row("event", { agent_id: id, kind: "agent_end", ok: false, seq: ++host.seq, ts_ms: host.now() })
+    if (now) host.row("milestone", { agent_id: id, done: Math.round(share * 100), total: 100, label: now })
     this.stage.look()
   }
 
+  private show(agent: Agent) {
+    const { host } = this, { key, title, state, id, after, criteria, sent } = agent, over = ["failed", "finished"].includes(state), known = host.tasks.get(key)
+    const task: Omit<TaskRow, "run_id"> = {
+      ...known, task_id: key, title, state: states[state], position: this.agents.indexOf(agent), claimed_by: id || null, created_by: this.who(agent.parent)?.id ?? "lead",
+      parent_task_id: agent.parent || null, after: [...after], role: "implementer", model: "claude-opus-5-6", effort: "high", workspace: "own", full_access: true,
+      created_ms: known?.created_ms ?? host.now(), finished_ms: over ? host.now() : null, attempt: sent + 1,
+      rubric: agent.parent ? null : {
+        state: state === "finished" ? "accepted" : state === "reported" ? "grading" : "open", passed: criteria.filter(({ result }) => result === "pass").length, total: criteria.length,
+        criteria, returns: Array.from({ length: sent }, () => ({ agent: id, failed: criteria.filter(({ result }) => result === "fail").map((check) => ({ id: check.id })) })), changes: [],
+      },
+    }
+    host.tasks.set(key, task)
+    host.row("task", task)
+  }
+
+  private who(key: string) {
+    return this.agents.find((agent) => agent.key === key)
+  }
+
+  // A message between two agents, or an agent and the Orchestrator, who has no name here.
+  send(from: Agent | null, to: Agent | null, kind: string, text = "", more = {}) {
+    const { host } = this, msg = { seq: ++host.seq, from: from?.id ?? "lead", to: to?.id ?? "lead", kind, text, re: null, ts_ms: host.now(), ...more }
+    host.emit?.("live-msg", { run: host.run, replay: false, msg })
+    return msg
+  }
+
   start(agent: Agent) {
-    this.chat.agents.send(agent.parent, agent.key, "task")
+    agent.id ||= "w" + (this.agents.indexOf(agent) + 1)
     this.change(agent, { state: "working", now: "Reading its task" })
   }
 
-  // An agent works through its steps. `from` and `to` say which part of the whole work that is. What was sent back stays so
-  // until the next result.
+  // An agent works through its steps. `from` and `to` say which part of the whole work that is.
   *work(agent: Agent, steps: readonly Work[], from = 0, to = 1): Script {
     for (const [i, { says, takes }] of steps.entries()) {
       this.change(agent, { now: says })
       yield takes * 1000
-      agent.row.patch({ share: from + ((to - from) * (i + 1)) / steps.length })
+      this.change(agent, { share: from + ((to - from) * (i + 1)) / steps.length })
     }
   }
 
   // The agent is done with its work. The Orchestrator checks it next.
   handIn(agent: Agent, body: () => Script) {
-    this.chat.agents.send(agent.key, lead, "done")
-    this.change(agent, { state: "working", now: "Waiting for its check", share: 1 })
-    this.think({ from: "agent", cause: [{ from: agent.key, kind: "done" }] }, body)
+    this.send(agent, null, "done", "Ready for the checks.", { status: "idle", task: agent.key })
+    this.change(agent, { state: "reported", share: 1 })
+    this.think(agent, "done", body)
   }
 
   // Runs the checks of an agent one after another. Returns how many pass.
   *check(agent: Agent, checks: readonly Check[], again = true): Script<number> {
     let passed = 0
-    this.change(agent, { now: "Being checked" })
-    for (const { run, evidence, failed } of checks) {
-      const fails = !!failed && !again
-      yield* this.call({ kind: "commandExecution", text: run }, 0.8, fails ? failed : evidence, fails)
+    for (const [i, { run, evidence, failed }] of checks.entries()) {
+      const fails = !!failed && !again, found = fails ? failed : evidence, id = "C" + (i + 1)
+      yield* this.call({ kind: "commandExecution", text: run }, 0.8, found, fails)
+      this.change(agent, { criteria: [...agent.criteria.filter((one) => one.id !== id), {
+        id, pass: run + " passes", evidence: found, result: fails ? "fail" : "pass", confirmed: fails ? { by: "lead", evidence: found } : null,
+      }] })
       if (!fails) passed++
     }
     return passed
@@ -228,47 +258,72 @@ export class Job {
   }
 
   sendBack(agent: Agent) {
-    this.chat.agents.send(lead, agent.key, "returned")
+    this.send(null, agent, "note", "Some checks fail.")
+    agent.sent++
     this.change(agent, { state: "returned", now: "Reading what is missing", share: 0 })
   }
 
-  // The agent cannot go on alone, so the Orchestrator asks the user. It passes the answer on, with what `reply` says to it.
-  // The script goes on only from the offered answers, so any other text leaves the question open. Returns whether the agent
-  // goes on.
-  *ask(agent: Agent, { why, text, options, failed = false }: Asked, reply: (text: string) => Reply): Script<boolean> {
-    const { chat } = this, { agents, questions } = chat, job = this
-    let told = false, left = false
-    const question: Question = { text, options, answer: (said) => {
-      if (!options.includes(said)) {
-        this.hear(said, () => this.say("This preview only knows the offered answers."))
-        return
-      }
-      const { says, leaves = false } = reply(said)
-      chat.close(question)
-      if (!leaves) this.change(agent, { state: failed ? "queued" : "working" })
-      this.hear(said, function* () {
+  // The agent cannot decide this, so the Orchestrator passes its question on. The next message of the user answers it, and
+  // `reply` says what comes of it. Meanwhile the others go on.
+  *ask(agent: Agent, { why, text, options }: Asked, reply: (text: string) => Reply): Script {
+    const { host } = this, job = this, question = this.send(agent, null, "question", text)
+    let told = false
+    this.change(agent, { now: "Waiting for an answer" })
+    const answer = (said: string) => {
+      const option = choice(said, options)
+      if (!option) return () => job.say(`This preview only knows two answers: “${options.join("” and “")}”.`)
+      this.asking.delete(agent.id)
+      host.mail = host.mail.filter((mail) => mail !== question)
+      return function* () {
         yield 400
-        yield* job.say(says)
+        yield* job.say(reply(option).says)
+        job.send(null, agent, "answer", option, { re: question.seq })
         told = true
-        left = leaves
-        if (leaves) {
-          agents.leave(agent)
-          return
-        }
-        agents.send(lead, agent.key, failed ? "note" : "answer")
-        job.change(agent, { state: "working", now: "Reading your answer" })
-      })
-    } }
-    agents.send(agent.key, lead, "question")
-    this.change(agent, failed ? { state: "failed" } : { now: "Waiting for an answer" })
-    this.think({ from: "agent", cause: [{ from: agent.key, kind: failed ? "failed" : "question" }] }, function* () {
+        job.change(agent, { now: "Reading your answer" })
+      }
+    }
+    this.think(agent, "question", function* () {
       yield 500
       yield* job.say(why)
-      questions.set([...questions.get(), question])
-      job.change(agent, failed ? {} : { state: "asks" })
+      Object.assign(question, { referred: true })
+      host.mail.push(question)
+      host.emit?.("live-msg", { run: host.run, replay: false, msg: question })
+      job.asking.set(agent.id, answer)
+      job.stage.look()
     })
     yield () => told
+  }
+
+  // The agent has failed. The Orchestrator asks whether it tries again and waits for that. Returns whether it does.
+  *askAgain(agent: Agent, { why, text, options }: Asked, reply: (text: string) => Reply): Script<boolean> {
+    const { host } = this, job = this
+    let left: boolean | undefined
+    this.change(agent, { state: "failed" })
+    this.think(agent, "done", function* () {
+      const said: string[] = []
+      yield 500
+      yield* job.say(why)
+      const request = ++host.seq
+      job.requests.set(request, (answer) => void said.push(answer))
+      host.request({ type: "questions", claude: true, request, questions: [{ id: "0", question: text, options: options.map((label) => ({ label })) }] })
+      yield () => said.length > 0
+      // Any other answer leaves the agent alone.
+      const { says, leaves = false } = reply(choice(said.join(), options) ?? options.at(-1) ?? "")
+      yield 400
+      yield* job.say(says)
+      left = leaves
+      if (!leaves) job.change(agent, { state: "working", now: "Reading your answer" })
+    })
+    yield () => left !== undefined
     return !left
+  }
+
+  // The user chose an answer or wrote another one. Without a text, they skipped the question.
+  answered(request: number, answers: Record<string, string>) {
+    const answer = this.requests.get(request)
+    this.requests.delete(request)
+    answer?.(answers["0"] ?? "")
+    this.stage.look()
   }
 
   private id(kind: string) {

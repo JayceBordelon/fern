@@ -1,13 +1,13 @@
 // The output of a command that the user typed after a `!`.
 import { product } from "../product"
-import type { CallStatus, CommandRow, OutputEvent } from "../bridge/data"
+import type { CommandRow, OutputEvent } from "../bridge/data"
 
 // The daemon keeps this many characters and sends the exact text once the command is over.
 const limit = 30000
 const ends: Record<string, string> = {
   running: "Running", stopping: "Stopping…", stopped: "Stopped", interrupted: "Interrupted", failed: "Failed",
 }
-const looks: Record<string, CallStatus> = {
+const looks: Record<string, "inProgress" | "interrupted"> = {
   running: "inProgress", stopping: "inProgress", stopped: "interrupted", interrupted: "interrupted",
 }
 
@@ -21,7 +21,7 @@ export function grow(row: CommandRow, { text, cut, file }: Pick<OutputEvent, "te
 
 export function commandOutcome({ status, code, cut, file, reason }: CommandRow) {
   return {
-    status: looks[status] ?? (code === 0 ? "completed" : "failed"),
+    status: looks[status] ?? (code === 0 ? "completed" as const : "failed" as const),
     outcome: ends[status] ?? (code === 0 ? "Succeeded" : code == null ? "Ended" : "Exit code " + code),
     note: [
       reason, status === "interrupted" && "The daemon stopped while it ran. " + product + " does not run it again.",

@@ -1,6 +1,8 @@
 // A chat without agents: a question about the code, and its answer.
-import { Job } from "../job"
-import type { Playback } from "../playback"
+import type { Chat } from "../host"
+import type { Job } from "../job"
+
+const request = "INV-20417 and INV-20418 are missing in the report of last week. Why?"
 
 const created = ` number    | created_at
 -----------+------------------------
@@ -23,15 +25,14 @@ const from = startOfWeek(day, { timeZone: "UTC" })
 
 With \`Europe/Berlin\` there, both move to last week. Should I change that?`
 
-export function invoices(playback: Playback) {
-  const job = new Job("plain", { title: "Why are two invoices missing?", project: "payments-api" }, playback, 10)
-  job.hear("INV-20417 and INV-20418 are missing in the report of last week. Why?", function* () {
+function play(job: Job) {
+  job.hear(request, function* () {
     yield 300
     yield* job.call({ kind: "commandExecution", text: "psql -c \"SELECT number, created_at FROM invoices WHERE number IN ('INV-20417', 'INV-20418')\"" }, 0.6, created)
     yield* job.call({ kind: "read", target: "src/reports/weekly.ts" }, 0.5)
     yield* job.say(answer)
   })
-  playback.jump(9000)
-  job.chat.head.patch({ ended: "Friday" })
-  return job.chat
+  return { more: 9000 }
 }
+
+export const invoices: Chat = { id: "plain", project: "payments-api", request, play }

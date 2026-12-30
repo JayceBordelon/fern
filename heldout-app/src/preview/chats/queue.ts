@@ -1,9 +1,7 @@
 // The running session: a job queue moves from Redis to Postgres. It goes on until an agent needs an answer, and to its
 // end once the user gave one.
-import type { AgentState } from "../../lib/words"
-import { Agent, lead } from "../../state/agents"
-import { arrival, Job, type Asked, type Check } from "../job"
-import type { Playback } from "../playback"
+import type { Chat } from "../host"
+import { Agent, arrival, type Asked, type Check, type Job, type State } from "../job"
 import type { Script } from "../stage"
 import { afterAnswer, answers, backfill, claimLoop, loadTest, retries, schema, switchOver, type Pick } from "./queue-work"
 
@@ -28,20 +26,16 @@ const done = (past: string) => `The queue runs on Postgres behind a flag, and no
 
 All 21 checks and all 258 tests pass.`
 
-// One second of the replay is half a minute of the job.
-const pace = 30
+const is = (state: State, ...who: readonly Agent[]) => who.every((agent) => agent.state === state)
 
-const is = (state: AgentState, ...who: readonly Agent[]) => who.every(({ row }) => row.get().state === state)
-
-export function queue(playback: Playback) {
-  const job = new Job("run", { title: "Move the queue to Postgres", project: "payments-api" }, playback, pace)
-  const { stage, chat: { agents } } = job
+function play(job: Job) {
+  const { stage } = job
   const all = {
     schema: new Agent("schema", "Schema"),
-    claim: new Agent("claim", "Claim loop", lead, ["schema"]),
-    retries: new Agent("retries", "Retries", lead, ["schema"]),
-    backfill: new Agent("backfill", "Backfill", lead, ["schema"]),
-    flag: new Agent("flag", "Feature flag", lead, ["claim", "retries", "backfill"]),
+    claim: new Agent("claim", "Claim loop", "", ["schema"]),
+    retries: new Agent("retries", "Retries", "", ["schema"]),
+    backfill: new Agent("backfill", "Backfill", "", ["schema"]),
+    flag: new Agent("flag", "Feature flag", "", ["claim", "retries", "backfill"]),
   }
   const load = new Agent("load", "Load test", "claim")
   // Until the user answers, what the Orchestrator suggests.
@@ -81,7 +75,7 @@ export function queue(playback: Playback) {
   function* measure(): Script {
     yield 900
     yield* job.work(load, loadTest)
-    agents.send("load", "claim", "done")
+    job.send(load, all.claim, "done", "", { status: "idle" })
     yield arrival
     job.accept(load)
   }
@@ -128,11 +122,11 @@ export function queue(playback: Playback) {
     yield 500
     const named = Object.values(all).find((agent) => text.toLowerCase().includes(agent.title.toLowerCase()))
     if (!named) return yield* heard(text)()
-    const { title, row } = named, { state } = row.get()
+    const { title, state } = named
     if (state === "finished") return yield* job.say(`${title} is finished and accepted. Should I send it back with this?`)
     if (state === "queued") return yield* job.say(`Noted. ${title} gets it together with its task.`)
     yield* job.say(`I told ${title}. It reads your message after its current step.`)
-    agents.send("lead", named.key, "note")
+    job.send(null, named, "note")
   }
 
   const steps = ["Read how workers use the queue", "Write the checks for each task", "Start the agents"]
@@ -151,5 +145,7 @@ export function queue(playback: Playback) {
     job.start(all.schema)
     for (const script of [writeSchema(), writeClaim(), writeRetries(), writeBackfill(), writeFlag()]) stage.play(script)
   })
-  return job
+  return {}
 }
+
+export const queue: Chat = { id: "run", project: "payments-api", request, play }

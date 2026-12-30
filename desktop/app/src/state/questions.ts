@@ -5,7 +5,7 @@ import type { AskedQuestion } from "../lib/crew"
 import type { Node } from "../lib/outline"
 import { Store } from "./store"
 
-type Asker = Pick<Node, "id" | "role" | "agent" | "family">
+type Asker = Pick<Node, "id" | "role" | "title" | "agent" | "family">
 
 export interface Referral {
   row: Asker
@@ -41,7 +41,9 @@ export class Questions {
   update(asked: AskedQuestion | undefined, row: Asker | undefined) {
     const { open } = this.state.get()
     if (open?.question.seq === asked?.question.seq && open?.row.role === row?.role && open?.row.family === row?.family) return
-    this.state.patch({ open: row && asked ? { row, question: asked.question } : null })
+    const next = row && asked ? { row, question: asked.question } : null
+    // The next message answers it, unless the user has already begun to write something else.
+    this.state.patch(next && next.question.seq !== open?.question.seq && !this.writing() ? { open: next, context: next } : { open: next })
   }
 
   reset() {
