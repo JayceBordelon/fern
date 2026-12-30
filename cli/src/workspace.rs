@@ -20,6 +20,9 @@ pub(crate) use folder::{Crew, Folder, clean, delete, folders, repository, restor
 use folder::{garbage, put_back};
 
 const MARKER: &str = ".heldout-run";
+/// Agents have their branches below the first name. Git keeps none there in a repository with a branch of that
+/// very name, so they go below the second one.
+const BRANCHES: [&str; 2] = ["heldout", "heldout-agents"];
 const RETENTION: Duration = Duration::from_secs(7 * 86400);
 
 pub(crate) fn config() -> Result<serde_json::Map<String, Value>> {
@@ -100,6 +103,25 @@ pub(crate) fn valid_run(run: &str) -> bool {
         && run
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Every name that the branch of an agent can have. A repository can change while a run goes on, so its agents
+/// can have different ones.
+fn branches(run: &str, id: &str) -> [String; 2] {
+    BRANCHES.map(|under| format!("{under}/{run}/{id}"))
+}
+
+/// Whether an earlier agent left a branch that this one would have.
+pub(crate) async fn has_agent_branch(cwd: &str, run: &str, id: &str) -> bool {
+    let [usual, other] = branches(run, id);
+    has_branch(cwd, &usual).await || has_branch(cwd, &other).await
+}
+
+async fn has_branch(cwd: &str, name: &str) -> bool {
+    let head = format!("refs/heads/{name}");
+    git(cwd, &["show-ref", "--verify", "--quiet", &head])
+        .await
+        .is_ok()
 }
 
 pub(crate) fn run_dir(run: &str) -> Result<PathBuf> {
@@ -261,9 +283,11 @@ impl Place {
         );
         if base.is_some() {
             let run = run_dir.file_name().unwrap().to_str().unwrap();
+            let [usual, other] = branches(run, id);
+            let taken = has_branch(lead, BRANCHES[0]).await;
             return Ok(Self {
                 path: path.into(),
-                branch: Some(format!("heldout/{run}/{id}")),
+                branch: Some(if taken { other } else { usual }),
                 base,
                 note: None,
                 setup: Setup::Worktree,
@@ -1172,6 +1196,56 @@ mod tests {
         let outside = root()?.join("repos");
         let back = restore(&outside, &Default::default()).await;
         assert!(back.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn agents_work_beside_a_branch_that_has_the_name_of_theirs() -> Result<()> {
+        let (first, repo) = worktree("taken").await?;
+        let run = run_dir("taken")?;
+        let heads = async || git(&repo, &["for-each-ref", "refs/heads"]).await;
+        let head = async |dir: &Path| {
+            git(dir.to_str().unwrap(), &["symbolic-ref", "--short", "HEAD"]).await
+        };
+        // Git takes the user's branch only while no agent has one below its name.
+        git(&repo, &["checkout", "-b", "elsewhere"]).await?;
+        git(&repo, &["worktree", "remove", first.to_str().unwrap()]).await?;
+        git(&repo, &["branch", "-D", "heldout/taken/w1"]).await?;
+        git(&repo, &["branch", "heldout"]).await?;
+        let user = git(&repo, &["rev-parse", "heldout"]).await?;
+
+        let second = Place::plan(&repo, &run, "w2", true).await?;
+        second.create(&repo, &Default::default()).await?;
+        let second = PathBuf::from(second.path);
+        assert_eq!(head(&second).await?, "heldout-agents/taken/w2");
+        // No later agent gets a name that is in use, and an attempt that failed takes only its own away.
+        assert!(has_agent_branch(&repo, "taken", "w2").await);
+        assert!(!has_agent_branch(&repo, "taken", "w3").await);
+        let before = heads().await?;
+        let failed = Place::plan(&repo, &run, "w3", true).await?;
+        failed.create(&repo, &Default::default()).await?;
+        let error = failed.rollback(&repo, anyhow::anyhow!("no client")).await;
+        assert_eq!(error.to_string(), "no client");
+        assert_eq!(heads().await?, before);
+
+        // The user can remove the branch while the run goes on. Both names are found from then on.
+        git(&repo, &["branch", "-D", "heldout"]).await?;
+        let fourth = Place::plan(&repo, &run, "w4", true).await?;
+        fourth.create(&repo, &Default::default()).await?;
+        let fourth = PathBuf::from(fourth.path);
+        let before = heads().await?;
+        for (dir, branch) in [
+            (&second, "heldout-agents/taken/w2"),
+            (&fourth, "heldout/taken/w4"),
+        ] {
+            let mut rest = Vec::new();
+            clean(dir, &mut rest, &Nobody::default()).await?;
+            assert!(!dir.exists(), "{branch}");
+            assert_eq!(heads().await?, before, "{branch}");
+            restore(dir, &Default::default()).await?;
+            assert_eq!(head(dir).await?, branch);
+        }
+        assert_eq!(git(&repo, &["rev-parse", "elsewhere"]).await?, user);
         Ok(())
     }
 }

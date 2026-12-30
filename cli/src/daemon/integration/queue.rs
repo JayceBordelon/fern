@@ -457,6 +457,28 @@ isolated_test!(
     }
 );
 
+isolated_test!(
+    an_agent_starts_in_a_repository_with_a_branch_heldout,
+    async {
+        use crate::failures::git;
+        let user = ["-c", "user.name=Test", "-c", "user.email=test@example.org"];
+        let commit = [&user[..], &["commit", "--allow-empty", "-m", "fixture"]].concat();
+        git(".", &["init", "-b", "heldout"]).await.unwrap();
+        git(".", &commit).await.unwrap();
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let mut edit = task("hold-for-go");
+        edit["workspace"] = "own".into();
+        let rows = queue(&app, "r", vec![edit]).await;
+        let place = &rows[0]["workspace"];
+        assert_eq!(place["branch"], "heldout-agents/r/w1", "{rows:?}");
+        let branch = ["symbolic-ref", "--short", "HEAD"];
+        let own = git(place["path"].as_str().unwrap(), &branch).await.unwrap();
+        assert_eq!(own, "heldout-agents/r/w1");
+        assert_eq!(git(".", &branch).await.unwrap(), "heldout");
+    }
+);
+
 isolated_test!(a_restart_ends_what_was_working_and_keeps_the_queue, async {
     // The client of `w2` never gets as far as naming a session.
     stub(&STUB.replace(

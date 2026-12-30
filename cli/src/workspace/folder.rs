@@ -69,12 +69,13 @@ fn name(path: &Path) -> &str {
     path.file_name().and_then(OsStr::to_str).unwrap_or_default()
 }
 
-fn branch(dir: &Path) -> String {
-    format!(
-        "heldout/{}/{}",
-        dir.parent().map(name).unwrap_or_default(),
-        name(dir)
-    )
+/// The branch of the agent whose folder is `dir`. Git finds it from `cwd`.
+async fn branch(dir: &Path, cwd: &str) -> String {
+    let [usual, other] = branches(dir.parent().map(name).unwrap_or_default(), name(dir));
+    match has_branch(cwd, &other).await {
+        true => other,
+        false => usual,
+    }
 }
 
 pub(super) async fn remember(dir: &Path) -> Result<()> {
@@ -234,7 +235,8 @@ pub(crate) async fn clean(dir: &Path, rest: &mut Vec<PathBuf>, crew: &impl Crew)
         present(&dir.join(".git")) && !present(&dir.with_extension("copy")),
         "Not a git worktree, so its files exist only here."
     );
-    let (branch, old) = (branch(dir), old(dir));
+    let cwd = dir.to_str().context(UNREADABLE)?;
+    let (branch, old) = (branch(dir, cwd).await, old(dir));
     let mut builds = Vec::new();
     if let Err(why) = check(dir, &branch, &mut builds).await {
         let _free = free().await?;
@@ -305,7 +307,8 @@ pub(crate) async fn restore(cwd: &Path, stop: &CancellationToken) -> Result<()> 
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    let (path, branch) = (dir.to_str().context("Invalid path.")?, branch(dir));
+    let path = dir.to_str().context("Invalid path.")?;
+    let branch = branch(dir, &repo).await;
     // One that was deleted by hand still has its entry.
     let _ = git(&repo, &["worktree", "remove", path]).await;
     let head = format!("refs/heads/{branch}");

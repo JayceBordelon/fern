@@ -2,6 +2,10 @@
 
 Every release of Heldout, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [Unreleased]
+
+- **Agents** also start in a repository that has a branch named `heldout`. Their own branches are then under `heldout-agents/`.
+
 ## [1.0.0] - 2026-12-29
 
 The first release of Heldout, a desktop app for Claude Code, Codex and Antigravity on macOS and Linux. You talk to one Orchestrator, which queues bigger work for agents that you can watch and checks their results against written criteria.
