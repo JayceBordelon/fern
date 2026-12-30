@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::{fs, io::AsyncWriteExt, process::Command, time::sleep};
+use tokio::{fs, io::AsyncWriteExt, process::Command};
 use url::Url;
 
 const PRIVACY_URL: &str = "https://fern-agent.com/privacy";
@@ -33,6 +33,8 @@ const PREF_VERSION: i64 = 2;
 const RENEW_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longer than a request, which whoever holds the lock can be waiting for.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Everything `session.json` holds.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -110,6 +112,8 @@ async fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
         }
         let mut file = options.open(&temp).await?;
         file.write_all(contents).await?;
+        // Only this reports what the last write came to.
+        file.flush().await?;
         file.sync_all().await?;
         drop(file);
         fs::rename(&temp, path).await?;
@@ -146,25 +150,34 @@ async fn read_session() -> Result<Option<(Session, bool)>> {
     };
     let value: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
     let session = Session::deserialize(&value).map_err(|_| invalid())?;
+    if session.email.trim().is_empty() || session.refresh_token.trim().is_empty() {
+        return Err(invalid());
+    }
     let more = value != serde_json::to_value(&session)?;
     Ok(Some((session, more)))
 }
 
 /// Nobody is signed in without one. How long ago the server confirmed it never matters.
 pub async fn load_session() -> Result<Option<Session>> {
-    match read_session().await? {
-        Some((_, true)) => {
-            with_session_lock(|| async {
-                let session = read_session().await?.map(|(session, _)| session);
-                if let Some(session) = &session {
-                    save_session(session).await?;
-                }
-                Ok(session)
-            })
-            .await
-        }
-        read => Ok(read.map(|(session, _)| session)),
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    let Some((session, more)) = read_session().await? else {
+        return Ok(None);
+    };
+    if !more {
+        return Ok(Some(session));
     }
+    let rewritten = with_session_lock(|| async {
+        let session = read_session().await?.map(|(session, _)| session);
+        if let Some(session) = &session {
+            save_session(session).await?;
+        }
+        Ok(session)
+    });
+    // The sign-in holds all the same, and the next look at it tries again.
+    rewritten.await.or_else(|error| {
+        TOLD.call_once(|| eprintln!("fern: could not shorten the saved sign-in yet: {error}"));
+        Ok(Some(session))
+    })
 }
 
 /// Refuses what only somebody who is signed in can start.
@@ -196,60 +209,11 @@ where
     Fut: Future<Output = Result<T>>,
 {
     prepare_config_dir().await?;
-    let mut lock_name = session_path().into_os_string();
-    lock_name.push(".lock");
-    let lock = PathBuf::from(lock_name);
-    let mut waited_ms = 0_u64;
-
-    loop {
-        match fs::create_dir(&lock).await {
-            Ok(()) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let metadata = match fs::metadata(&lock).await {
-                    Ok(metadata) => metadata,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error.into()),
-                };
-                let stale = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age > Duration::from_secs(30));
-                if stale {
-                    match fs::remove_dir(&lock).await {
-                        Ok(()) => continue,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                if waited_ms >= 15_000 {
-                    bail!("fern: another Fern process is holding {}.", lock.display());
-                }
-                sleep(Duration::from_millis(100)).await;
-                waited_ms += 100;
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-
-    // A cancelled refresh must release its lock too.
-    struct LockDir(Option<PathBuf>);
-    impl Drop for LockDir {
-        fn drop(&mut self) {
-            if let Some(path) = self.0.take() {
-                let _ = std::fs::remove_dir(path);
-            }
-        }
-    }
-    let mut guard = LockDir(Some(lock.clone()));
-    let outcome = work().await;
-    let cleanup = fs::remove_dir(&lock).await;
-    guard.0 = None;
-    match (outcome, cleanup) {
-        (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        (Ok(value), _) => Ok(value),
-    }
+    let path = session_path().with_extension("lock");
+    let Some(_lock) = crate::lock_file(&path, LOCK_TIMEOUT).await? else {
+        bail!("fern: another Fern process is holding {}.", path.display());
+    };
+    work().await
 }
 
 /// Asks the server about once a day whether the session still holds.

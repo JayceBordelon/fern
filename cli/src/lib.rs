@@ -60,6 +60,35 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// Locks a file that stays where it is, or gives up after `limit` because another process holds it.
+/// The kernel unlocks it when the process that locked it ends, however it ends, and programs that this
+/// one starts do not inherit it.
+pub(crate) async fn lock_file(
+    path: &std::path::Path,
+    limit: std::time::Duration,
+) -> std::io::Result<Option<std::fs::File>> {
+    use std::{fs::TryLockError, os::unix::fs::OpenOptionsExt};
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    let free = async {
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    };
+    match tokio::time::timeout(limit, free).await {
+        Ok(locked) => locked.map(|()| Some(lock)),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The number of something only the user can answer. None is ever given twice, also not after a
 /// restart, so a late answer finds nothing. A page reads numbers this small exactly.
 pub(crate) fn request_number() -> u64 {

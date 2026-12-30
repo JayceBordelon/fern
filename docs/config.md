@@ -11,7 +11,8 @@ The app's [Settings](app.md#settings) cover the model, effort, appearance, folde
 config folder
 ├── preferences.json        default model of the fern command
 ├── config.json             workspace, limits, learning, keep awake
-└── session.json            your sign-in, private
+├── session.json            your sign-in, private
+└── session.lock            locked while the sign-in changes
 state folder
 ├── fern.db                 conversation, tasks and their results,
 │                           messages, Event log, notes

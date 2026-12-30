@@ -179,6 +179,92 @@ async fn a_sign_in_of_1_1_0_stays_and_loses_its_name() -> Result<()> {
     Ok(())
 }
 
+/// As long as this lives, this process can create files but not write to them, as on a full disk.
+struct Full(libc::rlimit);
+
+impl Full {
+    fn new() -> Self {
+        let mut before = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: cargo nextest gives each test a process of its own, and the pointers are valid.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut before), 0);
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                ..before
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &none), 0);
+        }
+        Self(before)
+    }
+}
+
+impl Drop for Full {
+    fn drop(&mut self) {
+        // SAFETY: the pointer is valid for this call.
+        unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &self.0) };
+    }
+}
+
+#[tokio::test]
+async fn a_full_disk_never_replaces_the_session() -> Result<()> {
+    let session = old().await?;
+    let next = Session {
+        refresh_token: "next".into(),
+        ..session.clone()
+    };
+    let full = Full::new();
+    assert!(save_session(&next).await.is_err());
+    drop(full);
+    assert_eq!(load_session().await?, Some(session));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sign_in_of_1_1_0_holds_until_its_name_can_be_removed() -> Result<()> {
+    let old = json!({"refresh_token":"refresh","email":EMAIL,"name":"A Name"}).to_string();
+    fs::write(session_path(), &old).await?;
+    let full = Full::new();
+    assert_eq!(load_session().await?.unwrap().email, EMAIL);
+    assert_eq!(fs::read_to_string(session_path()).await?, old);
+    drop(full);
+    load_session().await?;
+    assert!(!fs::read_to_string(session_path()).await?.contains("name"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_without_an_email_or_a_token_is_none() -> Result<()> {
+    for (email, token) in [
+        ("", "refresh"),
+        (EMAIL, ""),
+        (" ", "refresh"),
+        (EMAIL, "\n"),
+    ] {
+        let session = json!({"email":email,"refresh_token":token,"checked_ms":0});
+        fs::write(session_path(), session.to_string()).await?;
+        assert!(load_session().await.is_err(), "{session}");
+        assert!(require().await.is_err(), "{session}");
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_takes_the_lock_of_a_process_that_slept() -> Result<()> {
+    with_session_lock(|| async {
+        let lock = std::fs::File::open(session_path().with_extension("lock"))?;
+        lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))?;
+        let second = with_session_lock(|| async { Ok(()) });
+        let waits = tokio::time::timeout(Duration::from_secs(1), second).await;
+        assert!(waits.is_err());
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test(start_paused = true)]
 async fn logout_waits_for_an_inflight_renewal() -> Result<()> {
     let session = old().await?;

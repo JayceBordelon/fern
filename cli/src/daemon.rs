@@ -16,8 +16,7 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::TryLockError,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::DirBuilderExt,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -1053,8 +1052,7 @@ async fn windows() -> (HashMap<String, i64>, Option<String>) {
     )
 }
 /// Waits until no other daemon uses the files in `home`. One that shuts down closes its ports before
-/// it has ended its agents and closed the database. The kernel unlocks the file when the process that
-/// locked it ends, however it ends, and programs that a daemon starts do not inherit it.
+/// it has ended its agents and closed the database.
 async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
     const LIMIT: Duration = Duration::from_secs(10);
     let path = home.join("daemon.lock");
@@ -1062,32 +1060,16 @@ async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
         .recursive(true)
         .mode(0o700)
         .create(home)?;
-    let lock = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
-        .with_context(|| format!("could not open {}", path.display()))?;
-    let free = async {
-        loop {
-            match lock.try_lock() {
-                Ok(()) => return Ok(()),
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Error(error)) => return Err(error),
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    };
-    let locked = tokio::time::timeout(LIMIT, free).await.with_context(|| {
+    let lock = crate::lock_file(&path, LIMIT).await;
+    let lock = lock.with_context(|| format!("could not lock {}", path.display()))?;
+    lock.with_context(|| {
         format!(
             "another Fern daemon still uses {} and did not exit within {} seconds. End that process, \
              then start Fern again.",
             home.join("fern.db").display(),
             LIMIT.as_secs()
         )
-    })?;
-    locked.with_context(|| format!("could not lock {}", path.display()))?;
-    Ok(lock)
+    })
 }
 
 /// The daemon outlives whatever started it. Its start folder can be deleted while it runs, and then
