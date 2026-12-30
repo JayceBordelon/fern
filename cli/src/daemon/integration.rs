@@ -401,10 +401,11 @@ isolated_test!(loopback, async {
         assert_eq!(w["effort"],"low");
         assert_eq!(w["effort_source"],"explicit");
         assert_eq!(first["access"],json!({"full":true,"internet":true}));
-        // The worker may already be done when the reply is written.
+        // The reply reads the task and then its worker, which may finish before or between the two.
         let mut reply=w.clone();
         let timed=["status","state","reason"].map(|field|reply.as_object_mut().unwrap().remove(field).unwrap());
         assert!(timed==[json!("working"),json!("in_progress"),Value::Null]
+            || timed==[json!("idle"),json!("in_progress"),Value::Null]
             || timed==[json!("idle"),json!("done"),json!("Not accepted yet")],"{w}");
         assert_eq!(reply,json!({"worker":"w1","title":"edit","task":"t1",
             "position":1,"role":"implementer",
