@@ -13,7 +13,7 @@ const show = (report: HTMLElement | null) => report?.scrollIntoView({ block: "ne
 
 // Everything known about one task: who worked on it, what it was, how it ended, how it was graded and what it changed.
 export function TaskReport({ task }: { task: string }) {
-  const { agents, viewer } = useApp(), node = useStore(agents.outline)?.nodes.get(task)
+  const { agents, editor } = useApp(), label = useStore(editor.label), node = useStore(agents.outline)?.nodes.get(task)
   if (!node) return <p className="quiet note">Nothing is stored about this task any more.</p>
   const { agent, title, role, id, model, via, choice, access, workspace, cost, status, brief, result, reason, grade, task: row } = node, rubric = row?.rubric
   const letters = agent ? agents.letters(agent) : []
@@ -39,7 +39,7 @@ export function TaskReport({ task }: { task: string }) {
       {letters.length > 0 && <div><h3>Messages</h3><ul role="list">{letters.map(({ kind, from, to, text }, i) => (
         <li key={i} className="plain"><span className="quiet">{kind}, {from} to {to}:</span> {text}</li>
       ))}</ul></div>}
-      {agent && agent !== "lead" && workspace !== "shared" && <button type="button" className="button" onClick={() => void viewer.open({ agent, view: "diff", title })}>View changes</button>}
+      {agent && agent !== "lead" && workspace !== "shared" && <button type="button" className="button" onClick={() => void editor.open({ author: agent })}>{label}</button>}
     </section>
   )
 }

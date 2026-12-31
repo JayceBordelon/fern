@@ -1,5 +1,4 @@
-// Git supplies the patch. Keep old and new coordinates separate, so a removed line can open the exact
-// original, even when the whole file has gone away.
+// Git supplies the patch. Its lines keep their numbers in the old and in the new file.
 import { colorLine, fileSyntax, type Line } from "./highlight"
 import { visibleText } from "./text"
 
@@ -60,6 +59,12 @@ export const edits = (hunk: Hunk) =>
 export function newestHunk(previous: Hunk[], next: Hunk[]) {
   const seen = new Set(previous.map(edits))
   return next.findLast((hunk) => !seen.has(edits(hunk)))
+}
+
+// Where the file of today has the change: its first new line, or the one after what was removed.
+export function changedLine({ rows }: Pick<Hunk, "rows">) {
+  const added = rows.find(({ sign }) => sign === "+"), removed = rows.findIndex(({ sign }) => sign === "-")
+  return (added ?? rows.slice(removed).find(({ after }) => after))?.after
 }
 
 export interface DiffLine extends DiffRow {

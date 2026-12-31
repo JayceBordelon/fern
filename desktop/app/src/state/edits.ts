@@ -44,7 +44,7 @@ export class Edits {
     const token = ++reader.request
     let text
     try {
-      text = await this.bridge.invoke("code_preview", { run: this.run, author: "lead", path, side: "diff" })
+      text = await this.bridge.invoke("code_diff", { run: this.run, path })
     } catch (reason) {
       if (token !== reader.request) return
       reader.text = reader.known = undefined

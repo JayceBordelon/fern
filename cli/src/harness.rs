@@ -125,10 +125,10 @@ pub async fn desktop_codex(
         .args(codex_config(heldout, &desktop_mcp_args(run, workspace))?);
     if orchestrate {
         let (prior, _) = codex_instructions(codex, cwd, &[], Some(path)).await?;
-        let viewer = DESKTOP_PROMPT.trim();
+        let desktop = DESKTOP_PROMPT.trim();
         let prior = match prior {
-            Some(prior) => format!("{prior}\n\n{viewer}"),
-            None => viewer.to_owned(),
+            Some(prior) => format!("{prior}\n\n{desktop}"),
+            None => desktop.to_owned(),
         };
         command.arg("-c").arg(codex_prompt(Some(&prior))?);
     }
@@ -191,8 +191,8 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
                 &claude_settings(run, heldout).to_string(),
             ]);
             if orchestrate {
-                let viewer = ["--append-system-prompt", DESKTOP_PROMPT.trim()].map(str::to_owned);
-                cmd.args(claude_args(&viewer));
+                let desktop = ["--append-system-prompt", DESKTOP_PROMPT.trim()].map(str::to_owned);
+                cmd.args(claude_args(&desktop));
             }
             if let Some(id) = resume {
                 cmd.args(["--resume", id]);
@@ -1934,13 +1934,7 @@ mod tests {
                 );
             }
             assert!(config["mcpServers"]["heldout"]["tools"]["task_grade"].is_null());
-            for name in [
-                "worker_send",
-                "worker_stop",
-                "task_grade",
-                "queue_extend",
-                "show",
-            ] {
+            for name in ["worker_send", "worker_stop", "task_grade", "queue_extend"] {
                 assert!(
                     !grants.contains(&json!(format!("mcp(heldout/{name})"))),
                     "{name}"
@@ -2187,13 +2181,7 @@ mod tests {
             if let Some(pair) = settings {
                 let config: Value = serde_json::from_str(&pair[1]).unwrap();
                 let rules = config["permissions"]["allow"].as_array().unwrap();
-                for tool in [
-                    "task_queue",
-                    "worker_stop",
-                    "report_failure",
-                    "show",
-                    "handoff",
-                ] {
+                for tool in ["task_queue", "worker_stop", "report_failure", "handoff"] {
                     assert!(
                         rules.contains(&json!(format!("mcp(heldout/{tool})"))),
                         "{tool}"

@@ -519,7 +519,7 @@ export class Daemon {
     if (name === "account") return this.signedOut ? null : {email:"mira@example.com"}
     if (name === "sign_out") return void (this.signedOut = true)
     if (name === "follow") return void setTimeout(() => this.follow(args.run))
-    if (name === "code_files") return this.groups ?? []
+    if (name === "has_zed") return true
     if (name === "local_data") return {}
     if (name === "client_status") return {signIn:{state:"signed-in",who:null,plan:null},limits:[]}
     if (name === "agent_failures") return {days:30,agents:{},briefs:{}}

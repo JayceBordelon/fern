@@ -769,32 +769,20 @@ isolated_test!(
             lead(&app, "r", "worker_send", args).await.unwrap()
         };
 
-        // Too early, open in the viewer, and seen by a daemon that does not know the agent.
+        // Too early, and seen by a daemon that does not know the agent.
         app.clean_finished(now_ms() + HOUR - 60_000).await.unwrap();
-        app.store.session(chat("r")).await.unwrap();
-        let session = tokio::spawn(crate::session::run(app.clone()));
-        let window = app.session.open(json!({"op":"open"})).await.unwrap();
-        let viewing = json!({"op":"viewing","agent":"w1"});
-        assert!(app.session.call(viewing).await.unwrap().is_ok());
-        app.clean_finished(now_ms() + HOUR).await.unwrap();
         let other = open(":memory:").await;
         other.clean_finished(now_ms() + 99 * HOUR).await.unwrap();
         assert!(one.exists() && two.exists());
 
-        // The viewer closes with the window. Work that may still go back keeps its folder.
-        drop(window);
-        let stays = async |why: &str| {
-            let kept = app.clean_folders("r").await.kept;
-            kept.contains(&("w1".into(), why.into()))
-        };
-        while stays("Open in the viewer.").await {}
-        assert!(stays("Task t1 is not accepted yet.").await);
+        // Work that may still go back keeps its folder.
+        let kept = app.clean_folders("r").await.kept;
+        assert!(kept.contains(&("w1".into(), "Task t1 is not accepted yet.".into())));
         app.clean_finished(now_ms() + HOUR).await.unwrap();
         assert!(one.exists());
         accept(&app, "r", "t1").await;
         app.clean_finished(now_ms() + HOUR).await.unwrap();
         assert!(!one.exists() && two.exists());
-        session.abort();
         assert_eq!(
             fs::read_dir(folder("."))
                 .unwrap()
@@ -806,15 +794,11 @@ isolated_test!(
         );
         let branch = ["rev-parse", "--verify", "refs/heads/heldout/r/w1"];
         crate::failures::git(".", &branch).await.unwrap();
-        // The app finds the branch there.
-        let repository = |id: &str| app.workers.worktrees("r")[id]["repo"].clone();
-        assert_eq!(repository("w1"), json!(fs::canonicalize(".git").unwrap()));
-        assert!(repository("w2").is_null());
 
         // An unread message brings it back and keeps it, and the next one starts the client there.
         assert_eq!(send("for later", false).await["delivery"], "queued");
         app.clean_finished(now_ms() + 2 * HOUR).await.unwrap();
-        assert!(one.join(".git").exists() && repository("w1").is_null());
+        assert!(one.join(".git").exists());
         assert_eq!(send("now", true).await["delivery"], "resumed");
         soon("both messages", || {
             let read = fs::read_to_string(one.join("w1.resumed")).unwrap_or_default();

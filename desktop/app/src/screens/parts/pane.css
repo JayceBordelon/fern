@@ -5,15 +5,11 @@
 
 /* What scrolls in it, from edge to edge. */
 .paper { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-m) var(--margin) var(--space-xl) }
-/* Most files are there at once, so this shows up only if one takes longer. */
-.paper .news { animation: 0.3s step-end late }
-@keyframes late { from { visibility: hidden } }
 /* A line above and below it, and what those lines divide it from. */
-.pane-top:not(:empty) { flex: none; padding: 0 var(--margin) var(--space-s); border-bottom: 1px solid var(--border) }
+.pane-top { flex: none; padding: 0 var(--margin) var(--space-s); border-bottom: 1px solid var(--border) }
 .pane-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 0 var(--space-m); flex: none; min-height: calc(var(--control-l) + 1px); padding: 0 var(--margin); border-top: 1px solid var(--border); color: var(--quiet) }
 .pane-line { display: flex; align-items: flex-start; gap: var(--space-s); min-height: var(--control-l) }
 /* Without an edge, it ends at the edge of what stands below. */
 .pane-line > :is(.icon-button, .bar-button):last-child { margin-right: calc(-1 * var(--space-s)) }
-.pane-line > .path { flex: 1; min-width: 0; padding: calc((var(--control-l) - var(--small-line)) / 2) 0; overflow-wrap: anywhere }
 @container window (width < 832px) { .screen[data-agents] .pane-top { padding-top: var(--control-m) } }
 .screen[data-beside] { --margin: var(--space-l) }

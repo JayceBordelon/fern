@@ -171,9 +171,9 @@ test("/restart asks before it ends running work, and a no leaves everything as i
   expect(sent("restart")).toEqual([{ op: "restart", cancel: true }])
 })
 
-test("The top bar ends with Settings alone, and Cmd or Ctrl with K or N does nothing", async () => {
+test("The top bar ends with the folder and Settings, and Cmd or Ctrl with K or N does nothing", async () => {
   const { sent, state, texts, wait } = await show("finished"), before = document.body.innerHTML, { run } = state()
-  expect(texts(".bar-end button")).toEqual(["Settings "])
+  expect(texts(".bar-end button")).toEqual(["Open in Zed ", "Settings "])
   for (const key of ["k", "n"]) for (const more of [{ ctrlKey: true }, { metaKey: true }]) {
     const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more })
     document.activeElement!.dispatchEvent(event)

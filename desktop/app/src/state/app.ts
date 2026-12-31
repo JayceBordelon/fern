@@ -2,7 +2,7 @@
 import type { Bridge } from "../bridge/bridge"
 import type { StoredChat } from "../bridge/data"
 import type { openImage } from "../lib/images"
-import { parseLink, viewerLink } from "../lib/links"
+import { fileLink, parseLink } from "../lib/links"
 import { pageTimers, type Timers } from "../lib/clock"
 import { pageClock, type Clock } from "../lib/stream"
 import { count } from "../lib/words"
@@ -10,13 +10,13 @@ import { Account } from "./account"
 import { Agents } from "./agents"
 import { Chats } from "./chats"
 import { Clients } from "./clients"
+import { Editor } from "./editor"
 import { Edits } from "./edits"
 import { Questions } from "./questions"
 import { Screens } from "./screens"
 import { Session } from "./session"
 import { Settings, type Appearance } from "./settings"
 import { Store } from "./store"
-import { Viewer } from "./viewer"
 
 // What the user has to confirm, because it stops work, deletes something or leads out of the app.
 export interface Confirmation {
@@ -30,9 +30,8 @@ export interface Confirmation {
 export interface AppOptions {
   bridge: Bridge
   appearance?: Store<Appearance>
-  // Whether the window is in the background, and whether the viewer would cover the message field.
+  // Whether the window is in the background.
   hidden?: () => boolean
-  narrow?: () => boolean
   openImage?: typeof openImage
   clock?: Clock
   timers?: Timers
@@ -41,7 +40,7 @@ export interface AppOptions {
 export class App {
   readonly session: Session
   readonly agents: Agents
-  readonly viewer: Viewer
+  readonly editor: Editor
   readonly edits: Edits
   readonly questions: Questions
   readonly settings: Settings
@@ -52,39 +51,32 @@ export class App {
   readonly appearance: Store<Appearance>
   readonly confirmation = new Store<Confirmation | null>(null)
   private readonly bridge: Bridge
-  private readonly narrow: () => boolean
   private run = ""
 
-  constructor({ bridge, hidden = () => document.hidden, narrow = () => innerWidth < 960, openImage, clock = pageClock, timers = pageTimers, appearance = new Store("dark") }: AppOptions) {
+  constructor({ bridge, hidden = () => document.hidden, openImage, clock = pageClock, timers = pageTimers, appearance = new Store("dark") }: AppOptions) {
     this.bridge = bridge
-    this.narrow = narrow
     this.appearance = appearance
     this.account = new Account(bridge)
     this.clients = new Clients(bridge)
-    const text = () => this.session.composer.text.get()
     this.questions = new Questions((text) => {
       const { conversation } = this.session
       conversation.add({ type: "note", key: conversation.nextKey("note"), text })
-    }, () => !!text().trim())
+    }, () => !!this.session.composer.text.get().trim())
     this.edits = new Edits(bridge, timers)
-    this.viewer = new Viewer({ bridge, timers, viewing: (agent) => this.session.setViewing(agent), covered: () => narrow() && !!text() })
-    this.screens = new Screens(this.viewer, this.account)
+    this.editor = new Editor(bridge, () => this.run, (reason) => this.session.state.patch({ error: String(reason) }))
+    this.screens = new Screens(this.account)
     this.agents = new Agents({
       bridge, clock, timers, hidden, questions: this.questions,
       file: (row, live) => {
-        if (this.viewer.file(row, live)) this.edits.change(row)
+        if (live) this.edits.change(row)
       },
-      reconnected: () => {
-        this.edits.change()
-        this.viewer.refresh()
-      },
+      reconnected: () => this.edits.change(),
     })
     this.session = new Session({
-      bridge, clock, timers, openImage, questions: this.questions, view: this.viewer.suggest, signedOut: this.account.ended,
+      bridge, clock, timers, openImage, questions: this.questions, begun: this.editor.begin, signedOut: this.account.ended,
       follow: (run) => {
         if (run === this.run) return
         this.run = run
-        this.viewer.reset(run)
         this.edits.reset(run)
         void this.agents.follow(run)
       },
@@ -131,6 +123,7 @@ export class App {
   async start() {
     await this.account.check()
     await this.agents.start()
+    void this.editor.check()
     void this.settings.checkTranslated()
     void this.settings.setDockIcon()
     try {
@@ -162,10 +155,9 @@ export class App {
     this.focusField()
   }
 
-  // An earlier chat, to be read. A file that has the place of the chat would cover it.
+  // An earlier chat, to be read.
   readonly read = (chat: StoredChat) => {
     this.screens.leave()
-    if (this.narrow() || this.viewer.state.get().wide) this.viewer.close()
     void this.chats.open(chat)
   }
 
@@ -187,16 +179,14 @@ export class App {
   // The window goes to the background or closes, so what only it knows must not get lost.
   leave() {
     void this.session.saveDraft()
-    this.viewer.settle()
   }
 
-  // A link in a reply, or in the file at `from`. Text of a model decides where it leads, so only a file opens at
-  // once.
-  readonly follow = (href: string, from?: { path: string; rooted?: boolean; agent?: string }) => {
+  // A link in a reply. Text of a model decides where it leads, so only a file opens at once.
+  readonly follow = (href: string) => {
     const link = parseLink(href)
     if (link?.external) return this.browse(new URL(href).href)
-    const file = viewerLink(href, from?.path)
-    if (file) void this.viewer.open({ ...file, agent: from?.agent, rooted: from?.rooted && !file.path.startsWith("/") })
+    const file = fileLink(href)
+    if (file) void this.editor.open(file)
   }
 
   // A page in the browser, which the reader has to allow first.

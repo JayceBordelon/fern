@@ -4,6 +4,8 @@ Every release of Heldout, newest first. The format follows Keep a Changelog, and
 
 ## [Unreleased]
 
+- **Zed:** the app opens folders and files in Zed and has no viewer of its own any more. The folder of a new chat opens by itself, **Open in Zed** and `Cmd+\` (`Ctrl+\` on Linux) open it again, links and edits open their file at its line, and each agent with its own folder has a button for it. Without Zed, the file manager shows them.
+- **The Orchestrator** names files as links and has no tool `show` any more.
 - **Agents:** the panel shows who works and who only waits. A sign moves while its agent works, new text is printed and stays long enough to be read, lines open and close in their place, and after a minute at the same step a line says for how long.
 
 ## [1.0.0] - 2026-12-30

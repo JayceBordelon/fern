@@ -101,7 +101,7 @@ async function suite(){
   if(!letters)throw Error("no message of the agent to the Orchestrator");
   await until("line with the finished agent",()=>text(".settled").includes("1 agent finished"));
   await click("Fix the greeting",()=>one(".settled"));
-  await until("report of the agent",()=>!!button("View changes",one(".report")));
+  await until("report of the agent",()=>!!button("Open in Zed",one(".report")));
 
   // The screens leave the chat and the message in it as they are.
   const draft="A draft that stays";
@@ -116,9 +116,11 @@ async function suite(){
     await until(tab,()=>text(".sheet h1")===tab&&content.test(text(".sheet"))&&!text(".sheet").includes("Loading…"));
   }
   await back("the screens");
-  await click("View changes",()=>one(".report"));
-  await until("change of the agent",()=>all(".hunk-line[data-change]").some(node=>node.textContent.includes("Good morning, Ada")));
-  await back("the change");
+  // The stand-in for Zed takes only a folder that is there.
+  await click("Open in Zed",()=>one(".report"));
+  await click("Open in Zed",()=>one(".bar"));
+  await new Promise(done=>setTimeout(done,500));
+  if(/Zed|folder/.test(text(".notice[data-kind=error]")))throw Error(text(".notice[data-kind=error]"));
   fill(field(),"","input");
 
   if(!await invoke("fixture_end_daemon"))throw Error("no daemon to end");

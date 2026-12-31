@@ -49,14 +49,6 @@ fn recall(origin: &Path) -> Result<Option<String>> {
     Ok(Some(repo))
 }
 
-/// The repository of a worktree that is gone.
-pub(crate) fn repository(dir: &Path) -> Option<String> {
-    if dir.exists() {
-        return None;
-    }
-    recall(&origin(dir)).ok()?
-}
-
 pub(super) fn is_origin(path: &Path) -> bool {
     name(path).strip_suffix(".repo").is_some_and(is_worker) && recall(path).is_ok()
 }

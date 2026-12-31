@@ -207,7 +207,6 @@ mod session;
 pub mod store;
 mod tasks;
 pub mod usage;
-pub mod view;
 mod wire;
 mod workers;
 pub mod workspace;

@@ -7,8 +7,8 @@ const Stage = lazy(() => import("./Stage"))
 
 // Draws what is open over the chat and beside it.
 export function Screens() {
-  const { screens: { welcome, page, printout }, viewer } = useApp(), [loaded, setLoaded] = useState(false)
-  const covers = [useValue(welcome, Boolean), useValue(page, Boolean), useValue(printout, Boolean), useValue(viewer.state, ({ open, offer }) => open || !!offer)]
+  const { screens: { welcome, page, printout } } = useApp(), [loaded, setLoaded] = useState(false)
+  const covers = [useValue(welcome, Boolean), useValue(page, Boolean), useValue(printout, Boolean)]
   // What has closed gives the focus back, so the stage stays.
   if (!loaded && covers.some(Boolean)) setLoaded(true)
   return loaded && <Suspense><Stage /></Suspense>

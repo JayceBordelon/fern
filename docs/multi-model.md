@@ -106,7 +106,7 @@ Only the Orchestrator:
 | `refer_to_user` | Mark an agent's question as waiting on you |
 | `note_save`, `note_delete` | Save a [note](learning.md#notes-the-orchestrator-saves) for later chats with any model, or delete one that an Orchestrator saved |
 | `report_failure` | Record a [failure](learning.md#when-a-task-goes-wrong) with `worker`, `kind`, `explanation` and `blame` |
-| `handoff`, `show` | [Desktop only](messages.md#desktop-integration): propose a connector operation, open something in the viewer |
+| `handoff` | [Desktop only](messages.md#desktop-integration): propose a connector operation |
 
 Only agents:
 
@@ -180,7 +180,7 @@ A folder stays, and the task's `folder` field says why, while:
 
 - it has uncommitted changes, changes hidden from `git status` or ignored files other than build output,
 - it holds an initialized submodule, a git lock or a commit on no branch,
-- a program works in it, the viewer shows it, an open task needs it, its task is not accepted yet or its agent has unread messages.
+- a program works in it, an open task needs it, its task is not accepted yet or its agent has unread messages.
 
 A folder kept for what it holds still loses what a build recreates: directories named `node_modules`, a link of that name, and directories holding a `CACHEDIR.TAG` file.
 
@@ -202,7 +202,7 @@ Agents and the Orchestrator are told to stop only processes they started, by exa
 
 ## Client details
 
-- Every Orchestrator session gets the [same prompt](../prompts/driver.txt): Claude Code as appended system prompt, Codex as developer instructions, Antigravity as a temporary `AGENTS.md`. The desktop app adds instructions for its viewer. Your project files and client settings stay unchanged.
+- Every Orchestrator session gets the [same prompt](../prompts/driver.txt): Claude Code as appended system prompt, Codex as developer instructions, Antigravity as a temporary `AGENTS.md`. The desktop app adds how to name files, so that they [open in Zed](app.md#zed). Your project files and client settings stay unchanged.
 - Codex receives its instructions in a `-c` argument, visible to anyone who can list processes. If Codex doesn't return its own instructions within 15 seconds, Heldout stops the launch rather than lose them.
 - Heldout picks the newest client version on `PATH`, in `~/.local/bin` and under nvm. The desktop app also looks in `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
 - A version check that times out after 15 seconds stops the launch, so try again.

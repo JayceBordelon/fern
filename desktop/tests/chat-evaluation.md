@@ -69,7 +69,7 @@ dbus-run-session -- xvfb-run -a "$exe"
 dbus-run-session -- xvfb-run -a "$exe" --narrow
 ```
 
-Both runs send messages, stop a reply, allow a request, run and stop a command, answer an agent, open its change, visit every screen of Settings, end the daemon and read an earlier chat. A failure names the step it waited for and prints the end of the page.
+Both runs send messages, stop a reply, allow a request, run and stop a command, answer an agent, open its folder with a stand-in for Zed, visit every screen of Settings, end the daemon and read an earlier chat. A failure names the step it waited for and prints the end of the page.
 
 ### Manual walkthrough
 

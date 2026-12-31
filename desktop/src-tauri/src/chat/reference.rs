@@ -1,71 +1,33 @@
-//! Share the same destination check for links in replies, previews and explicit reveals.
-use super::{Chat, Result};
+//! Opens pages in the browser, and a folder in the file manager.
+use super::Result;
 use reqwest::Url;
-use std::path::{Path, PathBuf};
-use tauri::State;
+use std::path::PathBuf;
 use tokio::process::Command;
 
-#[derive(Debug, PartialEq)]
-enum Destination {
-    Web(Url),
-    File(PathBuf),
-}
+pub(crate) const OPENER: &str = if cfg!(target_os = "macos") {
+    "/usr/bin/open"
+} else {
+    "/usr/bin/xdg-open"
+};
 
-fn destination(root: &Path, href: &str) -> Option<Destination> {
-    if href.is_empty()
-        || href.len() > 8192
-        || href.contains(['\\', '\0', '\r', '\n'])
-        || href.starts_with("//")
-    {
+fn web(href: &str) -> Option<Url> {
+    if href.len() > 8192 || href.contains(['\\', '\0', '\r', '\n']) {
         return None;
     }
-    let base = Url::from_directory_path(root).ok()?;
-    let url = base.join(href).ok()?;
-    if url.scheme() == "https"
-        && url.host().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-    {
-        return Some(Destination::Web(url));
-    }
-    if url.scheme() != "file" || url.host().is_some() || url.query().is_some() {
-        return None;
-    }
-    // URL conversion drops #Lx-Ly. File references may also use path:line:column.
-    let file = url.to_file_path().ok()?;
-    let path = file.to_str()?.split(':').next()?;
-    file_destination(root, Path::new(path)).map(Destination::File)
-}
-
-// Viewer paths are already decoded and can contain literal URL punctuation.
-pub(crate) fn file_destination(root: &Path, path: &Path) -> Option<PathBuf> {
-    if !root.is_absolute() || root.canonicalize().ok()? != root {
-        return None;
-    }
-    let resolved = root.join(path).canonicalize().ok()?;
-    resolved.starts_with(root).then_some(resolved)
+    let url = Url::parse(href).ok()?;
+    let plain = url.username().is_empty() && url.password().is_none();
+    (url.scheme() == "https" && url.host().is_some() && plain).then_some(url)
 }
 
 #[tauri::command]
-pub async fn open_reference(chat: State<'_, Chat>, href: String) -> Result<()> {
-    let root = {
-        let session = chat.shown.lock().await;
-        session.as_ref().and_then(|s| s.workspace.clone())
-    }
-    .ok_or("This session has no project yet.")?;
-    let dest = tokio::task::spawn_blocking(move || destination(&root, &href))
-        .await
-        .ok()
-        .flatten()
-        .ok_or("Choose an HTTPS link or an existing file inside this project.")?;
-    open(dest, false).await
+pub async fn open_reference(href: String) -> Result<()> {
+    open(web(&href).ok_or("Choose an HTTPS link.")?).await
 }
 
-/// Opens one of Heldout's own pages, which needs no session.
+/// Opens one of Heldout's own pages.
 #[tauri::command]
 pub async fn open_page(page: String) -> Result<()> {
-    let url = heldout_page(&page).ok_or("Heldout has no such page.")?;
-    open(Destination::Web(url), false).await
+    open(heldout_page(&page).ok_or("Heldout has no such page.")?).await
 }
 
 fn heldout_page(page: &str) -> Option<Url> {
@@ -75,31 +37,12 @@ fn heldout_page(page: &str) -> Option<Url> {
         .flatten()
 }
 
-pub(crate) async fn reveal(file: PathBuf, browser: bool) -> Result<()> {
-    open(Destination::File(file), browser).await
+pub(crate) async fn open_folder(folder: PathBuf) -> Result<()> {
+    open(Url::from_directory_path(folder).map_err(|()| "Could not open this folder.")?).await
 }
 
-async fn open(dest: Destination, browser: bool) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut cmd = Command::new("/usr/bin/open");
-    #[cfg(target_os = "linux")]
-    let mut cmd = Command::new("/usr/bin/xdg-open");
-    match dest {
-        Destination::Web(url) => cmd.arg(url.as_str()),
-        Destination::File(file) if browser => {
-            let url = Url::from_file_path(file).map_err(|_| "Could not open this file.")?;
-            cmd.arg(url.as_str())
-        }
-        #[cfg(target_os = "macos")]
-        Destination::File(file) => cmd.arg("-R").arg(file),
-        #[cfg(target_os = "linux")]
-        Destination::File(file) => cmd.arg(if file.is_dir() {
-            file.as_path()
-        } else {
-            file.parent().ok_or("The file has no containing folder.")?
-        }),
-    };
-    match cmd.status().await {
+async fn open(url: Url) -> Result<()> {
+    match Command::new(OPENER).arg(url.as_str()).status().await {
         Ok(status) if status.success() => Ok(()),
         _ => Err("Could not open that reference on this computer.".into()),
     }
@@ -109,7 +52,7 @@ async fn open(dest: Destination, browser: bool) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn only_heldout_pages_open_without_a_session() {
+    fn only_heldout_pages_open_by_name() {
         for (page, url) in [
             ("privacy", Some("https://heldout.app/privacy")),
             ("terms", Some("https://heldout.app/terms")),
@@ -121,41 +64,20 @@ mod tests {
         }
     }
     #[test]
-    fn only_reveal_existing_workspace_paths_or_https() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .canonicalize()
-            .unwrap();
-        for href in [
-            "src/main.rs#L2-L6",
-            "src/main.rs:23:5",
-            "src/ma%69n.rs",
-            &format!("file://{}/src/main.rs#L1", root.display()),
-        ] {
-            assert_eq!(
-                destination(&root, href),
-                Some(Destination::File(root.join("src/main.rs")))
-            );
-        }
+    fn only_https_links_open_in_the_browser() {
         for href in [
             "javascript:alert(1)",
             "https://user@example.org",
+            "http://example.org",
             "data:,",
-            "file://host/etc",
+            "file:///etc/hosts",
             "//example.org",
             "/",
-            "../README.md",
-            "src/missing.rs",
+            "-n",
+            "src/main.rs",
         ] {
-            assert_eq!(destination(&root, href), None, "{href}");
+            assert_eq!(web(href), None, "{href}");
         }
-        assert!(matches!(
-            destination(&root, "https://example.org/page#topic"),
-            Some(Destination::Web(_))
-        ));
-        let external = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        std::fs::create_dir(&external).unwrap();
-        std::os::unix::fs::symlink(root.join("src/main.rs"), external.join("link")).unwrap();
-        assert_eq!(destination(&external.canonicalize().unwrap(), "link"), None);
-        std::fs::remove_dir_all(external).unwrap();
+        assert!(web("https://example.org/page#topic").is_some());
     }
 }

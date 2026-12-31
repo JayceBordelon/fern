@@ -106,11 +106,6 @@ export function fileSyntax(path: string, text: string) {
 const cut = (line: string) => line.length > lineLimit ? line.slice(0, lineLimit).replace(/[\ud800-\udbff]$/, "") : line
 
 // Read lines without coloring them, so a window in the middle of a file starts with the right colors.
-export function skipLines(lines: string[], state?: Syntax) {
-  for (const line of lines) if (state) state = read(cut(line), { ...state, left: fileLimit }).state
-  return state && { ...state, left: fileLimit }
-}
-
 // One line and the state for the next. No state means plain text.
 export function colorLine(text: string, state?: Syntax): { line: Line, state?: Syntax } {
   if (!state) return { line: text ? [[text]] : [] }

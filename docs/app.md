@@ -1,13 +1,13 @@
 ---
 title: The app
-description: The chat, the agents, the viewer and Settings in the desktop app.
+description: The chat, the agents, Zed and Settings in the desktop app.
 ---
 
-The desktop app is one window: the chat with the Orchestrator in the middle, its agents on the left while they work and files on the right. It is dark unless you choose another appearance in [Settings](#settings).
+The desktop app is one window: the chat with the Orchestrator, and its agents on the left while they work. Folders and files open in [Zed](#zed). It is dark unless you choose another appearance in [Settings](#settings).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/app-window-dark.svg">
-  <img src="diagrams/app-window-light.svg" alt="The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. In the middle, the chat with the Orchestrator. On the right, the viewer with a diff." width="440">
+  <img src="diagrams/app-window-light.svg" alt="The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. On the right, the chat with the Orchestrator." width="440">
 </picture>
 
 ## One open chat
@@ -28,7 +28,7 @@ The desktop app is one window: the chat with the Orchestrator in the middle, its
 - **Enter** sends. During a reply, Codex and Claude Code can take a follow-up into the current turn. Otherwise it waits in order in the daemon, also with the window closed. It stands above the message box.
 - **Cmd+Enter** (**Ctrl+Enter** on Linux) stops the reply and sends your message now.
 - **Escape** stops the reply. Waiting messages stay paused until you press **Resume**.
-- **Escape** does nothing while an approval or a question from the client is open. Answer it, or press the stop button. In the viewer or a menu, **Escape** closes that first.
+- **Escape** does nothing while an approval or a question from the client is open. Answer it, or press the stop button. An open menu or output closes first.
 - **Restore prompt** brings a stopped or failed request back to the editor without sending it. Partial replies stay.
 - A failed turn that used no tokens is retried once. If it fails again, you get the client's error and your prompt back.
 - After 60 seconds without output, Heldout offers to restart the client. It reopens the same session in a new process, and agents keep working.
@@ -86,7 +86,7 @@ Agents cannot start a command this way. See [who can start one](account.md#who-c
 
 ## Read replies
 
-- Source links open in the viewer. Heldout asks before opening a web link.
+- Links to files open [in Zed](#zed). Heldout asks before opening a web link.
 - Lists, tables, checklists, JSON, diffs and display equations render. **Copy** keeps the original Markdown.
 - The progress line shows elapsed time, tools, phases and this turn's input (↑) and output (↓) tokens. Claude's input count leaves out cache reads and writes.
 - Heldout compacts a Claude session near its context limit between turns, so that your next message does not wait. Codex compacts its own sessions, usually when a turn starts.
@@ -110,8 +110,7 @@ Agents cannot start a command this way. See [who can start one](account.md#who-c
 | Stop running commands, then the reply unless an approval or a question is open | Escape | Escape |
 | Run a [shell command](#run-a-command) | ! at the start | ! at the start |
 | Settings | Cmd+, | Ctrl+, |
-| Show or hide the viewer | Cmd+\ | Ctrl+\ |
-| Expand or restore the viewer | Cmd+Shift+\ | Ctrl+Shift+\ |
+| Open the folder of the chat [in Zed](#zed) | Cmd+\ | Ctrl+\ |
 | Reply to a waiting question, or jump to the message box | Cmd+J | Ctrl+J |
 | Expand or collapse tools and plans | Ctrl+O | Ctrl+O |
 | Recall an earlier prompt | ↑ | ↑ |
@@ -158,42 +157,25 @@ Heldout shows the choices each client offers. A one-time decision ends with that
 - They leave out the Orchestrator, Claude cache charges and plan credits.
 - An agent without usage, or on a model without a price, shows no estimate. Follow-ups add to its total.
 
-## Viewer
+## Zed
 
-The viewer on the right shows files and diffs, read only. In a narrow window it covers the chat.
+Heldout opens folders and files in [Zed](https://zed.dev), where you read and edit them.
 
-| It opens | As |
-|---|---|
-| Code in about 70 languages, and JSON | Highlighted source |
-| Markdown, HTML, SVG, CSV, notebooks and minified JSON | A rendered view, with the source one switch away |
-| PDF, images, audio, video and fonts | The page, picture, player or type sample |
-| XLSX | Its first sheet |
-| DOCX, PPTX and ODT | Their text |
-| Zip and tar archives | A list of what's inside |
-| Anything else | A card with its type, size and first bytes |
+- The first message of a new chat opens its folder in the background. A chat that goes on opens nothing by itself. On Linux, Zed can come to the front.
+- **Open in Zed** at the top opens the folder of the chat, and so does `Cmd+\` (`Ctrl+\` on Linux).
+- A link to a file in the chat and the path at an edit open that file at its line, in the window of the folder that it belongs to. They reach the folder of the chat, the rest of its repository and the folders of its agents.
+- Select the name of an agent in the chat and choose **Open in Zed** for the folder of that agent. An agent in a shared folder has no such button. After [the cleanup](multi-model.md#worktree-cleanup) the folder is gone, and Heldout says so.
+- On a Mac, Zed has to be in the Applications folder of the computer or in your own. On Linux, Heldout looks for `zeditor` and `zed` in `PATH`.
+- Without Zed, the button says **Show in Finder**, or **Show in files** on Linux. The file manager then shows the folder or the file and never opens the file itself. A link to a subfolder always goes there.
 
-- The Orchestrator opens important files itself, one at a time: a critical change, a finished page or something you must judge. Ask it to open anything else.
-- It never replaces what you're reading. While you read a file, or type where the viewer would cover your message, it only offers the next one with **Show**.
-- Switch with **Diff** and **File**, or **Render** and **Source**. Back and forward return to earlier views.
-- Select the name of an agent in the chat and choose **View changes** to see what it changed. `Cmd+\` (`Ctrl+\` on Linux) opens the viewer where you left it, at first with the changes of everybody.
-- The changed files stand under their project and the author who changed them. A project is a Git repository, named by the folder of its main checkout. Two folders with the same name also show enough of the path above them. Paths start at the root of the repository, also if the chat started in a subfolder.
-- Expand an edit in chat for the file's current diff.
+### Changes in the chat
 
-Limits:
+Expand an edit in the chat for the current diff of its file.
 
-- Text, office files and file lists show their first 2 MiB, and notebooks their first 16 MiB. A diff over 2 MiB shows a notice.
-- Media over 32 MiB gets the card. HEIC and TIFF show only where the system web view can draw them.
-- Tables stop at 2,000 rows and archive lists at 2,000 entries.
-- Private files, such as `.env` and keys, and links that leave the project show a notice.
-
-How changes are measured:
-
-- An agent with its own worktree is compared with its starting commit, including new commits and untracked files. Once its folder is removed, Heldout compares its branch.
-- Edits in a shared folder show under the Orchestrator.
-- The Orchestrator's changes start at your first message, so your own earlier edits and untracked files stay out, in the whole repository.
-- Heldout does not always know which untracked files outside the folder of the chat are yours: the chat began before Heldout looked there, there are more than 4,000, or Git needed more than a second. New files outside that folder then stay out of the list, also those of the Orchestrator.
-- An open list follows changes in the folder of the chat and in the folders of agents. For a change elsewhere in the repository, open the list again.
+- It starts at your first message, so your own earlier edits and untracked files stay out, in the whole repository.
+- Heldout does not always know which untracked files outside the folder of the chat are yours: the chat began before Heldout looked there, there are more than 4,000, or Git needed more than a second. New files outside that folder then have no diff, also those of the Orchestrator.
 - Heldout keeps your uncommitted edits from that moment in `refs/heldout/<run>` until `/restart`. If Git needs more than a second to record the starting point, your own changes in the folder of the chat and your edits to tracked files can show too.
+- Binary files, files over 2 MiB and private files, such as `.env` and keys, show a notice.
 
 ## Settings
 

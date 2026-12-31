@@ -108,8 +108,7 @@ For clients that act as the Orchestrator. Heldout trusts your user account, so r
 
 ### Desktop tools
 
-- `handoff` takes `server`, `operation`, `resource`, `arguments` and an optional `recipient`. Never include credentials. `asked` means the request is valid, and the app still asks you before anything runs.
-- `show` opens a file, an agent's changes or a rendered result in the viewer.
+`handoff` takes `server`, `operation`, `resource`, `arguments` and an optional `recipient`. Never include credentials. `asked` means the request is valid, and the app still asks you before anything runs.
 
 ## File changes
 

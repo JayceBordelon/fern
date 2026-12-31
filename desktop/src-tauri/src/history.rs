@@ -69,7 +69,7 @@ pub async fn open_notes() -> Result<(), String> {
         .ok()
         .and_then(Result::ok)
         .ok_or("Could not open the folder with the notes.")?;
-    crate::chat::reference::reveal(folder, true).await
+    crate::chat::reference::open_folder(folder).await
 }
 
 async fn export(body: Value) -> Result<Value, String> {

@@ -6,7 +6,7 @@ Heldout is a desktop app for Claude Code, Codex and Antigravity. You talk to one
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/app-window-dark.svg">
-  <img src="docs/diagrams/app-window-light.svg" alt="The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. In the middle, the chat with the Orchestrator. On the right, the viewer with a diff." width="440">
+  <img src="docs/diagrams/app-window-light.svg" alt="The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. On the right, the chat with the Orchestrator." width="440">
 </picture>
 
 ## Get started

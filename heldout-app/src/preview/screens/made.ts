@@ -2,11 +2,9 @@
 import { BridgeError } from "@app/bridge/bridge"
 import type { DockIcon, FollowUp, Harness } from "@app/bridge/data"
 import { Store } from "@app/state/store"
-import type { AppOptions } from "@app/state/app"
 import type { Answers, Host } from "../host"
 import { MadeAccount } from "./account"
 import { discover, status, type Trouble } from "./clients"
-import { changes, load } from "./documents"
 import { Events, failures, mistakes } from "./events"
 import { Notes } from "./notes"
 
@@ -29,16 +27,12 @@ export interface Options {
   raced?: boolean
   // What the daemon says instead of the earlier chats.
   chats?: () => Promise<never>
-  // Nothing was kept, and no agent has changed a file.
+  // Nothing was kept.
   empty?: boolean
   // The Orchestrator is in the middle of a reply.
   busy?: boolean
-  // The user writes a message, and there is no room for a file beside it.
-  writing?: boolean
   lid?: boolean
   trouble?: Trouble
-  // An agent changes the open file once more after a while.
-  live?: boolean
 }
 
 // An answer that never comes keeps a screen in its loading state.
@@ -103,9 +97,9 @@ function slowly<T>(find: (harness: Harness) => T) {
   }
 }
 
-export const prepare = ({ answers, signedOut, first = false, waiting, joins, switches, leaves = false, raced = false, chats, empty = false, busy = false, writing = false, lid = true, trouble, live = false }: Options = {}) => (host: Host): Partial<AppOptions> => {
+export const prepare = ({ answers, signedOut, first = false, waiting, joins, switches, leaves = false, raced = false, chats, empty = false, busy = false, lid = true, trouble }: Options = {}) => (host: Host) => {
   const notes = new Notes(empty, raced), events = new Events(empty), account = new MadeAccount(signedOut, () => void leads("open the page of Google in the browser"))
-  let awake = "open", results = true, icon: DockIcon = "system", loads = 0
+  let awake = "open", results = true, icon: DockIcon = "system"
   host.answers = {
     ...account.answers,
     local_data: ({ area, body }) => (area === "memory" ? notes.answer(body) : events.answer(body)),
@@ -120,9 +114,7 @@ export const prepare = ({ answers, signedOut, first = false, waiting, joins, swi
     agent_failures: () => ({ days: 14, agents: {}, briefs: {}, ...(empty ? {} : mistakes) }),
     client_status: slowly((harness) => status(harness, trouble)),
     discover_connections: slowly((harness) => discover(harness, trouble)),
-    code_files: ({ author }) => (empty ? [] : changes.filter((group) => !author || group.author === author)),
-    view_load: ({ request }) => load(request, live && !loads++),
-    view_reveal: () => leads("show the file"),
+    open_in_zed: ({ path, quiet }) => (quiet ? null : leads(`open ${path ?? "the folder"} in Zed`)),
     open_notes: () => leads("show ~/.heldout/memory in the file manager"),
     open_page: ({ page }) => leads(`open the page ${page} of the website`),
     open_reference: ({ href }) => leads("open " + href),
@@ -136,7 +128,6 @@ export const prepare = ({ answers, signedOut, first = false, waiting, joins, swi
     host.handle = (body) => (body.op === "chats" ? chats() : handle(body))
   }
   if (!empty) host["grants"] = ["pnpm install", "git push origin queue-postgres"].map((text) => ({ text, scope: "Until you start over." }))
-  if (writing) host["draft"] = "Also run the load test"
   if (waiting) Object.assign(host, { items: [...waiting.items], hold: waiting.hold })
   host.writes = (texts) => {
     if (!joins) host.later(2500, () => host.wrote({ model: "claude-haiku-5-5", text: texts.join(" ") }))
@@ -164,8 +155,4 @@ export const prepare = ({ answers, signedOut, first = false, waiting, joins, swi
   }
   // A turn without a script goes on until somebody stops it.
   if (busy || waiting?.hold === "busy") host.begin({ id: "endless", from: "user", text: "Go on." })
-  if (live) host.later(2500, () => host.row("file", { seq: 1, agent_id: "w2", path: "src/queue/claim.ts" }))
-  // The window remembers the last file of a chat.
-  localStorage.removeItem("heldout.viewer.v1." + host.run)
-  return writing ? { narrow: () => true } : {}
 }

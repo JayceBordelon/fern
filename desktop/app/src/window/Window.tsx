@@ -38,8 +38,11 @@ function useLeaving(app: App) {
       app.agents.setShown()
       if (document.hidden) app.leave()
     }, { signal })
-    // Somebody can have signed out in a terminal meanwhile.
-    addEventListener("focus", () => void app.account.check(), { signal })
+    // Somebody can have signed out in a terminal or installed Zed meanwhile.
+    addEventListener("focus", () => {
+      void app.account.check()
+      void app.editor.check()
+    }, { signal })
     addEventListener("pagehide", () => app.leave(), { signal })
     return () => gone.abort()
   }, [app])

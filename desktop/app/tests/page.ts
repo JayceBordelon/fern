@@ -6,7 +6,6 @@ import { failure } from "../src/bridge/bridge"
 import type { Harness, Model } from "../src/bridge/data"
 import { App } from "../src/state/app"
 import { Message, type Entry } from "../src/state/conversation"
-import type { Item as ViewerItem } from "../src/state/viewer"
 
 const model = (id: string, name: string, harness: Harness): Model => ({ id, name, harness, efforts: ["low", "medium", "high"], defaultEffort: "high" })
 export const models = [
@@ -57,8 +56,7 @@ export async function openPage(scene: string, { stored = {}, before }: PageOptio
   const daemon = new Daemon(scene), bridge = new FakeBridge(daemon)
   daemon.connect((name: keyof Events, payload: never) => bridge.emit(name, payload))
   before?.(daemon, bridge)
-  let narrow = false
-  const app = new App({ bridge, narrow: () => narrow }), { session } = app
+  const app = new App({ bridge }), { session } = app
   const wait = async (ms = 20) => void (await vi.advanceTimersByTimeAsync(ms))
   const entries = (): readonly Entry[] => {
     session.conversation.reveal()
@@ -68,7 +66,6 @@ export async function openPage(scene: string, { stored = {}, before }: PageOptio
   await wait()
   return {
     app, session, daemon, bridge, wait, entries, state: session.state.get,
-    setNarrow: (on: boolean) => void (narrow = on),
     // An event of the daemon.
     chat(type: string, more = {}) {
       if (type === "done") daemon.live = null
@@ -86,7 +83,8 @@ export async function openPage(scene: string, { stored = {}, before }: PageOptio
     // The messages on the page, in order.
     said: () => entries().flatMap((entry) => (entry instanceof Message ? entry.state.get().text : [])),
     notes: () => entries().flatMap((entry) => (entry.type === "note" ? entry.text : [])),
-    item: () => app.viewer.state.get().shown?.item as ViewerItem | undefined,
+    // What was opened in Zed.
+    opened: () => bridge.calls.flatMap(({ name, args: { run, ...place } = {} }) => (name === "open_in_zed" ? [place] : [])),
   }
 }
 export { fault }

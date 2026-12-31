@@ -3,7 +3,7 @@
 import type { Bridge } from "../bridge/bridge"
 import type {
   ChatInfo, Connections as Servers, Grant, Harness, LedgerBody, MemoryBody, Model, Route, Row, SessionBody, SessionEvent, SessionFrame,
-  Trouble, TurnRow, ViewRequest,
+  Trouble, TurnRow,
 } from "../bridge/data"
 import { pageTimers, type Timers } from "../lib/clock"
 import type { openImage } from "../lib/images"
@@ -111,8 +111,8 @@ export interface SessionOptions {
   questions: Questions
   // The run whose agents belong to this session.
   follow: (run: string) => void
-  // The Orchestrator, or an agent through it, wants a file to be seen.
-  view: (request: ViewRequest) => void
+  // The chat got its first message.
+  begun: (run: string) => void
   // The daemon refused something because nobody is signed in.
   signedOut: () => void
   openImage?: typeof openImage
@@ -149,7 +149,6 @@ export class Session {
   private trouble: Trouble | null = null
   private refused: { message: string; agents?: Blocked["agents"] } | null = null
   private servers: Servers | null = null
-  private viewing: string | null = null
   // The message without an answer so far, and one that never got its answer.
   private sending: Delivery | null = null
   private doubt: Delivery | null = null
@@ -357,7 +356,6 @@ export class Session {
     this.saved = frame.draft
     if (first && !this.composer.text.get()) this.write(frame.draft)
     else void this.saveDraft()
-    if (this.viewing) this.request({ op: "viewing", agent: this.viewing }).catch(() => {})
     this.render()
     if (other) this.composer.field?.focus()
     const again = this.resubmit && !other
@@ -471,9 +469,6 @@ export class Session {
           this.stopLater = false
         }
         break
-      case "view_request":
-        if (!event.replay && event.request) this.options.view({ ...event.request, run: state.get().run! })
-        return
       default: return
     }
     this.render()
@@ -482,7 +477,9 @@ export class Session {
   // ---- what the page shows
 
   private begun() {
+    const { empty, run } = this.state.get()
     this.state.patch({ empty: false })
+    if (empty && run) this.options.begun(run)
   }
 
   private inventory(next: Servers | null) {
@@ -973,12 +970,6 @@ export class Session {
     if (state.get().phase !== "replace" || (running && !refused)) return
     state.patch({ phase: running ? "turn" : "" })
     this.render()
-  }
-
-  // The daemon keeps the worktree of the agent on screen.
-  setViewing(agent: string | null) {
-    this.viewing = agent
-    if (this.state.get().online) this.request({ op: "viewing", agent }).catch(() => {})
   }
 
   // ---- results of handoffs

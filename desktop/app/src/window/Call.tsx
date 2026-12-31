@@ -2,7 +2,7 @@ import { CaretRightIcon } from "@phosphor-icons/react"
 import { memo, useContext, useEffect, useState } from "react"
 import type { CallStatus } from "../bridge/data"
 import { duration, type Detail } from "../lib/activity"
-import { editPaths } from "../lib/diff"
+import { changedLine, editPaths } from "../lib/diff"
 import type { AgentState } from "../lib/words"
 import { Diff } from "../parts/Code"
 import { LinkContext } from "../parts/Markdown"
@@ -48,16 +48,20 @@ export function Link({ href, children }: { href: string; children: string }) {
 
 // What the Orchestrator has changed in a file so far. It is read only while it is on screen.
 function Change({ path }: { path: string }) {
-  const { edits, viewer } = useApp(), [edit, setEdit] = useState<Readable<Edit> | null>(null)
+  const { edits, editor } = useApp(), [edit, setEdit] = useState<Readable<Edit> | null>(null)
   useEffect(() => {
     const watched = edits.watch(path)
     // oxlint-disable-next-line react/set-state-in-effect -- The reader starts with this effect, so there is nothing to draw before.
     setEdit(watched.edit)
     return watched.release
   }, [edits, path])
+  function open() {
+    const { hunks = [], fresh = -1 } = edit?.get() ?? {}, hunk = hunks[fresh] ?? hunks[0]
+    void editor.open({ path, line: hunk && changedLine(hunk) })
+  }
   return (
     <div className="change">
-      <button type="button" className="link" onClick={() => void viewer.open({ path, view: "diff" })}>{path}</button>
+      <button type="button" className="link" onClick={open}>{path}</button>
       {edit && <Hunks edit={edit} path={path} />}
     </div>
   )

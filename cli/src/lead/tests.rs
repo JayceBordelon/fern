@@ -2173,54 +2173,6 @@ fn a_full_question_fits_without_raising_the_user_draft_limit() {
     assert!(input_fits(&(longest + &note), &[]));
 }
 
-#[tokio::test]
-async fn all_drivers_show_a_valid_request_once() {
-    for driver in ["codex", "claude", "agy"] {
-        let mut chat = Client::start(driver).await;
-        chat.send("show").await;
-        let mut requests = Vec::new();
-        loop {
-            let row = time::timeout(Duration::from_secs(10), chat.events.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            match row["type"].as_str().unwrap() {
-                "view_request" => requests.push(row["request"].clone()),
-                "done" => break,
-                "closed" | "error" | "approval" => panic!("{driver} {row}"),
-                _ => {}
-            }
-        }
-        let expected = match driver {
-            "agy" => json!({"path":"a.md","view":"file"}),
-            _ => json!({"agent":"w2","path":"src/main.rs","view":"file","line":5,"endLine":9}),
-        };
-        assert_eq!(requests, [expected], "{driver}");
-    }
-}
-
-#[test]
-fn replay_and_subagents_cannot_show_a_file() {
-    let item = json!({"id":"old","type":"mcpToolCall","status":"completed","server":"heldout","tool":"show","arguments":{"path":"old.md"}});
-    let history = transcript(&json!({"turns":[{"id":"t","items":[item]}]}));
-    assert!(history.iter().all(|row| row["type"] != "view_request"));
-    let mut calls = show::Calls::default();
-    let unexpected = |row| panic!("Unexpected request {row}");
-    let mut row = json!({"type":"assistant","isReplay":true,"message":{"content":[
-        {"id":"old","type":"tool_use","name":crate::view::TOOL,"input":{"path":"old.md"}}]}});
-    calls.observe("claude", None, &row, &unexpected);
-    row["isReplay"] = false.into();
-    row["parent_tool_use_id"] = "agent".into();
-    calls.observe("claude", None, &row, &unexpected);
-    let step = json!({"event":"step_update","step_update":{"conversation_id":"subagent","step_index":1,
-        "state":"DONE","step_type":"tool","tool_info":{"name":"mcp_heldout_show","parameters":{"path":"old.md"}}}});
-    calls.observe("agy", Some("main"), &step, &unexpected);
-    show::completed(
-        &json!({"type":"mcpToolCall","status":"failed","server":"heldout","tool":"show","arguments":{"path":"old.md"}}),
-        &unexpected,
-    );
-}
-
 #[test]
 fn only_the_complaint_about_its_own_session_counts_as_lost() {
     for (message, gone) in [

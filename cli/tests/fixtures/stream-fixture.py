@@ -92,9 +92,7 @@ PROPOSAL = dict(server="fixture", operation="get_issue", resource="abc", argumen
 
 SERVER = "heldout"
 HANDOFF = f"mcp__{SERVER}__handoff"
-SHOW = f"mcp__{SERVER}__show"
 RECORDED = Path(__file__).resolve().with_name("agy-tools.jsonl")
-VIEW = dict(agent="w2", path="src/main.rs", view="file", line=5, end_line=9)
 
 def selected(value):
     explicit = "install a package\n\nMy saved notes:\n- Use pnpm for package installs."
@@ -443,11 +441,6 @@ for line in sys.stdin:
                     event("turn/completed", turn=codex_turn("failed", dict(message=change[0])))
                 else:
                     done(change[0])
-            elif value == "show":
-                for _ in range(2):
-                    event("item/completed", turnId=str(turn), item=dict(id="v", type="mcpToolCall",
-                          server=SERVER, tool="show", status="completed", arguments=VIEW))
-                done("Shown")
             elif value == "connector":
                 event("item/completed", turnId=str(turn), item=dict(id="h", type="mcpToolCall",
                       server=SERVER, tool="handoff", status="completed", arguments=PROPOSAL))
@@ -958,15 +951,6 @@ for line in sys.stdin:
             assert response["request_id"] == "repeated" and "as text" in response["response"]["message"]
             finish("Answered")
             break
-        if value == "show":
-            send(dict(type="control_request", request_id="show", request=dict(
-                subtype="can_use_tool", tool_name=SHOW, input=VIEW)))
-            assert answer("show") == "allow"
-            for _ in range(2):
-                send(dict(type="assistant", message=dict(id="v", content=[
-                    dict(type="tool_use", id="1", name=SHOW, input=VIEW)])))
-            finish("Shown")
-            break
         if value == "connector":
             send(dict(type="control_request", request_id="handoff", request=dict(
                 subtype="can_use_tool", tool_name=HANDOFF, input=PROPOSAL)))
@@ -1063,11 +1047,11 @@ for line in sys.stdin:
             send({"event":"result","result":{"status":"ERROR" if change[1] else "SUCCESS","conversation_id":thread,
                   "response":"" if change[1] else change[0],"error":change[0] if change[1] else None}})
             break
-        if request["message"]["content"] in ("show", "connector"):
-            # What agy 1.6.1 sent for a call of show, one of handoff and a subagent that calls show.
-            # Only ids, paths and the resource are changed.
+        if request["message"]["content"] == "connector":
+            # What agy 1.6.1 sent for a call of handoff and a subagent that calls a tool. Only ids, paths,
+            # the resource and the name of that tool are changed.
             _, *steps, result = RECORDED.read_text().splitlines()
-            for line in steps * (2 if request["message"]["content"] == "show" else 1) + [result]:
+            for line in steps + [result]:
                 print(line, flush=True)
             break
         if request["message"]["content"] == "demo":

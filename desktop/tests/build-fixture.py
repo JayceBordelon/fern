@@ -50,6 +50,14 @@ for driver in ["codex", "claude", "agy"]:
 # The app and its daemon find only the stand-ins.
 found = ",".join(json.dumps(str(path), ensure_ascii=False)+".into()" for path in [clients, "/usr/bin", "/bin"])
 swap(src / "paths.rs", "    find_in(dirs, &app, &excluded)", "    find_in(vec!["+found+"], &app, &[])")
+# Nothing may open the real Zed or file manager. This one fails without a folder.
+zed = clients / "zed"
+zed.write_text('#!/bin/sh\ntest -d "$1"\n')
+zed.chmod(0o700)
+stand_in = json.dumps(str(zed), ensure_ascii=False)
+swap(src / "code" / "zed.rs", "        let mac = cfg!(target_os = \"macos\");", "        let mac = false;")
+swap(src / "code" / "zed.rs", "        let zed = zed(mac, &places);\n        let manager = OPENER.into();",
+     f"        let _ = (zed(mac, &places), OPENER);\n        let (zed, manager) = (Some({stand_in}.into()), {stand_in}.into());")
 swap(main, "fn main() {", (desktop / "tests" / "fixture.rs").read_text()+"\nfn main() {\n    isolate();")
 if args.self_test:
     # The checks come first, because they clear what an earlier run left in the webview.

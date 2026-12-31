@@ -1,46 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="440" height="384" viewBox="0 0 380.5 332" role="img">
-<title>The app window: agents, chat and viewer</title>
-<desc>The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. In the middle, the chat with the Orchestrator. On the right, the viewer with a diff.</desc>
+<title>The app window: agents and chat</title>
+<desc>The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. On the right, the chat with the Orchestrator.</desc>
 <rect width="380.5" height="332" rx="6" fill="#0a0a0a"/>
 <g transform="translate(16 16)"><g transform="translate(-3.1)" font-family="'Geist Mono Variable', ui-monospace, monospace" font-size="12">
-<path d="M3.6 10H349.2M3.6 230H349.2M3.6 10V230M147.6 10V230M255.6 10V230M349.2 10V230" fill="none" stroke="#272727" shape-rendering="crispEdges" vector-effect="non-scaling-stroke"/>
-<path d="M18 70H28.8M18 110H28.8M18 150H28.8M162 170H241.2M162 210H241.2M18 40V150M162 170V210M241.2 170V210" fill="none" stroke="#6e6e6e" shape-rendering="crispEdges" vector-effect="non-scaling-stroke"/>
+<path d="M3.6 10H349.2M3.6 230H349.2M3.6 10V230M147.6 10V230M349.2 10V230" fill="none" stroke="#272727" shape-rendering="crispEdges" vector-effect="non-scaling-stroke"/>
+<path d="M18 70H28.8M18 110H28.8M18 150H28.8M162 170H334.8M162 210H334.8M18 40V150M162 170V210M334.8 170V210" fill="none" stroke="#6e6e6e" shape-rendering="crispEdges" vector-effect="non-scaling-stroke"/>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#5cadff" viewBox="0 0 256 256" aria-hidden="true" x="155.5" y="23.5"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"></path></svg>
 <text x="14.4" y="34.2" textLength="86.4" fill="#ededed" font-weight="500">Orchestrator</text>
-<text x="172.8" y="34.2" textLength="72" fill="#ededed" font-weight="500">Take issue</text>
-<text x="266.4" y="34.2" textLength="72" fill="#ededed" font-weight="500">cutover.ts</text>
+<text x="172.8" y="34.2" textLength="115.2" fill="#ededed" font-weight="500">Take issue #2318</text>
 <text x="28.8" y="54.2" textLength="50.4" fill="#a0a0a0">working</text>
-<text x="172.8" y="54.2" textLength="36" fill="#ededed" font-weight="500">#2318</text>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#ededed" viewBox="0 0 256 256" aria-hidden="true" x="33.1" y="63.5"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM40,128a88.1,88.1,0,0,1,88-88V216A88.1,88.1,0,0,1,40,128Z"></path></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#74b184" viewBox="0 0 256 256" aria-hidden="true" x="155.5" y="63.5"><path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"></path></svg>
 <text x="50.4" y="74.2" textLength="86.4" fill="#ededed" font-weight="500">Migration<tspan fill="#a0a0a0"> w4</tspan></text>
-<text x="280.8" y="74.2" textLength="57.6" fill="#a0a0a0">replay()</text>
+<text x="172.8" y="74.2" textLength="50.4" fill="#ededed" font-weight="500">Explore</text>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#74b184" viewBox="0 0 256 256" aria-hidden="true" x="155.5" y="83.5"><path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"></path></svg>
 <text x="50.4" y="94.2" textLength="79.2" fill="#a0a0a0">in progress</text>
-<text x="172.8" y="94.2" textLength="50.4" fill="#ededed" font-weight="500">Explore</text>
-<text x="266.4" y="94.2" textLength="64.8" fill="#a0a0a0">- route()</text>
+<text x="172.8" y="94.2" textLength="64.8" fill="#ededed" font-weight="500">Interface</text>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#ededed" viewBox="0 0 256 256" aria-hidden="true" x="33.1" y="103.5"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM40,128a88.1,88.1,0,0,1,88-88V216A88.1,88.1,0,0,1,40,128Z"></path></svg>
-<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#74b184" viewBox="0 0 256 256" aria-hidden="true" x="155.5" y="103.5"><path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"></path></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#ededed" viewBox="0 0 256 256" aria-hidden="true" x="155.5" y="103.5"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM40,128a88.1,88.1,0,0,1,88-88V216A88.1,88.1,0,0,1,40,128Z"></path></svg>
 <text x="50.4" y="114.2" textLength="64.8" fill="#ededed" font-weight="500">Search<tspan fill="#a0a0a0"> w6</tspan></text>
-<text x="172.8" y="114.2" textLength="64.8" fill="#ededed" font-weight="500">Interface</text>
-<text x="266.4" y="114.2" textLength="64.8" fill="#ededed" font-weight="500">+ check()</text>
-<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#ededed" viewBox="0 0 256 256" aria-hidden="true" x="155.5" y="123.5"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM40,128a88.1,88.1,0,0,1,88-88V216A88.1,88.1,0,0,1,40,128Z"></path></svg>
+<text x="172.8" y="114.2" textLength="64.8" fill="#ededed" font-weight="500">Implement</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#a0a0a0" viewBox="0 0 256 256" aria-hidden="true" x="155.5" y="123.5"><path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Z"></path></svg>
 <text x="50.4" y="134.2" textLength="57.6" fill="#a0a0a0">asked<tspan fill="#a0a0a0"> w4</tspan></text>
-<text x="172.8" y="134.2" textLength="64.8" fill="#ededed" font-weight="500">Implement</text>
-<text x="266.4" y="134.2" textLength="64.8" fill="#ededed" font-weight="500">+ route()</text>
+<text x="172.8" y="134.2" textLength="43.2" fill="#ededed" font-weight="500">Verify</text>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#a0a0a0" viewBox="0 0 256 256" aria-hidden="true" x="33.1" y="143.5"><path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Z"></path></svg>
-<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#a0a0a0" viewBox="0 0 256 256" aria-hidden="true" x="155.5" y="143.5"><path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Z"></path></svg>
 <text x="50.4" y="154.2" textLength="79.2" fill="#ededed" font-weight="500">E2E test<tspan fill="#a0a0a0"> t9</tspan></text>
-<text x="172.8" y="154.2" textLength="43.2" fill="#ededed" font-weight="500">Verify</text>
 <text x="50.4" y="174.2" textLength="86.4" fill="#a0a0a0">after t4,<tspan fill="#a0a0a0"> t6</tspan></text>
 <text x="172.8" y="194.2" textLength="50.4" fill="#a0a0a0">Message</text>
 <text x="14.4" y="254.2" textLength="43.2" fill="#ededed" font-weight="500">Agents</text>
 <text x="158.4" y="254.2" textLength="28.8" fill="#ededed" font-weight="500">Chat</text>
-<text x="266.4" y="254.2" textLength="43.2" fill="#ededed" font-weight="500">Viewer</text>
 <text x="14.4" y="274.2" textLength="64.8" fill="#a0a0a0">agent and</text>
 <text x="158.4" y="274.2" textLength="57.6" fill="#a0a0a0">with the</text>
-<text x="266.4" y="274.2" textLength="64.8" fill="#a0a0a0">diffs and</text>
 <text x="14.4" y="294.2" textLength="64.8" fill="#a0a0a0">task tree</text>
 <text x="158.4" y="294.2" textLength="86.4" fill="#a0a0a0">Orchestrator</text>
-<text x="266.4" y="294.2" textLength="36" fill="#a0a0a0">files</text>
 </g></g>
 </svg>

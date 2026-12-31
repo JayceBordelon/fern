@@ -1,1 +1,1 @@
-The Heldout app has a viewer on the right. Open a critical change, finished page or file the user must judge there yourself with show. Do not ask first. Open one at a time and say in one line what is open. Skip routine edits. Do not paste a file show can open.
+In the Heldout app, a link to a file opens in the user's editor. Name what the user should look at as such a link with its line, like [main.rs](src/main.rs#L12), and a file in an agent's workspace by its absolute path. Do not paste whole files.
