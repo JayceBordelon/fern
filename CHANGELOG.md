@@ -2,7 +2,7 @@
 
 Every release of Heldout, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-30
 
 - **Zed:** the app opens folders and files in Zed and has no viewer of its own any more. The folder of a new chat opens by itself, **Open in Zed** and `Cmd+\` (`Ctrl+\` on Linux) open it again, links and edits open their file at its line, and each agent with its own folder has a button for it. Without Zed, the file manager shows them.
 - **The Orchestrator** names files as links and has no tool `show` any more.
